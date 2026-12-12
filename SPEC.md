@@ -4,7 +4,9 @@ A local MCP server that lets an agent run commands on remote **Hosts**, transfer
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: design agreed in a grilling session on 2026-12-11/12. **Nothing is implemented.** Two questions remain open (see "Proposed: open questions").
+Status: design agreed in a grilling session on 2026-12-11/12. **Nothing is implemented.** Questions Q19–Q21 and gaps G1–G4 remain open (see "Proposed: open questions" and "Coverage gaps"). The next grilling session starts there.
+
+`ssh-secrets-mcp-server-handoff.md` is the earlier design note this spec grew from. Where the two disagree, this spec wins. For example, the handoff says to remove secrets from output; this spec withholds the whole output instead.
 
 ## Threat model
 
@@ -190,10 +192,33 @@ The project ships settings for both harnesses; installing them is part of instal
 ### Coverage gaps
 
 - **G1, working directory for local transfer paths.** ssh-pass used Pi's working directory. An MCP server gets the directory the harness started it in, and possibly MCP workspace roots. Which one counts is not decided.
+- **G2, control socket folder name and the pi rules that protect it.** The guardrails auto-deny patterns match the ssh-pass folder `pi-ssh-pass-<uid>`. The server needs its own folder name (short enough for the 104-byte socket path limit on macOS), and the shipped guardrails rules must match it. In Claude Code the sandbox blocks Unix sockets by default; nothing to add there.
+- **G3, location of `pass` on other machines.** `/opt/homebrew/bin/pass` exists only with Homebrew on Apple Silicon. Colleagues on Linux or Intel Macs have it elsewhere. Proposed: the config file sets the absolute path of `pass` (and of `gpg`, if askpass needs it), with the Homebrew path as the default. Not decided.
+- **G4, unverified sandbox claim.** The Claude Code setup assumes that the sandbox stops the agent's shell from reaching gpg-agent (its socket is in `~/.gnupg`, which is under `denyRead`, and Unix sockets are blocked by default). Not tested. Test it before relying on it: in a sandboxed Claude Code session, `gpg -d` of a `pass` entry must fail.
 
 ## Proposed: open questions
 
-These two questions were left open on 2026-12-12. Q19 depends on Q20: Q20 can add another Credential form (an access token) that Q19 must check.
+Open on 2026-12-12. Answer them in this order:
+
+1. **Q21** first: it may change ADR 0001, which decides where the token exchange of Q20 runs.
+2. **Q20** next.
+3. **Q19** last: Q20 can add another Credential form (an access token) that Q19 must check.
+
+### Q21: The API Credential is exposed on the Host to processes of the login user
+
+**Why it matters.** ADR 0001 runs curl on the Host as the login user, and `ssh_run` is allowed without asking, so a **Misled agent** controls other processes of that same user. Found on 2026-12-12, after the session; not discussed with the user yet. Three ways such a process can obtain the Credential that curl receives:
+
+1. **curl's own config.** By default curl reads `~/.curlrc`, and it obeys proxy variables such as `https_proxy`. The agent can write `~/.curlrc` with `ssh_run` (for example `trace-ascii = /tmp/t`, which writes every request header, `Authorization` included, to a file), then read the file with `ssh_run`.
+2. **The login shell's files.** ssh starts the command through the login user's shell, which reads files such as `~/.bashrc` first. A changed file can read stdin before curl does. This is the same known limit as for sudo.
+3. **Reading another process's stdin.** A background process of the same user can open `/proc/<curl pid>/fd/0` and race curl for the request text. Ubuntu's default `ptrace_scope=1` does not block this.
+
+**Options:**
+
+- **(a) Keep ADR 0001 and harden it.** Start curl as `exec /usr/bin/env -i /usr/bin/curl -q --config -`: `-q` (must be the first option) skips `~/.curlrc`, and `env -i` drops proxy variables. This closes hole 1 only. Holes 2 and 3 stay as known limits, mitigated by API Credentials with the fewest rights possible.
+- **(b) Revisit ADR 0001: keep the Credential off the Host.** The server opens an SSH port forward over the same Connection and sends the HTTP request itself, in its own process, with no curl and no remote process. The Credential never reaches the Host, so all three holes close. The plain-HTTP request still crosses the network only inside SSH. Cost: port-forward handling in the server, and the forwarded port on the local machine is reachable by the agent's shell (without a Credential, so it gives no more than `ssh_run` with curl already does).
+- **(c) Accept the risk** as a known limit and document it.
+
+**Recommendation:** (b). It is the only option that keeps the Credential away from processes the agent controls, which is the purpose of this server. If the user keeps ADR 0001, do at least (a). Either way, update ADR 0001 with the outcome.
 
 ### Q20: How does the server get the token a REST API accepts?
 
