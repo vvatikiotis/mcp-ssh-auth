@@ -218,7 +218,20 @@ Open on 2026-12-12. Answer them in this order:
 - **(b) Revisit ADR 0001: keep the Credential off the Host.** The server opens an SSH port forward over the same Connection and sends the HTTP request itself, in its own process, with no curl and no remote process. The Credential never reaches the Host, so all three holes close. The plain-HTTP request still crosses the network only inside SSH. Cost: port-forward handling in the server, and the forwarded port on the local machine is reachable by the agent's shell (without a Credential, so it gives no more than `ssh_run` with curl already does).
 - **(c) Accept the risk** as a known limit and document it.
 
-**Recommendation:** (b). It is the only option that keeps the Credential away from processes the agent controls, which is the purpose of this server. If the user keeps ADR 0001, do at least (a). Either way, update ADR 0001 with the outcome.
+**Recommendation: (b). This reverses an earlier decision.** The handoff (D5) and ADR 0001 rejected the SSH port forward. The reasons given were "adds complexity" and "everything should use the existing Connection". Neither holds against Q21:
+
+- **The existing Connection is still used.** The forward runs over the same approved SSH master (`ssh -O forward` on its control socket). It needs no new login, no second approval and no new transport.
+- **The plain-HTTP request still stays inside SSH.** It travels encrypted from the local machine to the Host. On the Host it goes only to `localhost`, as before.
+- **The extra complexity buys the core requirement.** With curl on the Host, the Credential reaches a machine and a user account that the agent controls through `ssh_run`. No hardening of curl fully closes holes 2 and 3. With the forward, the Credential stays in the server process on the local machine.
+
+What (b) changes in this spec:
+
+- "Calling a REST API": the server sends the request itself, through a local forwarded port, instead of running curl on the Host. The rule "curl follows no redirects" becomes "the server's HTTP client follows no redirects".
+- The path checks, the header restrictions, the response rules and the withhold rules stay the same.
+- The forward opens when the first API call needs it and closes with the Connection. It listens on `127.0.0.1` only.
+- Q20's token exchange, if any, also runs in the server through the forward.
+
+If the user keeps ADR 0001 instead, do at least (a), and record holes 2 and 3 as known limits. Either way, replace or confirm ADR 0001 with the outcome.
 
 ### Q20: How does the server get the token a REST API accepts?
 
