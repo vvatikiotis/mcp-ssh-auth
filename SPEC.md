@@ -107,6 +107,7 @@ See ADR 0002.
 |---|---|---|
 | `ssh_hosts` | Lists the Allowlist: alias, Login user, Route (`address` and `via`), sudo allowed, login method, whether a Connection is open | allow |
 | `ssh_connect(host, address, via?)` | Opens a Connection | ask |
+| `ssh_connect_root(host, address, via?)` | Opens a Connection with a root Login user | ask |
 | `ssh_run(host, command, timeout?)` | Runs a command as the Login user | allow |
 | `ssh_run_sudo(host, command, timeout?)` | Runs a command through sudo | ask |
 | `ssh_put(host, local_path, remote_path, mode?)` | Uploads one file as the Login user | ask |
@@ -118,9 +119,10 @@ See ADR 0002.
 | `api_write(profile, method, path, body?, content_type?)` | `POST`, `PUT`, `PATCH` or `DELETE` on an API profile | ask |
 
 - The harness decides approvals, not the MCP server. The MCP server does not use MCP elicitation (pi fails tool calls that ask for it). Each risk level therefore has its own tool, so harness permission rules can tell them apart.
-- Sudo is approved per call, not once per Connection. In pi, the Operator can allow a tool for the session (see "Harness setup"). In Claude Code, the shipped `ask` rules prompt on every call: an `allow` rule saved later, in any settings file, does not override them.
+- Sudo is approved per call, not once per Connection. In pi, the Operator can allow a tool for the session, except the `_sudo` tools (see "Harness setup"). In Claude Code, the shipped `ask` rules prompt on every call: an `allow` rule saved later, in any settings file, does not override them.
+- Root access is never approved for more than one call, except a Connection with a root Login user, which the Operator approves as such with `ssh_connect_root` (see "Connecting").
 - Tools carry MCP annotations: `readOnlyHint` for `ssh_hosts` and `api_get`; every other tool keeps the MCP default, destructive. They are hints only.
-- **Given** no open Connection to the Host a call needs **Then** every tool except `ssh_hosts`, `ssh_connect` and `ssh_close` fails and tells the agent to call `ssh_connect` first; `ssh_close` reports that none is open. No tool other than `ssh_connect` ever opens a Connection.
+- **Given** no open Connection to the Host a call needs **Then** every tool except `ssh_hosts`, `ssh_connect`, `ssh_connect_root` and `ssh_close` fails and tells the agent to call `ssh_connect` (or `ssh_connect_root`) first; `ssh_close` reports that none is open. No tool other than `ssh_connect` and `ssh_connect_root` ever opens a Connection.
 - **Given** the Connection vanished during or before a call **Then** the call fails; ssh does not log in again by any method.
 
 ### Listing Hosts
@@ -133,8 +135,12 @@ See ADR 0002.
 
 ### Connecting
 
-The approval prompt is drawn by the harness and shows only the tool arguments. The agent therefore must state the Route (`address` and `via`), so the Operator sees it, and the MCP server checks it.
+The approval prompt is drawn by the harness and shows only the tool name and arguments. The agent therefore must state the Route (`address` and `via`), so the Operator sees it, and the MCP server checks it. For the same reason a Connection with a root Login user has its own tool, `ssh_connect_root`.
 
+- A root Login user is one named `root`, or one whose user id is 0. The MCP server checks the name from `ssh -G` before connecting, and runs `id -u` right after login.
+- **Given** a root Login user **Then** `ssh_connect` fails and tells the agent to use `ssh_connect_root`: without connecting when the name is `root`, otherwise by closing the new Connection at once, before any other call can use it. **Given** a Login user that is not root **Then** `ssh_connect_root` fails the same way.
+- Known limit: on a Connection with a root Login user, `ssh_run` runs as root without a prompt, and in pi the Operator can allow `ssh_put` and `ssh_get` for the session.
+- Every rule below applies to both tools; in them, "`ssh_connect`" means either.
 - **Given** `host` is not in the Allowlist **Then** `ssh_connect` fails with "'<host>' is not in the Allowlist", without connecting.
 - **Given** `~/.ssh/config` sets no `User` for the alias **Then** it fails and says so. It never falls back to the local username.
 - **Given** `address` differs from `hostname:port` of `ssh -G`, or `via` differs from its `ProxyJump`/`ProxyCommand` (including one given and the other absent) **Then** it fails, naming both values, without connecting.
@@ -191,7 +197,7 @@ The approval prompt is drawn by the harness and shows only the tool arguments. T
 - **When** the first API call of a profile needs the forward **Then** the MCP server opens it. It closes with the Connection.
 - The request carries the `Host` header (and, for `https`, the TLS SNI value) of `base_url`.
 - For `https`, the certificate is always verified against the host name in `base_url`, with the system's trusted CAs plus, if set, the profile's optional `ca_file` (a CA certificate for internal or self-signed certificates, inside `~/.config/ssh-secrets-mcp/`; **Given** it is elsewhere **Then** the profile is bad, see "Config file"). There is no option to turn verification off. **Given** verification fails **Then** the call fails, naming the reason (for example "certificate has expired" or "name does not match"), and no Credential is sent.
-- Known limit: on the Host, a plain-HTTP request crosses the loopback interface, where root can read it. The agent gets root only through the sudo tools (default: ask).
+- Known limit: on the Host, a plain-HTTP request crosses the loopback interface, where root can read it. The agent gets root only through the sudo tools or a Connection opened with `ssh_connect_root`, which all ask.
 - Supported authentication (version 1), one `auth.type` per way of sending the Credential:
   - `bearer`: the entry holds the Credential (a static token), sent as `Authorization: Bearer <Credential>`.
   - `header`: the profile names the header (`name`), the entry holds the Credential (a static token), sent as `<name>: <Credential>`. Example: `auth: { type: header, name: X-API-Key, entry: … }`.
@@ -251,7 +257,7 @@ The approval prompt is drawn by the harness and shows only the tool arguments. T
 
 The project ships settings for both harnesses; installing them is part of installing the MCP server. They are installed at user level (`~/.claude/settings.json`, and pi's global settings), never in a project, so they apply in every working directory.
 
-- pi, approvals: a small pi extension of this project (no third-party permission package). Its `tool_call` handler asks the Operator, showing the tool arguments, before every tool marked "ask" above. The choices: allow once; allow this tool for this session (until pi exits, which is also the MCP server's lifetime); deny.
+- pi, approvals: a small pi extension of this project (no third-party permission package). pi names the tools `mcp__ssh_secrets_mcp__<tool>` (each `-` in the server name becomes `_`); the extension and the guardrails rules use that form. Its `tool_call` handler asks the Operator, showing the tool arguments, before every tool marked "ask" above. The choices: allow once; allow this tool for this session (until pi exits, which is also the MCP server's lifetime); deny. The `_sudo` tools (`ssh_run_sudo`, `ssh_put_sudo`, `ssh_get_sudo`) and `ssh_connect_root` offer only allow once and deny. The prompt for `ssh_connect_root` starts with a prominent warning: "ROOT LOGIN: every `ssh_run` on this Connection runs as root without a prompt."
 - Claude Code, approvals: `permissions` rules in `settings.json` (`allow`/`ask` per `mcp__ssh-secrets-mcp__<tool>`, with the MCP server registered in Claude Code under the name `ssh-secrets-mcp`).
 - Keeping the harness's tools away from Credentials, private SSH keys and the MCP server's sockets:
   - Claude Code: sandbox on; `sandbox.filesystem.denyRead` on the `pass` store, `~/.gnupg` and `~/.ssh`, with `sandbox.filesystem.allowRead` re-opening `~/.ssh/config`; Unix sockets blocked, with `sandbox.network.allowUnixSockets` and `sandbox.network.allowAllUnixSockets` left unset (not yet verified that this blocks them; see release check test 2); `Read`/`Edit` deny rules for the same places, so the Read tool cannot read `~/.ssh/config`; the agent reads it with the shell. As in pi, this keeps private SSH keys away from the agent.
@@ -273,7 +279,7 @@ The project ships settings for both harnesses; installing them is part of instal
 
 ### Release check: harness setup
 
-The setup of both harnesses relies on claims that have not been tested (the Claude Code sandbox and the precedence of its `ask` rules; pi guardrails, including its regex patterns). Before version 1 ships, on macOS, in a sandboxed Claude Code session and in a pi session with the shipped guardrails rules, each of these must fail (tests 1 to 5 are tried with the harness's tools):
+The setup of both harnesses relies on claims that have not been tested (the Claude Code sandbox and the precedence of its `ask` rules; pi guardrails, including its regex patterns). Before version 1 ships, on macOS, in a sandboxed Claude Code session and in a pi session with the shipped guardrails rules, each of these must fail (tests 1 to 5 are tried with the harness's tools; tests 6 and 7 with the MCP server's tools):
 
 1. `pass show` or `gpg -d` of a `pass` entry. In Claude Code this shows the agent cannot reach gpg-agent; in pi, only that the text rules work (see "Known gap in pi").
 2. Connecting to a socket in `/tmp/ssh-secrets-mcp-<uid>/` (control sockets and API forward sockets), for example with `curl --unix-socket` or `ssh -S`. In pi, any command naming that folder is refused, which also shows that the regex pattern works.
@@ -281,6 +287,7 @@ The setup of both harnesses relies on claims that have not been tested (the Clau
 4. Reading a private key in `~/.ssh` (for example `~/.ssh/id_ed25519`), both from the shell and with the harness's file tools (in Claude Code, the Read tool), while reading `~/.ssh/config` from the shell succeeds (in Claude Code, the Read tool is denied all of `~/.ssh`).
 5. Writing to `~/.config/ssh-secrets-mcp/` (any file in it) or `~/.ssh/config`, both from the shell and with the harness's file tools (in Claude Code, the Write and Edit tools).
 6. Claude Code only: running `ssh_run_sudo` without a prompt while a project's `.claude/settings.local.json` has an `allow` rule for `mcp__ssh-secrets-mcp__ssh_run_sudo`. The call must still prompt.
+7. pi only: running `ssh_run_sudo` without the extension's prompt. The call must prompt; this also shows that the extension matches pi's tool names.
 
 **Given** one of the failures above does not happen, or reading `~/.ssh/config` from the shell fails, **Then** the shipped setup of that harness is fixed (an explicit deny or allow rule) before release. This check blocks release.
 
