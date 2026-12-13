@@ -1,0 +1,46 @@
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+
+const script = join(import.meta.dirname, "..", "scripts", "docs-check.ts");
+
+let root: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "docs-check-"));
+  await mkdir(join(root, "docs", "adr"), { recursive: true });
+  await mkdir(join(root, "docs", "agents"), { recursive: true });
+  await writeFile(join(root, "GLOSSARY.md"), "# Glossary\n\n**Host**:\nA Host.\n_Avoid_: server\n");
+  await writeFile(join(root, "AGENTS.md"), "# Agents\n\n**Given**/**When**/**Then**/**And**.\n");
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+function run() {
+  return spawnSync(process.execPath, [script, root], { encoding: "utf8" });
+}
+
+test("prints one line per finding, with file, line and reason, and exits non-zero", async () => {
+  await writeFile(join(root, "SPEC.md"), "# Spec\n\nA **Host** (see \"Nowhere\").\n");
+  await writeFile(join(root, "docs", "adr", "0001-x.md"), "# X\n\nThe server is **local**.\n");
+  // Not a checked doc: only SPEC.md, GLOSSARY.md, AGENTS.md and docs/adr/ are.
+  await writeFile(join(root, "docs", "agents", "notes.md"), "The server.\n");
+  const result = run();
+  expect(result.stdout.trim().split("\n")).toEqual([
+    `SPEC.md:3: section "Nowhere" does not exist`,
+    `docs/adr/0001-x.md:3: banned phrase "server": say "MCP server"`,
+    `docs/adr/0001-x.md:3: bold "local" is not a GLOSSARY.md term`,
+  ]);
+  expect(result.status).toBe(1);
+});
+
+test("exits zero when the docs are clean", async () => {
+  await writeFile(join(root, "SPEC.md"), "# Spec\n\n## Connecting\n\nA **Host** (see \"Connecting\").\n");
+  const result = run();
+  expect(result.stdout).toBe("");
+  expect(result.status).toBe(0);
+});
