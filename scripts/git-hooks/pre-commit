@@ -1,0 +1,6 @@
+#!/bin/sh
+# Optional: runs the docs drift check when a commit touches the checked docs.
+# Install with: git config core.hooksPath scripts/git-hooks
+if git diff --cached --name-only | grep -qE '^(SPEC\.md|GLOSSARY\.md|AGENTS\.md|docs/adr/)'; then
+  exec pnpm -s docs:check
+fi
