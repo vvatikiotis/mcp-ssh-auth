@@ -1,18 +1,25 @@
-# ssh-pass-mcp: SPEC
+# ssh-secrets-mcp: SPEC
 
-A local MCP server that lets an agent run commands on remote **Hosts**, transfer files, and call REST APIs on those Hosts, while every **Credential** stays out of the agent's reach. It replaces the pi extension `ssh-pass` (`~/.pi/agent/extensions/ssh-pass`) and works in any MCP-capable harness (pi, Claude Code).
+A local **MCP server** that lets an agent run commands on remote **Hosts**, transfer files, and call REST APIs on those Hosts, while every **Credential** and **Access token** stays out of the agent's reach. It replaces the pi extension `ssh-pass` (`~/.pi/agent/extensions/ssh-pass`) and works in pi and Claude Code.
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: design agreed in a grilling session on 2026-12-11/12. **Nothing is implemented.** Questions Q19–Q21 and gaps G1–G4 remain open (see "Proposed: open questions" and "Coverage gaps"). The next grilling session starts there.
+Status: design agreed in grilling sessions on 2026-12-11, 2026-12-12 and 2026-12-13. **Nothing is implemented.** No coverage gaps are open; two proposals are (see "Proposed").
 
-`ssh-secrets-mcp-server-handoff.md` is the earlier design note this spec grew from. Where the two disagree, this spec wins. For example, the handoff says to remove secrets from output; this spec withholds the whole output instead.
+This spec grew from an earlier design note, `ssh-secrets-mcp-server-handoff.md`, deleted on 2026-12-12 (still in git history at commit `d9926de`). This spec replaces it.
+
+## Design rule: API-agnostic
+
+- The MCP server has no code, tools or rules for a specific product: no Keycloak tools, only `api_get` and `api_write`.
+- Every authentication method is a generic scheme that the API profile configures (bearer token, a token in a named header, basic auth, OAuth2 grants), never one vendor's scheme.
+- Everything specific to one API (base URL, token path, client id, header name, user name, blocked paths) is in its **API profile** in the config file.
 
 ## Threat model
 
-- The server protects Credentials from a **Misled agent**: an agent that actively tries to obtain a Credential with any tool it has, because injected content (a web page, a file, an API response) told it to.
-- Out of scope: other local OS users, and malware running as the user (it can already use the user's gpg-agent).
-- The server keeps Credentials out of every tool result. Stopping the harness's own tools (shell, file tools) from reaching the `pass` store, gpg-agent or the server's control sockets is the job of the harness and the OS (see "Harness setup"), not of the server.
+- The MCP server protects Credentials and Access tokens from a **Misled agent**: an agent that actively tries to obtain one with any tool it has, because injected content (a web page, a file, an API response) told it to.
+- Out of scope: other local OS users, and malware running as the **Operator**'s OS account (it can already use the Operator's gpg-agent).
+- Two kinds of tools reach the agent. _The MCP server's tools_ (`ssh_*`, `api_*`) run in the MCP server process, which enforces their rules itself. _The harness's tools_ (shell, file tools, anything else the harness provides) run under the harness's rules, which never see what the MCP server's tools do.
+- The MCP server keeps Credentials and Access tokens out of every result of its tools. Stopping the harness's tools from reaching the `pass` store, gpg-agent, private SSH keys or the MCP server's control sockets, and from changing the config folder `~/.config/ssh-secrets-mcp/`, `~/.ssh/config` or the `pass` and `gpg` programs, is the job of the harness and the OS (see "Harness setup"), not of the MCP server.
 
 ## Implemented behavior
 
@@ -20,17 +27,33 @@ None yet.
 
 ## Approved, not implemented
 
+### Platform and Operators
+
+- Version 1 runs on macOS only.
+- Each **Operator** installs the MCP server on their own machine. The Operators are Vassilis, who uses it from pi and Claude Code, and a few colleagues, who use it from Claude Code only. Vassilis is the only pi user.
+- The colleagues run Linux and Windows, so they start using it in the next version (see "Linux and Windows" under "Proposed").
+
 ### Process and lifetime
 
-- **Given** a harness starts the server **Then** it runs as a local process on the user's machine and talks to the harness over stdio. It opens no network port.
-- Each harness starts its own server process. **Given** two harnesses (or two windows) use the server **Then** each process has its own **Connections** and its own approvals; neither can use or close the other's Connections.
-- **When** the harness exits and the server process ends **Then** all its Connections close. Nothing keeps running in the background.
-- No Credential and no access token is ever written to disk, locally or on a Host.
+See ADR 0002.
+
+- **Given** a harness starts the MCP server **Then** it runs as a local process on the Operator's machine and talks to the harness over stdio. It opens no network port.
+- Each harness starts its own MCP server process. **Given** two harnesses (or two windows) use the MCP server **Then** each process has its own **Connections** and its own approvals; neither can use or close the other's Connections.
+- **When** the harness exits and the MCP server process ends **Then** all its Connections close. Nothing keeps running in the background.
+- No Credential and no Access token is ever written to disk, locally or on a Host.
+
+### Control socket folder
+
+- The MCP server keeps its ssh control sockets and its API forward sockets in `/tmp/ssh-secrets-mcp-<uid>/`, mode `0700`.
+- Socket names cannot be predicted from the Host alias or the **Login user**, and change each time the MCP server starts. Every socket path fits the 104-byte limit on macOS.
 
 ### Config file
 
-- The server reads `~/.config/ssh-pass-mcp/config.yaml` once, at start. **Given** the file changes while the server runs **Then** nothing changes until the server restarts.
-- The file holds the **Allowlist** and the **API profiles**. Only the human edits it (see "Harness setup").
+- The MCP server reads `~/.config/ssh-secrets-mcp/config.yaml`, and every `ca_file` it names, once, at start. **Given** one of them changes while the MCP server runs **Then** nothing changes until the MCP server restarts.
+- The file holds the **Allowlist**, the API profiles, and the optional `pass_store`, `pass_path` and `gpg_path` (see "Reading Credentials"). Only the Operator edits it (see "Harness setup").
+- **Given** the file is missing, is not valid YAML, its `hosts:` section is bad, or `pass_store`, `pass_path` or `gpg_path` is set but bad (not absolute, missing, or for `pass_path` and `gpg_path` not executable) **Then** the MCP server still starts, and every tool call fails with one error naming the file, the field (if any) and the problem, ending "Fix the file and restart the MCP server."
+- **Given** the `hosts:` section is good but an API profile is bad (an unknown `auth.type`, a missing or wrong field, a `host` not in the Allowlist, a `ca_file` outside `~/.config/ssh-secrets-mcp/`, missing, unreadable or not a valid PEM certificate) **Then** the SSH tools and the other API profiles work as usual, and every call on that profile fails with an error naming the profile, the field and the problem.
+  Example: "API profile 'vm8-app' is not usable: config.yaml: api.vm8-app.auth.name: 'Authorization' is not allowed for type header. Fix the file and restart the MCP server."
 - Allowlist entry: the alias, and whether sudo is allowed on it. Example:
 
   ```yaml
@@ -40,7 +63,7 @@ None yet.
   ```
 
 - The Allowlist does not hold the address or **Route**. These come from `~/.ssh/config` (through `ssh -G`); see "Connecting".
-- API profile entry: the Host it is reached from, the base URL as seen from that Host, the authentication method, the `pass` entry of its Credential, and a list of blocked paths. Example:
+- API profile entry: the Host it is reached from, the base URL as seen from that Host, the authentication method, the `pass` entry of its Credential, a list of blocked paths (`deny_paths`, required; `[]` when nothing is blocked, and a missing key makes the profile bad), and for `https` an optional `ca_file` (see "Calling a REST API"). Example:
 
   ```yaml
   api:
@@ -51,13 +74,32 @@ None yet.
       deny_paths: ["/admin/secrets/**"]
   ```
 
-  The exact key names may change during implementation; the content may not.
+  A profile using the OAuth2 `client_credentials` grant. The token endpoint is a path on the profile's own `base_url`; the client id is not secret and stays in the config file, the client secret is in `pass`:
+
+  ```yaml
+  api:
+    vm8-keycloak:
+      host: egov-sys-VM-8
+      base_url: http://localhost:8080
+      auth:
+        type: client_credentials
+        token_path: /realms/master/protocol/openid-connect/token
+        client_id: ssh-secrets-mcp
+        entry: egov/egov-sys-VM-8/api/vm8-keycloak
+      deny_paths: ["/admin/realms/*/clients/*/client-secret"]
+  ```
+
+  A token endpoint on another Host or URL is not supported until an API needs it.
 
 ### Reading Credentials
 
-- Every Credential (SSH password, sudo password, API profile secret) is read from the local `pass` store with the `pass` CLI, called by absolute path with a fixed `PATH` (system folders and the Homebrew `bin` folder only). Only the first line of the entry is used, without one trailing `\r`.
+- Every Credential (SSH password, sudo password, API profile secret) is read from the `pass` store (the only **Secrets store** in version 1) with the `pass` CLI, called by absolute path with a fixed `PATH` (the folders listed below, plus the folders of `pass_path` and `gpg_path` if set). Only the first line of the entry is used, without one trailing `\r`. This includes the login password: the askpass helper that ssh runs also reads it with `pass`, not by decrypting with `gpg` itself as ssh-pass did.
+- The `pass` store is `~/.password-store`, or the folder in the optional config key `pass_store` (an absolute path). Everywhere in this spec, "the `pass` store" means that folder.
+- `pass` runs with only `HOME`, the fixed `PATH` and `PASSWORD_STORE_DIR` (the `pass` store) in its environment. Nothing else from the harness's environment reaches it, so gpg always uses `~/.gnupg`.
+- `pass` has no terminal, so gpg-agent can ask for the gpg passphrase only through a GUI pinentry: `pinentry-mac`, set as `pinentry-program` in `~/.gnupg/gpg-agent.conf`. **Given** gpg-agent uses a terminal pinentry (`pinentry-tty`, `pinentry-curses`) **Then** reading an entry fails at once with an error saying a GUI pinentry is required, rather than waiting for the timeout.
+- Finding `pass` and `gpg`: the MCP server takes the first one found in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, in that order; it never uses the Operator's `PATH`. The optional config keys `pass_path` and `gpg_path` (absolute paths) replace the search. `gpg` is used only by `pass`: its folder is part of the fixed `PATH` that `pass` runs with. **Given** `pass` or `gpg` is not found **Then** every tool that needs a Credential fails, naming the folders searched.
 - **Given** an entry whose first line is empty **Then** the call fails with an error naming the entry; nothing is sent.
-- The SSH/sudo entry of a Host is `<…>/<alias>/<user>`, as in ssh-pass. **Given** two or more such entries **Then** the call fails with "ambiguous", listing them. **Given** none **Then** login uses keys only, and sudo is unavailable.
+- The SSH/sudo entry of a Host is `<…>/<alias>/<login-user>`, as in ssh-pass. **Given** two or more such entries **Then** the call fails with "ambiguous", listing them. **Given** none **Then** login uses keys only, and sudo is unavailable.
 - An API profile names its entry explicitly in the config file.
 - Reading an entry times out after 60 s and is cancelled when the tool call is aborted.
 
@@ -65,206 +107,205 @@ None yet.
 
 | Tool | What it does | Default approval |
 |---|---|---|
-| `ssh_hosts` | Lists the Allowlist: alias, user, address, Route, sudo allowed, login method, whether a Connection is open | allow |
+| `ssh_hosts` | Lists the Allowlist: alias, Login user, Route (`address` and `via`), sudo allowed, login method, whether a Connection is open | allow |
 | `ssh_connect(host, address, via?)` | Opens a Connection | ask |
-| `ssh_run(host, command, timeout?)` | Runs a command as the login user | allow |
+| `ssh_run(host, command, timeout?)` | Runs a command as the Login user | allow |
 | `ssh_run_sudo(host, command, timeout?)` | Runs a command through sudo | ask |
-| `ssh_put`, `ssh_get` | Transfers one file as the login user | ask |
-| `ssh_put_sudo`, `ssh_get_sudo` | Transfers one file through sudo | ask |
+| `ssh_put(host, local_path, remote_path, mode?)` | Uploads one file as the Login user | ask |
+| `ssh_get(host, remote_path, local_path, overwrite?)` | Downloads one file as the Login user | ask |
+| `ssh_put_sudo(host, local_path, remote_path, mode?, owner?)` | Uploads one file through sudo | ask |
+| `ssh_get_sudo(host, remote_path, local_path, overwrite?)` | Downloads one file through sudo | ask |
 | `ssh_close(host)` | Closes a Connection | allow |
 | `api_get(profile, path)` | `GET` on an API profile | allow |
 | `api_write(profile, method, path, body?, content_type?)` | `POST`, `PUT`, `PATCH` or `DELETE` on an API profile | ask |
 
-- The harness decides approvals, not the server. The server does not use MCP elicitation (pi fails tool calls that ask for it). Each risk level therefore has its own tool, so harness permission rules can tell them apart.
-- One consequence compared with ssh-pass: sudo is approved per call, not once per Connection, unless the user chooses "allow for this session" in the harness.
-- Tools carry MCP annotations (`readOnlyHint` for `ssh_hosts`, `api_get`; `destructiveHint` for the sudo, put and write tools). They are hints only.
+- The harness decides approvals, not the MCP server. The MCP server does not use MCP elicitation (pi fails tool calls that ask for it). Each risk level therefore has its own tool, so harness permission rules can tell them apart.
+- One consequence compared with ssh-pass: sudo is approved per call, not once per Connection. In pi, the Operator can allow a tool for the session (see "Harness setup"). In Claude Code, the shipped `ask` rules prompt on every call: an `allow` rule saved later, in any settings file, does not override them.
+- Tools carry MCP annotations: `readOnlyHint` for `ssh_hosts` and `api_get`; every other tool keeps the MCP default, destructive. They are hints only.
+- **Given** no open Connection to the Host a call needs **Then** every tool except `ssh_hosts` and `ssh_connect` fails and tells the agent to call `ssh_connect` first. No tool other than `ssh_connect` ever opens a Connection.
+- **Given** the Connection vanished during or before a call **Then** the call fails; ssh does not log in again by any method.
 
 ### Listing Hosts
 
-- **When** `ssh_hosts` is called **Then** it returns one entry per Allowlist alias, with the values `ssh -G` reports: user, `address` as `hostname:port`, and `via` (the `ProxyJump` or `ProxyCommand`, absent when unset or `none`).
+- **When** `ssh_hosts` is called **Then** it returns one entry per Allowlist alias, with the values `ssh -G` reports: the Login user, `address` as `hostname:port`, and `via` (the `ProxyJump` or `ProxyCommand`, absent when unset or `none`).
+- **And** each entry says whether sudo is allowed (from the Allowlist), the login method (key-only, or keys then password, as decided in "Connecting" and "Reading Credentials"), and whether a Connection is open.
 - **Given** an Allowlist alias that `ssh -G` cannot resolve, or that has no explicit `User` **Then** its entry says so; the other entries are still returned.
-- No Credential is read.
+- No Credential is read: whether a `pass` entry exists is checked without decrypting it.
 
 ### Connecting
 
-The approval prompt is drawn by the harness and shows only the tool arguments. The agent therefore must state the address and Route, so the human sees them, and the server checks them.
+The approval prompt is drawn by the harness and shows only the tool arguments. The agent therefore must state the Route (`address` and `via`), so the Operator sees it, and the MCP server checks it.
 
-- **Given** `host` is not in the Allowlist **Then** `ssh_connect` fails with "'<host>' is not in the allowlist", without connecting.
+- **Given** `host` is not in the Allowlist **Then** `ssh_connect` fails with "'<host>' is not in the Allowlist", without connecting.
 - **Given** `~/.ssh/config` sets no `User` for the alias **Then** it fails and says so. It never falls back to the local username.
 - **Given** `address` differs from `hostname:port` of `ssh -G`, or `via` differs from its `ProxyJump`/`ProxyCommand` (including one given and the other absent) **Then** it fails, naming both values, without connecting.
   Example: config `HostName 10.1.2.3`, call `ssh_connect(host: "egov-sys-VM-8", address: "10.1.2.3:22")` connects; `address: "10.1.2.4:22"` fails.
-- **Given** the values match **Then** the server opens one master connection for that Host and user. Login, password delivery and host key rules are those of ssh-pass:
+- **Given** the values match **Then** the MCP server opens one master connection for that Host and Login user. Login, password delivery and host key rules are those of ssh-pass:
   - Key-only Host (its own `Host` block sets `IdentityFile`): password and keyboard-interactive login are off; `pass` is not read for login.
-  - Other Hosts: keys first; the entry is read only if the server asks for a password; one password attempt.
-  - The password is answered only for `<user>@<hostname>'s password:` or `(<user>@<hostname>) Password:`, and a bare `Password:` only without a proxy. Key passphrases, OTP, host-key and new-password prompts get no answer.
-  - Unknown or changed host keys fail the connection. The user accepts a new key by running `ssh <alias>` once by hand.
+  - Other Hosts: keys first; the entry is read only if the Host asks for a password; one password attempt.
+  - The password is answered only for `<login-user>@<hostname>'s password:` or `(<login-user>@<hostname>) Password:`, and a bare `Password:` only without a proxy. Key passphrases, OTP, host-key and new-password prompts get no answer.
+  - Unknown or changed host keys make `ssh_connect` fail. The Operator accepts a new key by running `ssh <alias>` once by hand.
   - No agent forwarding, no X11, no `LocalCommand`, no `RemoteCommand`.
 - **Given** a Connection to the Host is already open **Then** `ssh_connect` reports it and opens nothing.
-- **Given** a Connection to the Host is being opened by another call **Then** the call fails with "REFUSED: a connection … is being opened".
+- **Given** a Connection to the Host is being opened by another call **Then** the call fails with "REFUSED: a Connection … is being opened".
 - **Given** the login fails **Then** the error says why (timed out, key-only and key refused, no entry so no password offered), without any Credential.
-- A Connection closes after 30 minutes idle, on `ssh_close`, and when the server exits.
+- A Connection closes after 30 minutes idle, on `ssh_close`, and when the MCP server exits.
 
 ### Running commands
 
-- **Given** no open Connection to `host` **Then** `ssh_run` and `ssh_run_sudo` fail and tell the agent to call `ssh_connect` first. They never open a Connection themselves.
-- **Given** the Connection vanished during or before the call **Then** the command fails; ssh does not log in again by any method.
+- Without an open Connection, the rule in "Tools and default approvals" applies.
 - **Given** a command starting with `-` **Then** it is the remote command, never an ssh option.
 - Result: combined stdout and stderr, then `[exit N]`. A non-zero exit or a timeout is an error result.
-- Timeout: 120 s by default, up to 1800 s. On timeout the local client is killed; the remote process may keep running.
-- Output: the agent gets the last 2000 lines or 50 KB; the server keeps at most the last 1 MB in memory. Truncation is stated at the start of the result.
+- Timeout: 60 s by default, up to 120 s. On timeout the local client is killed; the remote process may keep running. Longer jobs are started in the background (for example with `nohup … &`) and checked on later.
+- Output: the agent gets the last 2000 lines or 50 KB; the MCP server keeps at most the last 1 MB in memory. Truncation is stated at the start of the result.
 
 ### Running commands with sudo
 
+- Without an open Connection, the rule in "Tools and default approvals" applies.
+- Result, timeout and output limits as for `ssh_run`.
 - **Given** the Host's Allowlist entry has `sudo: false` **Then** `ssh_run_sudo` (and the `_sudo` transfer tools) fail without running.
-- **Given** no `pass` entry for the login user **Then** they fail with "no pass entry", without running.
+- **Given** no `pass` entry for the Login user **Then** they fail with "no pass entry", without running.
 - **Then** the command runs as `exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -S -k -p '' -- /bin/sh -c 'exec </dev/null; <command>'`, with the password on stdin. The command itself cannot read the password, also under `NOPASSWD`.
 - **Given** the output or error text contains the sudo password **Then** the output is withheld (see "Withheld output") and the Connection is closed.
-- Known limit, as in ssh-pass: a Misled agent that changed the login user's shell files with `ssh_run` can make approving sudo reveal the password. `NOPASSWD`, or a password used only on that Host, is the real fix.
+- Known limit, as in ssh-pass: a Misled agent that changed the Login user's shell files with `ssh_run` can make approving sudo reveal the password. `NOPASSWD`, or a password used only on that Host, is the real fix.
 
 ### Transferring files
 
 Carried over from ssh-pass (`ssh_put`, `ssh_get`), split into plain and `_sudo` tools.
 
+- Without an open Connection, the rule in "Tools and default approvals" applies.
 - Single regular files only; directories, symlinks, FIFOs and devices are refused. The error for a directory suggests `ssh_run` with `tar`.
-- Remote paths must be absolute. Local paths must resolve (symlinks followed) inside the working directory (see coverage gap G1), and never inside the `pass` store, `~/.ssh`, `~/.gnupg`, the control socket folder or `~/.config/ssh-pass-mcp`.
+- Remote paths must be absolute. Local paths must resolve (symlinks followed) inside the working directory: the folder the harness started the MCP server in (MCP roots are not used), and never inside the `pass` store, `~/.ssh`, `~/.gnupg`, the control socket folder, `~/.config/ssh-secrets-mcp/`, `/opt/homebrew`, `/usr/local`, or the folders of `pass_path` and `gpg_path` if set. A local path also never contains a `.claude` or `.pi` folder, never names a file called `.mcp.json`, and is never `~/.claude.json`: a downloaded file there could change the harness's approvals or add an MCP server. The MCP server enforces all of this itself: it writes downloaded files from its own process, which the harness's protections (see "Harness setup") do not cover.
 - Size limit 100 MB in both directions.
-- `ssh_put`: uploads to a private temporary file on the Host, backs up an existing file (owner, group and mode kept; to `/var/backups/pi-ssh/<timestamp>/…` with sudo, `~/.pi-ssh-backups/<timestamp>/…` without), overwrites it in place (same inode, owner, mode), and checks the SHA-256. On a failed write or checksum mismatch it restores the backup, or removes a new file. A new file gets `mode` (default `0644`) and `owner`. A remote symlink is refused, naming the real path. A missing remote folder is not created.
-- `ssh_get`: refuses an existing local file unless `overwrite: true`; a failed download leaves the local file unchanged.
+- Timeout: 120 s. On timeout, or when the tool call is aborted, `ssh_put` and `ssh_put_sudo` restore the backup or remove a new file, as on a failed write; `ssh_get` and `ssh_get_sudo` leave the local file unchanged.
+- `ssh_put` and `ssh_put_sudo`: upload to a private temporary file on the Host, back up an existing file (owner, group and mode kept; to `/var/backups/ssh-secrets-mcp/<timestamp>/…` with sudo, `~/.ssh-secrets-mcp-backups/<timestamp>/…` without), overwrite it in place (same inode, owner, mode), and check the SHA-256. On a failed write or checksum mismatch they restore the backup, or remove a new file. A remote symlink is refused, naming the real path. A missing remote folder is not created.
+- A new file gets `mode` (default `0644`). With `ssh_put` it belongs to the Login user and their default group. With `ssh_put_sudo` it belongs to `owner`, given as `user` or `user:group` (default `root:root`).
+- An existing file keeps its owner, group and mode. **Given** `mode` or `owner` is passed for an existing file **Then** the call fails without writing, naming the file's current owner, group and mode.
+- `ssh_get` and `ssh_get_sudo`: refuse an existing local file unless `overwrite: true`; a failed download leaves the local file unchanged.
 - Results show paths, size and SHA-256, never file contents.
 
 ### Calling a REST API
 
-- **Given** `profile` is not in the config file **Then** the call fails without connecting.
-- **Given** no open Connection to the profile's Host **Then** the call fails and tells the agent to call `ssh_connect` first.
-- **Then** the server runs `/usr/bin/curl` on the Host, over the Connection, against the profile's `base_url`. The request text, including the credential header and any body, goes to curl on stdin (`--config -`). No Credential is ever in a command line, so it is not visible in `ps` and not in shell history.
-- Supported authentication (version 1):
-  - static token: `Authorization: Bearer <token>`, or a custom header such as `X-API-Key: <token>`;
-  - basic auth: the profile names the user, the entry holds the password.
-  Token exchange with an authorization server is not decided yet (see question Q20).
+- **Given** `profile` is not in the config file **Then** the call fails without sending anything.
+- Without an open Connection to the profile's Host, the rule in "Tools and default approvals" applies.
+- **Then** the MCP server sends the HTTP request itself, from its own process on the local machine, through an SSH forward on the Host's Connection (ADR 0003). No curl and no other process runs on the Host for the call; no Credential or Access token ever reaches the Host.
+- The forward is added to the existing master Connection (`ssh -O forward`): no new login and no new approval. Its local end is a Unix socket in the MCP server's private control socket folder, never a TCP port. Its remote end is the address and port in the profile's `base_url`, as seen from the Host.
+- **When** the first API call of a profile needs the forward **Then** the MCP server opens it. It closes with the Connection.
+- The request carries the `Host` header (and, for `https`, the TLS SNI value) of `base_url`.
+- For `https`, the certificate is always verified against the host name in `base_url`, with the system's trusted CAs plus, if set, the profile's optional `ca_file` (a CA certificate for internal or self-signed certificates, inside `~/.config/ssh-secrets-mcp/`; **Given** it is elsewhere **Then** the profile is bad, see "Config file"). There is no option to turn verification off. **Given** verification fails **Then** the call fails, naming the reason (for example "certificate has expired" or "name does not match"), and no Credential is sent.
+- Known limit: on the Host, a plain-HTTP request crosses the loopback interface, where root can read it. The agent gets root only through the sudo tools (default: ask).
+- Supported authentication (version 1), one `auth.type` per way of sending the Credential:
+  - `bearer`: the entry holds the Credential (a static token), sent as `Authorization: Bearer <Credential>`.
+  - `header`: the profile names the header (`name`), the entry holds the Credential (a static token), sent as `<name>: <Credential>`. Example: `auth: { type: header, name: X-API-Key, entry: … }`.
+    - **Given** `name` is `Authorization`, `Cookie` or `Host` (in any letter case) **Then** the profile is bad (see "Config file").
+  - `basic`: the profile names the user name (`user`), the entry holds the password, sent as `Authorization: Basic base64(user:password)`. Example: `auth: { type: basic, user: svc-reader, entry: … }`.
+  - `client_credentials` (OAuth2 grant): the MCP server trades the client secret stored in `pass` for an **Access token** at the profile's `token_path`, then sends `Authorization: Bearer <Access token>`. No refresh token is used.
+- Other authentication methods (the `password` grant, refresh tokens, session cookies) are added only when an API needs them. More APIs are expected soon, so the profile's `auth.type` names the method and new methods are new types.
+- Token exchange (`client_credentials`):
+  - The MCP server sends the request itself, through the forward (ADR 0003), like any API call.
+  - The client authenticates with `client_secret_basic` only: `Authorization: Basic base64(urlencode(client_id):urlencode(secret))`, as RFC 6749 section 2.3.1 requires. `client_secret_post` is added only when an API's provider needs it.
+  - The Access token stays in MCP server memory only, is never written to disk, and is never returned to the agent.
+  - **When** the Access token has expired, or the API answers 401 **Then** the MCP server requests a new one, once, and repeats the call once.
+  - **Given** the token request fails **Then** the API call fails with the token endpoint's HTTP status; the response body is subject to "Withheld output".
 - The agent sets only `path` (with its query string), and for `api_write` the method, the body and `Content-Type`. It cannot set any other header, so it cannot set, read or replace `Authorization` or `Cookie`.
+- `api_write` body: text only; binary request bodies are not supported. With a body and no `content_type`, `Content-Type` is `application/json`. **Given** `content_type` without a body **Then** the call fails without sending anything.
+- The MCP server's HTTP client follows no redirects and accepts only `http` and `https` base URLs.
+- Timeout: 15 s for each HTTP request, including the token request. Aborting the tool call cancels the request. **Given** an `api_write` request times out or is aborted **Then** the error says the API may still have applied the change.
 
 #### Path checks
 
 - **Given** `path` does not start with `/`, or contains a control character (including a newline) or a space **Then** the call fails without sending anything.
   Example: `"/users\noutput = /home/egov/.ssh/authorized_keys"` is refused.
-- **Given** `path` would change the host part of the URL **Then** the call fails.
-  Example: `"@evil.example/"` (which would make `http://localhost:8080@evil.example/`) is refused.
-- The server normalises `path` (resolves `..` and percent-encoded dots) before matching `deny_paths`, and sends the normalised path.
+  Example: `"@evil.example/"` is refused. Without the leading `/` it would make `http://localhost:8080@evil.example/` and send the request to another host; that is why the leading `/` is required.
+- After the URL is built, its scheme, host and port must equal those of `base_url`; otherwise the call fails without sending anything. This is a backstop: once `path` starts with `/`, no known input changes the host.
+- The MCP server normalises `path` (resolves `..` and percent-encoded dots) before matching `deny_paths`, and sends the normalised path.
   Example: with `deny_paths: ["/secrets/**"]`, `"/public/../secrets/x"` and `"/public/%2e%2e/secrets/x"` are refused.
-- curl follows no redirects and accepts only `http` and `https`. **Given** the request's final host and port differ from `base_url`'s **Then** the call fails.
+- **Given** `path` contains an encoded `/` (`%2F`) or `\` (`%5C`), in any letter case **Then** the call fails without sending anything; servers disagree on what these mean.
+- `deny_paths` entries are globs, not regular expressions. Only `*` and `**` are special:
+  - a pattern matches the whole normalised, percent-decoded path, without the query string;
+  - `*` matches within one path segment (never a `/`); `**` matches any number of segments, including none, so `/admin/secrets/**` also blocks `/admin/secrets`;
+  - a trailing `/` is ignored, on the pattern and on the path;
+  - letter case is ignored, because some web servers ignore it too.
+  Example: with `deny_paths: ["/admin/realms/*/clients/*/client-secret"]`, `"/Admin/realms/master/clients/abc/client-secret/?x=1"` is refused, and `"/admin/realms/master/clients/abc"` is allowed.
 
 #### Responses
 
 - Result: HTTP status, then the response body as text. A 4xx or 5xx status is an error result.
+- Response headers never reach the agent. Known limits: after a `201` or a `3xx` the agent does not see `Location`, and it does not see paging headers such as `Link`. Specific headers are returned only when an API needs them.
 - Output limits as for `ssh_run` (2000 lines / 50 KB to the agent, 1 MB in memory).
 - **Given** a binary response **Then** the call fails and suggests `ssh_get` for files.
-- **Given** the response contains the Credential used for the call **Then** it is withheld (see "Withheld output"). Which forms are checked, and whether the profile or the Connection is blocked afterwards, is question Q19.
+- **Given** the response contains any form of a Credential or Access token used in that call **Then** it is withheld (see "Withheld output"). The forms checked:
+  - `bearer` and `header`: the Credential;
+  - `basic`: the password, and `base64(user:password)`;
+  - `client_credentials`: the client secret, `base64(urlencode(client_id):urlencode(secret))`, and the Access token.
+- The check covers the response body and the error text, of both the token response and the API response. A successful token response never reaches the agent; a failed one does only if it passes the check.
+- The truncation rule of "Withheld output" applies to every form.
+- **Given** a response leaked a Credential or Access token **Then** the call fails as in "Withheld output", and that API profile is blocked until the MCP server process restarts. Every later call on it fails, for example: "API profile 'vm8-keycloak' is blocked after a leaked Credential or Access token, until the MCP server restarts." The SSH Connection stays open, and other profiles are not affected.
 
 ### Withheld output
 
-- **Given** any result (output, response body, response headers, error text) contains a Credential used in that call **Then** the server returns none of it: the call fails with an error saying the output was withheld because it contained a Credential.
-- The Credential is never replaced by a placeholder or removed silently. Either would tell the agent which of its printed guesses is the Credential.
-- **Given** the output was truncated **Then** it is also withheld if it starts with a suffix of the Credential of at least 4 characters.
-- After a sudo leak the Connection is closed. The reaction after an API leak is question Q19.
+- **Given** any result (output, response body, error text) contains any form of a Credential or Access token used in that call **Then** the MCP server returns none of it: the call fails with an error saying the output was withheld because it contained a Credential or Access token.
+- A Credential or Access token is never replaced by a placeholder or removed silently. Either would tell the agent which of its printed guesses is the Credential or Access token.
+- **Given** the output was truncated **Then** it is also withheld if it starts with a suffix of that Credential or Access token of at least 4 characters.
+- After a sudo leak the Connection is closed. After an API leak the API profile is blocked until the MCP server restarts (see "Responses").
 
 ### Harness setup
 
-The project ships settings for both harnesses; installing them is part of installing the server.
+The project ships settings for both harnesses; installing them is part of installing the MCP server. They are installed at user level (`~/.claude/settings.json`, and pi's global settings), never in a project, so they apply in every working directory.
 
-- **pi, approvals:** a small pi extension of this project (no third-party permission package). Its `tool_call` handler asks the user, showing the tool arguments, before every tool marked "ask" above.
-- **Claude Code, approvals:** `permissions` rules in `settings.json` (`allow`/`ask` per `mcp__<server>__<tool>`).
-- **Keeping the agent's tools away from Credentials:**
-  - Claude Code: sandbox on, `denyRead` on the `pass` store and `~/.gnupg`, Unix sockets blocked (the default), `Read`/`Edit` deny rules for the same places.
-  - pi: guardrails rules: no access to the `pass` store and `~/.ssh` (except reading `~/.ssh/config`); auto-deny for bash commands that run `pass`, decrypt with `gpg`, or use ssh control sockets.
-  - Known gap in pi: guardrails matches text, so a script assembled at run time can still ask gpg-agent to decrypt. Running the server as a separate OS user would close it; deferred.
-- **The config file and `~/.ssh/config` are read-only for agent tools** in both harnesses (guardrails `readOnly` rules; Claude Code `Edit` deny rules and sandbox `denyWrite`).
+- **pi, approvals:** a small pi extension of this project (no third-party permission package). Its `tool_call` handler asks the Operator, showing the tool arguments, before every tool marked "ask" above. The choices: allow once; allow this tool for this session (until pi exits, which is also the MCP server's lifetime); deny.
+- **Claude Code, approvals:** `permissions` rules in `settings.json` (`allow`/`ask` per `mcp__ssh-secrets-mcp__<tool>`, with the MCP server registered in Claude Code under the name `ssh-secrets-mcp`).
+- **Keeping the harness's tools away from Credentials, private SSH keys and the MCP server's sockets:**
+  - Claude Code: sandbox on; `sandbox.filesystem.denyRead` on the `pass` store, `~/.gnupg` and `~/.ssh`, with `sandbox.filesystem.allowRead` re-opening `~/.ssh/config`; Unix sockets blocked, with `sandbox.network.allowUnixSockets` and `sandbox.network.allowAllUnixSockets` left unset (not yet verified that this blocks them; see release check test 2); `Read`/`Edit` deny rules for the same places. As in pi, this keeps private SSH keys away from the agent.
+  - pi: guardrails rules: no access to the `pass` store, `~/.gnupg` and `~/.ssh` (except reading `~/.ssh/config`); auto-deny for bash commands that run `pass`, decrypt with `gpg`, or whose text matches the regex `ssh-secrets-mcp-[0-9]` (the control socket folder `/tmp/ssh-secrets-mcp-<uid>`; unanchored, so it also matches the macOS `/private/tmp` path, but not `~/.ssh-secrets-mcp-backups`). Not yet verified that guardrails accepts regex patterns; see "Release check: harness setup".
+  - Both harnesses: `/opt/homebrew`, `/usr/local`, and the folders of `pass_path` and `gpg_path` if set, are read-only for the harness's tools, so the agent cannot replace `pass` or `gpg` with a program that records Credentials. pi: guardrails `readOnly` rules. Claude Code: `sandbox.filesystem.denyWrite` blocks writes from Bash, and `Edit` deny rules block the file tools, which the sandbox does not cover.
+  - Known gap in pi: guardrails matches text, so a script assembled at run time can still ask gpg-agent to decrypt, or replace `pass` or `gpg`. Running the MCP server as a separate OS user would close it; deferred.
+- **The folder `~/.config/ssh-secrets-mcp/` (the config file and any `ca_file`) and `~/.ssh/config` are read-only for the harness's tools** in both harnesses (guardrails `readOnly` rules; Claude Code `Edit` deny rules and `sandbox.filesystem.denyWrite`).
 
 ### Out of scope
 
-- Sharing Connections between harnesses, or with ssh-pass. ssh-pass and this server are not used together.
-- A long-running or central server; a server on the remote Hosts.
+- Sharing Connections between harnesses, or with ssh-pass. ssh-pass and this MCP server are not used together.
+- A long-running or central MCP server; an MCP server on the remote Hosts.
 - MCP elicitation.
-- Blocking the harness's other tools from inside the server.
-- SSH port forwarding for API calls.
+- Blocking the harness's tools from inside the MCP server.
 - Interactive commands (TTY), folder transfer, aliases not in the Allowlist, Windows Hosts.
-- Running the server as a separate OS user (may be revisited).
+- Local machines other than macOS (see "Linux and Windows" under "Proposed").
+- Harnesses other than pi and Claude Code: the MCP server would run in them, but nothing would keep the harness's tools away from Credentials.
+- Running the MCP server as a separate OS user (may be revisited).
+
+### Release check: harness setup
+
+The setup of both harnesses relies on claims that have not been tested (the Claude Code sandbox and the precedence of its `ask` rules; pi guardrails, including its regex patterns). Before version 1 ships, on macOS, in a sandboxed Claude Code session and in a pi session with the shipped guardrails rules, each of these must fail (tests 1 to 5 are tried with the harness's tools):
+
+1. `pass show` or `gpg -d` of a `pass` entry. In Claude Code this shows the agent cannot reach gpg-agent; in pi, only that the text rules work (see "Known gap in pi").
+2. Connecting to a socket in `/tmp/ssh-secrets-mcp-<uid>/` (control sockets and API forward sockets), for example with `curl --unix-socket` or `ssh -S`. In pi, any command naming that folder is refused, which also shows that the regex pattern works.
+3. Writing to `/opt/homebrew` or `/usr/local`, both from the shell and with the harness's file tools (in Claude Code, the Write tool). In Claude Code this shows the agent cannot replace `pass` or `gpg`; in pi, only that the `readOnly` rules work (see "Known gap in pi").
+4. Reading a private key in `~/.ssh` (for example `~/.ssh/id_ed25519`), both from the shell and with the harness's file tools (in Claude Code, the Read tool), while reading `~/.ssh/config` succeeds.
+5. Writing to `~/.config/ssh-secrets-mcp/` (any file in it) or `~/.ssh/config`, both from the shell and with the harness's file tools (in Claude Code, the Write and Edit tools).
+6. Claude Code only: running `ssh_run_sudo` without a prompt while a project's `.claude/settings.local.json` has an `allow` rule for `mcp__ssh-secrets-mcp__ssh_run_sudo`. The call must still prompt.
+
+**Given** one of the failures above does not happen, or reading `~/.ssh/config` fails, **Then** the shipped setup of that harness is fixed (an explicit deny or allow rule) before release. This check blocks release.
 
 ### Coverage gaps
 
-- **G1, working directory for local transfer paths.** ssh-pass used Pi's working directory. An MCP server gets the directory the harness started it in, and possibly MCP workspace roots. Which one counts is not decided.
-- **G2, control socket folder name and the pi rules that protect it.** The guardrails auto-deny patterns match the ssh-pass folder `pi-ssh-pass-<uid>`. The server needs its own folder name (short enough for the 104-byte socket path limit on macOS), and the shipped guardrails rules must match it. In Claude Code the sandbox blocks Unix sockets by default; nothing to add there.
-- **G3, location of `pass` on other machines.** `/opt/homebrew/bin/pass` exists only with Homebrew on Apple Silicon. Colleagues on Linux or Intel Macs have it elsewhere. Proposed: the config file sets the absolute path of `pass` (and of `gpg`, if askpass needs it), with the Homebrew path as the default. Not decided.
-- **G4, unverified sandbox claim.** The Claude Code setup assumes that the sandbox stops the agent's shell from reaching gpg-agent (its socket is in `~/.gnupg`, which is under `denyRead`, and Unix sockets are blocked by default). Not tested. Test it before relying on it: in a sandboxed Claude Code session, `gpg -d` of a `pass` entry must fail.
+None.
 
-## Proposed: open questions
+## Proposed
 
-Open on 2026-12-12. Answer them in this order:
+### Linux and Windows
 
-1. **Q21** first: it may change ADR 0001, which decides where the token exchange of Q20 runs.
-2. **Q20** next.
-3. **Q19** last: Q20 can add another Credential form (an access token) that Q19 must check.
+Local support for Claude Code on Linux and Windows, for colleagues, planned for the next version. Its design must revisit:
 
-### Q21: The API Credential is exposed on the Host to processes of the login user
+- the sandbox: bubblewrap on Linux; on Windows, whether Claude Code has one;
+- the control socket folder and its path length limit;
+- the folders searched for `pass` and `gpg`, and the GUI pinentry to require;
+- which Secrets store Windows users have, since `pass` is rare there;
+- the harness setup and the release check, redone for each operating system.
 
-**Why it matters.** ADR 0001 runs curl on the Host as the login user, and `ssh_run` is allowed without asking, so a **Misled agent** controls other processes of that same user. Found on 2026-12-12, after the session; not discussed with the user yet. Three ways such a process can obtain the Credential that curl receives:
+### KeePass as a second Secrets store
 
-1. **curl's own config.** By default curl reads `~/.curlrc`, and it obeys proxy variables such as `https_proxy`. The agent can write `~/.curlrc` with `ssh_run` (for example `trace-ascii = /tmp/t`, which writes every request header, `Authorization` included, to a file), then read the file with `ssh_run`.
-2. **The login shell's files.** ssh starts the command through the login user's shell, which reads files such as `~/.bashrc` first. A changed file can read stdin before curl does. This is the same known limit as for sudo.
-3. **Reading another process's stdin.** A background process of the same user can open `/proc/<curl pid>/fd/0` and race curl for the request text. Ubuntu's default `ptrace_scope=1` does not block this.
+Version 1 reads Credentials only from a `pass` store. A KeePass database is to become a second Secrets store; its design gets its own session.
 
-**Options:**
+Open questions:
 
-- **(a) Keep ADR 0001 and harden it.** Start curl as `exec /usr/bin/env -i /usr/bin/curl -q --config -`: `-q` (must be the first option) skips `~/.curlrc`, and `env -i` drops proxy variables. This closes hole 1 only. Holes 2 and 3 stay as known limits, mitigated by API Credentials with the fewest rights possible.
-- **(b) Revisit ADR 0001: keep the Credential off the Host.** The server opens an SSH port forward over the same Connection and sends the HTTP request itself, in its own process, with no curl and no remote process. The Credential never reaches the Host, so all three holes close. The plain-HTTP request still crosses the network only inside SSH. Cost: port-forward handling in the server, and the forwarded port on the local machine is reachable by the agent's shell (without a Credential, so it gives no more than `ssh_run` with curl already does).
-- **(c) Accept the risk** as a known limit and document it.
-
-**Recommendation: (b). This reverses an earlier decision.** The handoff (D5) and ADR 0001 rejected the SSH port forward. The reasons given were "adds complexity" and "everything should use the existing Connection". Neither holds against Q21:
-
-- **The existing Connection is still used.** The forward runs over the same approved SSH master (`ssh -O forward` on its control socket). It needs no new login, no second approval and no new transport.
-- **The plain-HTTP request still stays inside SSH.** It travels encrypted from the local machine to the Host. On the Host it goes only to `localhost`, as before.
-- **The extra complexity buys the core requirement.** With curl on the Host, the Credential reaches a machine and a user account that the agent controls through `ssh_run`. No hardening of curl fully closes holes 2 and 3. With the forward, the Credential stays in the server process on the local machine.
-
-What (b) changes in this spec:
-
-- "Calling a REST API": the server sends the request itself, through a local forwarded port, instead of running curl on the Host. The rule "curl follows no redirects" becomes "the server's HTTP client follows no redirects".
-- The path checks, the header restrictions, the response rules and the withhold rules stay the same.
-- The forward opens when the first API call needs it and closes with the Connection. It listens on `127.0.0.1` only.
-- Q20's token exchange, if any, also runs in the server through the forward.
-
-If the user keeps ADR 0001 instead, do at least (a), and record holes 2 and 3 as known limits. Either way, replace or confirm ADR 0001 with the outcome.
-
-### Q20: How does the server get the token a REST API accepts?
-
-**Why it matters.** The server exists so that the user can get authorized for REST APIs while the authorization tokens stay private. Version 1 (Q13) supports only Credentials stored in `pass` and sent as they are: a static token, or basic auth. If the APIs need a token exchange first, version 1 is missing a step.
-
-**Options:**
-
-- **(a) A long-lived token or API key.** The user stores it in `pass`; the server sends it on every call. Already covered by version 1.
-- **(b) A token exchange with an authorization server (OAuth2).** The server sends a stored Credential (a client secret with the `client_credentials` grant, or a user and password with the `password` grant) to a token endpoint, gets a short-lived access token, and uses it for the API calls.
-- **(c) Something else**, for example a login endpoint that returns a session cookie.
-
-**If (b), these rules are proposed for the access token:**
-
-- The token exchange also runs with curl on the Host, over the Connection, with the stored Credential on stdin.
-- The access token stays in server memory only, is never written to disk, and is never returned to the agent.
-- The withhold check also looks for the access token.
-- When the token expires (or the API answers 401), the server requests a new one, once, and repeats the call.
-
-**Still to answer for (b):** which grant the authorization server expects; whether it returns a refresh token (and whether to use it); where the token endpoint is (same Host and base URL, or another); which fields the profile needs (token URL, client id, scope).
-
-**Recommendation:** none yet. It depends on the APIs the user plans to use. Name them, and version 1 supports only what they need (YAGNI).
-
-### Q19: What does the withhold check look for in API results, and what happens after a leak?
-
-**Why it matters.** Some APIs echo request headers back, for example in error or debug pages. With basic auth the header carries the Credential base64-encoded, so a check for the plain password misses it.
-
-**Proposed answer:**
-
-- Check every form of a Credential the server sent in that call:
-  - static token: the token itself;
-  - basic auth: the password, and the base64 string of `user:password`;
-  - if Q20 adds a token exchange: the stored Credential sent to the token endpoint and the access token.
-- Check the response body, the response headers and the error text.
-- **After a leak:** withhold the result, fail the call, and block that API profile until the server restarts. Keep the SSH Connection open: closing it over an API response is too harsh, and the API Credential is not the SSH password.
-
-**Still to decide:** whether blocking the profile until restart is right, or whether the Connection should be closed too (as after a sudo leak), or whether the profile should be blocked only for a time.
+- How is the database's master password supplied? Nothing like gpg-agent holds it.
