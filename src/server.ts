@@ -1,3 +1,5 @@
+import { userInfo } from "node:os";
+import { join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
@@ -7,6 +9,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Result } from "effect";
 import { loadConfig } from "./config.ts";
+import { type HostsDeps, listHosts } from "./hosts.ts";
 
 export interface ServerOptions {
   /** The config file, read once at start. */
@@ -43,9 +46,19 @@ export async function startMcpServer(options: ServerOptions): Promise<McpServerH
       },
     ],
   }));
-  server.setRequestHandler(CallToolRequestSchema, (): CallToolResult => {
+  const hostsDeps: HostsDeps = {
+    ssh: {
+      ...(options.sshConfigFile === undefined ? {} : { file: options.sshConfigFile }),
+      scannedFile: options.sshConfigFile ?? join(userInfo().homedir, ".ssh", "config"),
+      localUser: userInfo().username,
+    },
+    passStore: options.passStore,
+    isConnectionOpen: () => false,
+  };
+  server.setRequestHandler(CallToolRequestSchema, async (): Promise<CallToolResult> => {
     if (Result.isFailure(config)) return errorResult(config.failure.message);
-    return { content: [] };
+    const hosts = await Effect.runPromise(listHosts(config.success, hostsDeps));
+    return { content: [{ type: "text", text: JSON.stringify(hosts, null, 2) }] };
   });
   return {
     connect: (transport) => server.connect(transport),
