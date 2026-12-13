@@ -60,3 +60,53 @@ describe("config file errors", () => {
 });
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const sshConfig = `
+Host vm8
+  HostName 10.1.2.3
+  User egov
+
+Host ldap1
+  HostName ldap1.example.test
+  Port 2222
+  User admin
+  ProxyJump bastion
+  IdentityFile ~/.ssh/id_ldap
+`;
+
+const hostsOf = async (f: Fixture) => {
+  const result = await f.callTool("ssh_hosts");
+  expect(result.isError).toBeFalsy();
+  return JSON.parse(textOf(result)) as unknown;
+};
+
+describe("ssh_hosts", () => {
+  test("returns one entry per Allowlist alias with its Route, sudo, login method and Connection", async () => {
+    fixture = await startFixture({
+      config: "hosts:\n  vm8: { sudo: true }\n  ldap1: { sudo: false }\n",
+      sshConfig,
+      passEntries: ["egov/vm8/egov", "egov/vm8/root", "other/vm9/egov"],
+    });
+    expect(await hostsOf(fixture)).toEqual([
+      {
+        host: "vm8",
+        login_user: "egov",
+        address: "10.1.2.3:22",
+        sudo_allowed: true,
+        login_method: "keys then password",
+        pass_entry: "egov/vm8/egov",
+        connection_open: false,
+      },
+      {
+        host: "ldap1",
+        login_user: "admin",
+        address: "ldap1.example.test:2222",
+        via: "bastion",
+        sudo_allowed: false,
+        login_method: "key-only",
+        pass_entry: null,
+        connection_open: false,
+      },
+    ]);
+  });
+});
