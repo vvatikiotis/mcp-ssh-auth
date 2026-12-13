@@ -4,6 +4,6 @@ The MCP server is written in TypeScript on Node. It speaks MCP through the offic
 
 ## Considered Options
 
-- **Python or Go with their MCP SDKs.** Rejected: neither reuses ssh-pass code, and the official TypeScript SDK is the most mature. Go's single binary would have needed no runtime on the Operator's machine.
-- **Plain TypeScript without Effect.** Rejected: cleanup on abort, timeouts, typed failures and keeping Credentials and Access tokens out of logs would all be hand-written, in the places where a mistake leaks a Credential.
-- **Effect's own `McpServer` instead of the official SDK.** Rejected while it is marked unstable (as of `effect` 4.2.1). Switching later changes only the adapter layer.
+- Python or Go with their MCP SDKs. Rejected: neither reuses ssh-pass code, and the official TypeScript SDK is the most mature. Go's single binary would have needed no runtime on the Operator's machine.
+- Plain TypeScript without Effect. Rejected: cleanup on abort, timeouts, typed failures and keeping Credentials and Access tokens out of logs would all be hand-written, in the places where a mistake leaks a Credential.
+- Effect's own `McpServer` instead of the official SDK. Rejected while it is marked unstable (as of `effect` 4.2.1). Switching later changes only the adapter layer.
