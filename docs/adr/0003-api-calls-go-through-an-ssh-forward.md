@@ -11,4 +11,3 @@ The MCP server calls a REST API by adding a forward to the Host's existing maste
 ## Consequences
 
 - Plain HTTP still crosses the network only inside SSH. On the Host it crosses loopback, where root can read it; the agent gets root only through the sudo tools, which ask by default.
-- The earlier design note's rejection of port forwarding (D5, in the deleted `ssh-secrets-mcp-server-handoff.md`, see git history: "adds complexity", "use the existing Connection") no longer applies: the forward uses the existing Connection, and the complexity is what keeps the Credential off the Host.
