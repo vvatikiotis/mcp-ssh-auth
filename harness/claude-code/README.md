@@ -1,0 +1,35 @@
+# Claude Code setup
+
+`settings.json` here is the shipped Claude Code setup (SPEC.md, "Harness setup" and "Tools and default approvals"). It goes in the Operator's user-level `~/.claude/settings.json`, never in a project's `.claude/`, so it applies in every working directory.
+
+What it sets:
+
+- `permissions.allow` / `permissions.ask`: one rule per tool of the MCP server, `mcp__ssh-secrets-mcp__<tool>`, as in the approvals table. The `ask` rules prompt on every call, even if an `allow` rule is saved later in any settings file.
+- `sandbox.enabled`: Bash commands run in the sandbox.
+- `sandbox.filesystem.denyRead` on `~/.password-store`, `~/.gnupg` and `~/.ssh`, with `allowRead` re-opening `~/.ssh/config` for the shell; `Read` and `Edit` deny rules on the same places, so the Read tool cannot read `~/.ssh/config` either.
+- `sandbox.filesystem.denyWrite` and `Edit` deny rules on `/opt/homebrew`, `/usr/local`, `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`.
+- No `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`: Unix sockets stay blocked, so the harness's tools cannot reach the MCP server's control sockets.
+
+## Install
+
+Requires Node 22.18 or later (Node runs the TypeScript sources directly) and the dependencies installed with `pnpm install`.
+
+1. Write `~/.config/ssh-secrets-mcp/config.yaml` first if you set `pass_store`, `pass_path` or `gpg_path`: the installer reads them.
+2. Run `pnpm setup:claude-code` (or `node scripts/install-claude-code.ts`) from this repository. It merges `settings.json` into `~/.claude/settings.json`:
+   - your other settings and rules stay; the shipped rules are added once; `sandbox.enabled` is set to `true`;
+   - the previous file is kept as `~/.claude/settings.json.bak`;
+   - a `pass_store` from the config file is denied like `~/.password-store`, and the folders of `pass_path` and `gpg_path` are made read-only like `/opt/homebrew`.
+
+   It writes nothing, and says why, if the config file or `~/.claude/settings.json` cannot be parsed, if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if your user settings set `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`, or have an `allowRead` entry that re-opens a denied read place.
+3. Register the MCP server at user level, under the name `ssh-secrets-mcp`. The installer prints the exact command, for example:
+
+   ```sh
+   claude mcp add --scope user ssh-secrets-mcp -- /opt/homebrew/bin/node /path/to/ssh-secrets-mcp/src/main.ts
+   ```
+
+   Claude Code keeps user-scoped MCP servers in `~/.claude.json`. Run `claude mcp get ssh-secrets-mcp` to check it.
+4. Restart Claude Code.
+
+Run the installer again after changing `pass_store`, `pass_path` or `gpg_path`. It only adds rules: remove a rule for an old path from `~/.claude/settings.json` yourself.
+
+Before version 1 ships, the release check in SPEC.md ("Release check: harness setup") must pass on macOS with these settings.

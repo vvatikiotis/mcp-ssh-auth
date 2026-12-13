@@ -12,7 +12,8 @@
     "start": "node src/main.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "docs:check": "node scripts/docs-check.ts"
+    "docs:check": "node scripts/docs-check.ts",
+    "setup:claude-code": "node scripts/install-claude-code.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
