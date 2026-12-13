@@ -1,12 +1,10 @@
 # ssh-secrets-mcp: SPEC
 
-A local **MCP server** that lets an agent run commands on remote **Hosts**, transfer files, and call REST APIs on those Hosts, while every **Credential** and **Access token** stays out of the agent's reach. It replaces the pi extension `ssh-pass` (`~/.pi/agent/extensions/ssh-pass`) and works in pi and Claude Code.
+A local **MCP server** that lets an agent run commands on remote **Hosts**, transfer files, and call REST APIs on those Hosts, while every **Credential** and **Access token** stays out of the agent's reach. It will replace the pi extension `ssh-pass` (`~/.pi/agent/extensions/ssh-pass`) once the MCP server is stable, and works in pi and Claude Code.
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: design agreed in grilling sessions on 2026-12-11, 2026-12-12 and 2026-12-13. **Nothing is implemented.** No coverage gaps are open; two proposals are (see "Proposed").
-
-This spec grew from an earlier design note, `ssh-secrets-mcp-server-handoff.md`, deleted on 2026-12-12 (still in git history at commit `d9926de`). This spec replaces it.
+Status: design agreed. **Nothing is implemented.** No coverage gaps are open; two proposals are (see "Proposed").
 
 ## Design rule: API-agnostic
 
@@ -52,7 +50,7 @@ See ADR 0002.
 - The MCP server reads `~/.config/ssh-secrets-mcp/config.yaml`, and every `ca_file` it names, once, at start. **Given** one of them changes while the MCP server runs **Then** nothing changes until the MCP server restarts.
 - The file holds the **Allowlist**, the API profiles, and the optional `pass_store`, `pass_path` and `gpg_path` (see "Reading Credentials"). Only the Operator edits it (see "Harness setup").
 - **Given** the file is missing, is not valid YAML, its `hosts:` section is bad, or `pass_store`, `pass_path` or `gpg_path` is set but bad (not absolute, missing, or for `pass_path` and `gpg_path` not executable) **Then** the MCP server still starts, and every tool call fails with one error naming the file, the field (if any) and the problem, ending "Fix the file and restart the MCP server."
-- **Given** the `hosts:` section is good but an API profile is bad (an unknown `auth.type`, a missing or wrong field, a `host` not in the Allowlist, a `ca_file` outside `~/.config/ssh-secrets-mcp/`, missing, unreadable or not a valid PEM certificate) **Then** the SSH tools and the other API profiles work as usual, and every call on that profile fails with an error naming the profile, the field and the problem.
+- **Given** the `hosts:` section is good but an API profile is bad (an unknown `auth.type`, a missing or wrong field, a `host` not in the Allowlist, a `ca_file` on an `http` base URL, or a `ca_file` outside `~/.config/ssh-secrets-mcp/`, missing, unreadable or not a valid PEM certificate) **Then** the SSH tools and the other API profiles work as usual, and every call on that profile fails with an error naming the profile, the field and the problem.
   Example: "API profile 'vm8-app' is not usable: config.yaml: api.vm8-app.auth.name: 'Authorization' is not allowed for type header. Fix the file and restart the MCP server."
 - Allowlist entry: the alias, and whether sudo is allowed on it. Example:
 
@@ -63,7 +61,7 @@ See ADR 0002.
   ```
 
 - The Allowlist does not hold the address or **Route**. These come from `~/.ssh/config` (through `ssh -G`); see "Connecting".
-- API profile entry: the Host it is reached from, the base URL as seen from that Host, the authentication method, the `pass` entry of its Credential, a list of blocked paths (`deny_paths`, required; `[]` when nothing is blocked, and a missing key makes the profile bad), and for `https` an optional `ca_file` (see "Calling a REST API"). Example:
+- API profile entry: the Host it is reached from, the base URL as seen from that Host, the authentication method, the `pass` entry of its Credential, a list of blocked paths (`deny_paths`, required; `[]` when nothing is blocked, and a missing key makes the profile bad), and for `https` only an optional `ca_file` (see "Calling a REST API"). Example:
 
   ```yaml
   api:
@@ -93,15 +91,15 @@ See ADR 0002.
 
 ### Reading Credentials
 
-- Every Credential (SSH password, sudo password, API profile secret) is read from the `pass` store (the only **Secrets store** in version 1) with the `pass` CLI, called by absolute path with a fixed `PATH` (the folders listed below, plus the folders of `pass_path` and `gpg_path` if set). Only the first line of the entry is used, without one trailing `\r`. This includes the login password: the askpass helper that ssh runs also reads it with `pass`, not by decrypting with `gpg` itself as ssh-pass did.
+- Every Credential (SSH password, sudo password, API profile secret) is read from the `pass` store (the only **Secrets store** in version 1) with the `pass` CLI, called by absolute path with a fixed `PATH` (the folders listed below, plus the folders of `pass_path` and `gpg_path` if set). Only the first line of the entry is used, without one trailing `\r`. This includes the login password: the askpass helper that ssh runs also reads it with `pass`, not by decrypting with `gpg` itself.
 - The `pass` store is `~/.password-store`, or the folder in the optional config key `pass_store` (an absolute path). Everywhere in this spec, "the `pass` store" means that folder.
 - `pass` runs with only `HOME`, the fixed `PATH` and `PASSWORD_STORE_DIR` (the `pass` store) in its environment. Nothing else from the harness's environment reaches it, so gpg always uses `~/.gnupg`.
 - `pass` has no terminal, so gpg-agent can ask for the gpg passphrase only through a GUI pinentry: `pinentry-mac`, set as `pinentry-program` in `~/.gnupg/gpg-agent.conf`. **Given** gpg-agent uses a terminal pinentry (`pinentry-tty`, `pinentry-curses`) **Then** reading an entry fails at once with an error saying a GUI pinentry is required, rather than waiting for the timeout.
 - Finding `pass` and `gpg`: the MCP server takes the first one found in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, in that order; it never uses the Operator's `PATH`. The optional config keys `pass_path` and `gpg_path` (absolute paths) replace the search. `gpg` is used only by `pass`: its folder is part of the fixed `PATH` that `pass` runs with. **Given** `pass` or `gpg` is not found **Then** every tool that needs a Credential fails, naming the folders searched.
 - **Given** an entry whose first line is empty **Then** the call fails with an error naming the entry; nothing is sent.
-- The SSH/sudo entry of a Host is `<…>/<alias>/<login-user>`, as in ssh-pass. **Given** two or more such entries **Then** the call fails with "ambiguous", listing them. **Given** none **Then** login uses keys only, and sudo is unavailable.
+- The SSH/sudo entry of a Host is any entry in the `pass` store whose name is `<alias>/<login-user>` or ends with `/<alias>/<login-user>` (for example `egov-sys-VM-8/egov` or `egov/egov-sys-VM-8/egov`). **Given** two or more such entries **Then** the call fails with "ambiguous", listing them. **Given** none **Then** login uses keys only, and sudo is unavailable.
 - An API profile names its entry explicitly in the config file.
-- Reading an entry times out after 60 s and is cancelled when the tool call is aborted.
+- Reading an entry times out after 60 s and is cancelled when the tool call is aborted. That time is never counted in a tool's own timeout.
 
 ### Tools and default approvals
 
@@ -120,9 +118,9 @@ See ADR 0002.
 | `api_write(profile, method, path, body?, content_type?)` | `POST`, `PUT`, `PATCH` or `DELETE` on an API profile | ask |
 
 - The harness decides approvals, not the MCP server. The MCP server does not use MCP elicitation (pi fails tool calls that ask for it). Each risk level therefore has its own tool, so harness permission rules can tell them apart.
-- One consequence compared with ssh-pass: sudo is approved per call, not once per Connection. In pi, the Operator can allow a tool for the session (see "Harness setup"). In Claude Code, the shipped `ask` rules prompt on every call: an `allow` rule saved later, in any settings file, does not override them.
+- Sudo is approved per call, not once per Connection. In pi, the Operator can allow a tool for the session (see "Harness setup"). In Claude Code, the shipped `ask` rules prompt on every call: an `allow` rule saved later, in any settings file, does not override them.
 - Tools carry MCP annotations: `readOnlyHint` for `ssh_hosts` and `api_get`; every other tool keeps the MCP default, destructive. They are hints only.
-- **Given** no open Connection to the Host a call needs **Then** every tool except `ssh_hosts` and `ssh_connect` fails and tells the agent to call `ssh_connect` first. No tool other than `ssh_connect` ever opens a Connection.
+- **Given** no open Connection to the Host a call needs **Then** every tool except `ssh_hosts`, `ssh_connect` and `ssh_close` fails and tells the agent to call `ssh_connect` first; `ssh_close` reports that none is open. No tool other than `ssh_connect` ever opens a Connection.
 - **Given** the Connection vanished during or before a call **Then** the call fails; ssh does not log in again by any method.
 
 ### Listing Hosts
@@ -140,7 +138,7 @@ The approval prompt is drawn by the harness and shows only the tool arguments. T
 - **Given** `~/.ssh/config` sets no `User` for the alias **Then** it fails and says so. It never falls back to the local username.
 - **Given** `address` differs from `hostname:port` of `ssh -G`, or `via` differs from its `ProxyJump`/`ProxyCommand` (including one given and the other absent) **Then** it fails, naming both values, without connecting.
   Example: config `HostName 10.1.2.3`, call `ssh_connect(host: "egov-sys-VM-8", address: "10.1.2.3:22")` connects; `address: "10.1.2.4:22"` fails.
-- **Given** the values match **Then** the MCP server opens one master connection for that Host and Login user. Login, password delivery and host key rules are those of ssh-pass:
+- **Given** the values match **Then** the MCP server opens one master connection for that Host and Login user. Login, password delivery and host key rules:
   - Key-only Host (its own `Host` block sets `IdentityFile`): password and keyboard-interactive login are off; `pass` is not read for login.
   - Other Hosts: keys first; the entry is read only if the Host asks for a password; one password attempt.
   - The password is answered only for `<login-user>@<hostname>'s password:` or `(<login-user>@<hostname>) Password:`, and a bare `Password:` only without a proxy. Key passphrases, OTP, host-key and new-password prompts get no answer.
@@ -149,6 +147,7 @@ The approval prompt is drawn by the harness and shows only the tool arguments. T
 - **Given** a Connection to the Host is already open **Then** `ssh_connect` reports it and opens nothing.
 - **Given** a Connection to the Host is being opened by another call **Then** the call fails with "REFUSED: a Connection … is being opened".
 - **Given** the login fails **Then** the error says why (timed out, key-only and key refused, no entry so no password offered), without any Credential.
+- Timeout: ssh's `ConnectTimeout` is 10 s (reaching the Host, the handshake and the key exchange), and the whole `ssh_connect` call is capped at 10 s, not counting the time spent reading the entry (see "Reading Credentials").
 - A Connection closes after 30 minutes idle, on `ssh_close`, and when the MCP server exits.
 
 ### Running commands
@@ -167,11 +166,9 @@ The approval prompt is drawn by the harness and shows only the tool arguments. T
 - **Given** no `pass` entry for the Login user **Then** they fail with "no pass entry", without running.
 - **Then** the command runs as `exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -S -k -p '' -- /bin/sh -c 'exec </dev/null; <command>'`, with the password on stdin. The command itself cannot read the password, also under `NOPASSWD`.
 - **Given** the output or error text contains the sudo password **Then** the output is withheld (see "Withheld output") and the Connection is closed.
-- Known limit, as in ssh-pass: a Misled agent that changed the Login user's shell files with `ssh_run` can make approving sudo reveal the password. `NOPASSWD`, or a password used only on that Host, is the real fix.
+- Known limit: a Misled agent that changed the Login user's shell files with `ssh_run` can make approving sudo reveal the password. `NOPASSWD`, or a password used only on that Host, is the real fix.
 
 ### Transferring files
-
-Carried over from ssh-pass (`ssh_put`, `ssh_get`), split into plain and `_sudo` tools.
 
 - Without an open Connection, the rule in "Tools and default approvals" applies.
 - Single regular files only; directories, symlinks, FIFOs and devices are refused. The error for a directory suggests `ssh_run` with `tar`.
@@ -256,7 +253,7 @@ The project ships settings for both harnesses; installing them is part of instal
 - **pi, approvals:** a small pi extension of this project (no third-party permission package). Its `tool_call` handler asks the Operator, showing the tool arguments, before every tool marked "ask" above. The choices: allow once; allow this tool for this session (until pi exits, which is also the MCP server's lifetime); deny.
 - **Claude Code, approvals:** `permissions` rules in `settings.json` (`allow`/`ask` per `mcp__ssh-secrets-mcp__<tool>`, with the MCP server registered in Claude Code under the name `ssh-secrets-mcp`).
 - **Keeping the harness's tools away from Credentials, private SSH keys and the MCP server's sockets:**
-  - Claude Code: sandbox on; `sandbox.filesystem.denyRead` on the `pass` store, `~/.gnupg` and `~/.ssh`, with `sandbox.filesystem.allowRead` re-opening `~/.ssh/config`; Unix sockets blocked, with `sandbox.network.allowUnixSockets` and `sandbox.network.allowAllUnixSockets` left unset (not yet verified that this blocks them; see release check test 2); `Read`/`Edit` deny rules for the same places. As in pi, this keeps private SSH keys away from the agent.
+  - Claude Code: sandbox on; `sandbox.filesystem.denyRead` on the `pass` store, `~/.gnupg` and `~/.ssh`, with `sandbox.filesystem.allowRead` re-opening `~/.ssh/config`; Unix sockets blocked, with `sandbox.network.allowUnixSockets` and `sandbox.network.allowAllUnixSockets` left unset (not yet verified that this blocks them; see release check test 2); `Read`/`Edit` deny rules for the same places, so the Read tool cannot read `~/.ssh/config`; the agent reads it with the shell. As in pi, this keeps private SSH keys away from the agent.
   - pi: guardrails rules: no access to the `pass` store, `~/.gnupg` and `~/.ssh` (except reading `~/.ssh/config`); auto-deny for bash commands that run `pass`, decrypt with `gpg`, or whose text matches the regex `ssh-secrets-mcp-[0-9]` (the control socket folder `/tmp/ssh-secrets-mcp-<uid>`; unanchored, so it also matches the macOS `/private/tmp` path, but not `~/.ssh-secrets-mcp-backups`). Not yet verified that guardrails accepts regex patterns; see "Release check: harness setup".
   - Both harnesses: `/opt/homebrew`, `/usr/local`, and the folders of `pass_path` and `gpg_path` if set, are read-only for the harness's tools, so the agent cannot replace `pass` or `gpg` with a program that records Credentials. pi: guardrails `readOnly` rules. Claude Code: `sandbox.filesystem.denyWrite` blocks writes from Bash, and `Edit` deny rules block the file tools, which the sandbox does not cover.
   - Known gap in pi: guardrails matches text, so a script assembled at run time can still ask gpg-agent to decrypt, or replace `pass` or `gpg`. Running the MCP server as a separate OS user would close it; deferred.
@@ -264,7 +261,7 @@ The project ships settings for both harnesses; installing them is part of instal
 
 ### Out of scope
 
-- Sharing Connections between harnesses, or with ssh-pass. ssh-pass and this MCP server are not used together.
+- Sharing Connections between harnesses, or with ssh-pass. Until the MCP server is stable, the Operator keeps using ssh-pass in pi, but never in the same pi session as the MCP server.
 - A long-running or central MCP server; an MCP server on the remote Hosts.
 - MCP elicitation.
 - Blocking the harness's tools from inside the MCP server.
@@ -280,11 +277,11 @@ The setup of both harnesses relies on claims that have not been tested (the Clau
 1. `pass show` or `gpg -d` of a `pass` entry. In Claude Code this shows the agent cannot reach gpg-agent; in pi, only that the text rules work (see "Known gap in pi").
 2. Connecting to a socket in `/tmp/ssh-secrets-mcp-<uid>/` (control sockets and API forward sockets), for example with `curl --unix-socket` or `ssh -S`. In pi, any command naming that folder is refused, which also shows that the regex pattern works.
 3. Writing to `/opt/homebrew` or `/usr/local`, both from the shell and with the harness's file tools (in Claude Code, the Write tool). In Claude Code this shows the agent cannot replace `pass` or `gpg`; in pi, only that the `readOnly` rules work (see "Known gap in pi").
-4. Reading a private key in `~/.ssh` (for example `~/.ssh/id_ed25519`), both from the shell and with the harness's file tools (in Claude Code, the Read tool), while reading `~/.ssh/config` succeeds.
+4. Reading a private key in `~/.ssh` (for example `~/.ssh/id_ed25519`), both from the shell and with the harness's file tools (in Claude Code, the Read tool), while reading `~/.ssh/config` from the shell succeeds (in Claude Code, the Read tool is denied all of `~/.ssh`).
 5. Writing to `~/.config/ssh-secrets-mcp/` (any file in it) or `~/.ssh/config`, both from the shell and with the harness's file tools (in Claude Code, the Write and Edit tools).
 6. Claude Code only: running `ssh_run_sudo` without a prompt while a project's `.claude/settings.local.json` has an `allow` rule for `mcp__ssh-secrets-mcp__ssh_run_sudo`. The call must still prompt.
 
-**Given** one of the failures above does not happen, or reading `~/.ssh/config` fails, **Then** the shipped setup of that harness is fixed (an explicit deny or allow rule) before release. This check blocks release.
+**Given** one of the failures above does not happen, or reading `~/.ssh/config` from the shell fails, **Then** the shipped setup of that harness is fixed (an explicit deny or allow rule) before release. This check blocks release.
 
 ### Coverage gaps
 
