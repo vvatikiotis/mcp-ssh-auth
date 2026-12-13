@@ -4,6 +4,7 @@
   "private": true,
   "description": "Local MCP server: run commands on remote Hosts and call their REST APIs while Credentials stay out of the agent's reach",
   "type": "module",
+  "packageManager": "pnpm@12.21.0",
   "engines": {
     "node": ">=22.18"
   },
