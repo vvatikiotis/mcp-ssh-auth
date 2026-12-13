@@ -10,4 +10,4 @@ The MCP server calls a REST API by adding a forward to the Host's existing maste
 
 ## Consequences
 
-- Plain HTTP still crosses the network only inside SSH. On the Host it crosses loopback, where root can read it; the agent gets root only through the sudo tools, which ask by default.
+- Plain HTTP still crosses the network only inside SSH. On the Host it crosses loopback, where root can read it; the agent gets root only through the sudo tools or `ssh_connect_root`, which all ask.
