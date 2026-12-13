@@ -1,3 +1,4 @@
+import { userInfo } from "node:os";
 import { afterEach, describe, expect, test } from "vitest";
 import { type Fixture, startFixture, textOf } from "./fixture.ts";
 
@@ -109,4 +110,59 @@ describe("ssh_hosts", () => {
       },
     ]);
   });
+
+  test("an alias ssh -G cannot resolve is reported in its entry; other entries still return", async () => {
+    fixture = await startFixture({
+      config: "hosts:\n  broken: { sudo: true }\n  vm8: { sudo: false }\n",
+      sshConfig: `${sshConfig}\nHost broken\n  HostName %Z\n  User egov\n`,
+    });
+    const [broken, vm8] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
+    expect(broken).toEqual({
+      host: "broken",
+      sudo_allowed: true,
+      connection_open: false,
+      problem: expect.stringMatching(/^ssh -G cannot resolve 'broken': .*%Z/),
+    });
+    expect(vm8).toMatchObject({ host: "vm8", login_user: "egov", address: "10.1.2.3:22" });
+  });
+
+  test("an alias with no explicit User is reported in its entry; other entries still return", async () => {
+    fixture = await startFixture({
+      config: "hosts:\n  nouser: { sudo: true }\n  vm8: { sudo: false }\n",
+      sshConfig: `${sshConfig}\nHost nouser\n  HostName 10.9.9.9\n`,
+    });
+    const [nouser, vm8] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
+    expect(nouser).toEqual({
+      host: "nouser",
+      address: "10.9.9.9:22",
+      sudo_allowed: true,
+      connection_open: false,
+      problem: "~/.ssh/config sets no User for 'nouser'. ssh_connect will refuse it rather than log in as the local username.",
+    });
+    expect(vm8).toMatchObject({ host: "vm8", login_user: "egov" });
+  });
+
+  test("a User that names the local username is explicit when the config sets it", async () => {
+    const me = userInfo().username;
+    fixture = await startFixture({
+      config: "hosts:\n  mine: { sudo: false }\n  wild: { sudo: false }\n",
+      sshConfig: `Host mine\n  HostName 10.9.9.9\n  User ${me}\n\nHost *\n  User ${me}\n`,
+    });
+    const [mine, wild] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
+    expect(mine).toMatchObject({ host: "mine", login_user: me });
+    expect(mine).not.toHaveProperty("problem");
+    expect(wild).toMatchObject({ host: "wild", login_user: me });
+    expect(wild).not.toHaveProperty("problem");
+  });
+
+  test("two or more matching pass entries show ambiguous with the list", async () => {
+    fixture = await startFixture({
+      config: "hosts:\n  vm8: { sudo: true }\n",
+      sshConfig,
+      passEntries: ["vm8/egov", "work/vm8/egov", "egov/vm8/root"],
+    });
+    const [vm8] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
+    expect(vm8).toMatchObject({ pass_entry: "ambiguous", pass_entries: ["vm8/egov", "work/vm8/egov"] });
+  });
 });
+
