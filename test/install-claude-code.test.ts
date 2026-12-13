@@ -1,0 +1,137 @@
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+
+const repo = join(import.meta.dirname, "..");
+const script = join(repo, "scripts", "install-claude-code.ts");
+
+let home: string;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "install-claude-code-"));
+});
+
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true });
+});
+
+/** Runs the installer with a temp HOME, so the real ~/.claude is never touched. */
+function install() {
+  return spawnSync(process.execPath, [script], { encoding: "utf8", env: { ...process.env, HOME: home } });
+}
+
+const settingsFile = () => join(home, ".claude", "settings.json");
+const installed = async () => JSON.parse(await readFile(settingsFile(), "utf8")) as Record<string, any>;
+const shipped = async () =>
+  JSON.parse(await readFile(join(repo, "harness", "claude-code", "settings.json"), "utf8")) as Record<string, any>;
+
+async function writeConfig(yaml: string) {
+  await mkdir(join(home, ".config", "ssh-secrets-mcp"), { recursive: true });
+  await writeFile(join(home, ".config", "ssh-secrets-mcp", "config.yaml"), yaml);
+}
+
+async function writeSettings(settings: unknown) {
+  await mkdir(join(home, ".claude"), { recursive: true });
+  await writeFile(settingsFile(), JSON.stringify(settings));
+}
+
+test("with no user settings and no config file, installs the shipped settings at user level", async () => {
+  const result = install();
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  expect(await installed()).toEqual(await shipped());
+});
+
+test("prints the command that registers the MCP server at user level as ssh-secrets-mcp", () => {
+  const result = install();
+  expect(result.stdout).toContain(
+    `claude mcp add --scope user ssh-secrets-mcp -- ${process.execPath} ${join(repo, "src", "main.ts")}`,
+  );
+});
+
+test("keeps the Operator's other settings and rules, adds the shipped ones once, and keeps a backup", async () => {
+  const before = {
+    theme: "dark",
+    permissions: { allow: ["Bash(git status)", "mcp__ssh-secrets-mcp__ssh_hosts"], deny: ["Bash(rm -rf *)"] },
+    sandbox: { enabled: false, filesystem: { denyRead: ["~/secrets"] }, network: { allowedDomains: ["example.com"] } },
+  };
+  await writeSettings(before);
+  expect(install().status).toBe(0);
+  const after = await installed();
+  const ship = await shipped();
+  expect(after.theme).toBe("dark");
+  expect(after.permissions.allow).toEqual(["Bash(git status)", ...ship.permissions.allow]);
+  expect(after.permissions.ask).toEqual(ship.permissions.ask);
+  expect(after.permissions.deny).toEqual(["Bash(rm -rf *)", ...ship.permissions.deny]);
+  expect(after.sandbox.enabled).toBe(true);
+  expect(after.sandbox.filesystem.denyRead).toEqual(["~/secrets", ...ship.sandbox.filesystem.denyRead]);
+  expect(after.sandbox.network).toEqual({ allowedDomains: ["example.com"] });
+  expect(JSON.parse(await readFile(`${settingsFile()}.bak`, "utf8"))).toEqual(before);
+});
+
+test("running it twice changes nothing the second time", async () => {
+  install();
+  const first = await installed();
+  expect(install().status).toBe(0);
+  expect(await installed()).toEqual(first);
+});
+
+test("a pass_store in the config file is denied like ~/.password-store", async () => {
+  await writeConfig("hosts: {}\npass_store: /Volumes/keys/store\n");
+  expect(install().status).toBe(0);
+  const after = await installed();
+  expect(after.sandbox.filesystem.denyRead).toContain("/Volumes/keys/store");
+  expect(after.permissions.deny).toEqual(
+    expect.arrayContaining(["Read(//Volumes/keys/store/**)", "Edit(//Volumes/keys/store/**)"]),
+  );
+});
+
+test("the folders of pass_path and gpg_path in the config file are read-only, like /opt/homebrew", async () => {
+  await writeConfig("hosts: {}\npass_path: /opt/tools/pass/bin/pass\ngpg_path: /Users/op/gnupg/bin/gpg\n");
+  expect(install().status).toBe(0);
+  const after = await installed();
+  expect(after.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(["/opt/tools/pass/bin", "/Users/op/gnupg/bin"]));
+  expect(after.permissions.deny).toEqual(
+    expect.arrayContaining(["Edit(//opt/tools/pass/bin/**)", "Edit(//Users/op/gnupg/bin/**)"]),
+  );
+});
+
+test("refuses a pass_store, pass_path or gpg_path that is not an absolute path, and writes nothing", async () => {
+  await writeConfig("hosts: {}\npass_path: bin/pass\n");
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("pass_path: must be an absolute path");
+  await expect(readFile(settingsFile(), "utf8")).rejects.toThrow();
+});
+
+test.each([
+  ["allowAllUnixSockets", { sandbox: { network: { allowAllUnixSockets: true } } }, "sandbox.network.allowAllUnixSockets"],
+  ["allowUnixSockets", { sandbox: { network: { allowUnixSockets: ["/tmp/x.sock"] } } }, "sandbox.network.allowUnixSockets"],
+  ["an allowRead that re-opens ~/.gnupg", { sandbox: { filesystem: { allowRead: ["~/.gnupg/pubring.kbx"] } } }, "~/.gnupg/pubring.kbx"],
+  ["an allowRead of the home folder", { sandbox: { filesystem: { allowRead: ["~"] } } }, `"~"`],
+])("refuses user settings with %s, naming it, and leaves the file as it was", async (_, before, named) => {
+  await writeSettings(before);
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(named);
+  expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual(before);
+});
+
+test("refuses a user settings file that is not valid JSON, and leaves it as it was", async () => {
+  await mkdir(join(home, ".claude"), { recursive: true });
+  await writeFile(settingsFile(), "{ not json");
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`${settingsFile()}: not valid JSON`);
+  expect(await readFile(settingsFile(), "utf8")).toBe("{ not json");
+});
+
+test("refuses a config file that is not valid YAML, and writes nothing", async () => {
+  await writeConfig("pass_store: [\n");
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("config.yaml: not valid YAML");
+  await expect(readFile(settingsFile(), "utf8")).rejects.toThrow();
+});
