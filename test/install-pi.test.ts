@@ -1,0 +1,160 @@
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { refusedBy } from "./guardrails.ts";
+
+const repo = join(import.meta.dirname, "..");
+const script = join(repo, "scripts", "install-pi.ts");
+
+let home: string;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "install-pi-"));
+});
+
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true });
+});
+
+/** Runs the installer with a temp HOME, so the real ~/.pi is never touched. */
+function install(env: Record<string, string> = {}) {
+  const { PI_CODING_AGENT_DIR: _, ...rest } = process.env;
+  return spawnSync(process.execPath, [script], { encoding: "utf8", env: { ...rest, HOME: home, ...env } });
+}
+
+const extensions = () => join(home, ".pi", "agent", "extensions");
+const guardrailsFile = () => join(extensions(), "guardrails.json");
+const installed = async () => JSON.parse(await readFile(guardrailsFile(), "utf8")) as Record<string, any>;
+const shipped = async () =>
+  JSON.parse(await readFile(join(repo, "harness", "pi", "guardrails.json"), "utf8")) as Record<string, any>;
+
+test("with no pi settings and no config file, installs the extension and the shipped guardrails rules at user level", async () => {
+  const result = install();
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  expect(await readFile(join(extensions(), "ssh-secrets-mcp-approvals.ts"), "utf8")).toBe(
+    await readFile(join(repo, "harness", "pi", "ssh-secrets-mcp-approvals.ts"), "utf8"),
+  );
+  expect(await installed()).toEqual(await shipped());
+});
+
+test("prints the commands that install guardrails and register the MCP server at user level as ssh-secrets-mcp", () => {
+  const result = install();
+  expect(result.stdout).toContain("pi install npm:@aliou/pi-guardrails");
+  expect(result.stdout).toContain(`pi mcp add ssh-secrets-mcp -- ${process.execPath} ${join(repo, "src", "main.ts")}`);
+});
+
+test("installs in the folder that PI_CODING_AGENT_DIR names, where pi and guardrails then read it", async () => {
+  const agentDir = join(home, "elsewhere");
+  expect(install({ PI_CODING_AGENT_DIR: agentDir }).status).toBe(0);
+  expect(JSON.parse(await readFile(join(agentDir, "extensions", "guardrails.json"), "utf8"))).toEqual(await shipped());
+  await expect(readFile(join(agentDir, "extensions", "ssh-secrets-mcp-approvals.ts"), "utf8")).resolves.toBeTruthy();
+});
+
+async function writeGuardrails(config: unknown) {
+  await mkdir(extensions(), { recursive: true });
+  await writeFile(guardrailsFile(), JSON.stringify(config));
+}
+
+test("keeps the Operator's other guardrails settings and rules, replaces older copies of the shipped ones, and keeps a backup", async () => {
+  const theirs = { id: "project-env", protection: "noAccess", patterns: [{ pattern: ".env" }] };
+  const before = {
+    enabled: false,
+    applyBuiltinDefaults: true,
+    features: { policies: false, pathAccess: true },
+    policies: { rules: [theirs, { id: "ssh-secrets-mcp-ssh", protection: "none", patterns: [{ pattern: "old" }] }] },
+    permissionGate: { requireConfirmation: true, autoDenyPatterns: [{ pattern: "rm -rf /" }] },
+  };
+  await writeGuardrails(before);
+  expect(install().status).toBe(0);
+  const after = await installed();
+  const ship = await shipped();
+  expect(after.enabled).toBe(true);
+  expect(after.applyBuiltinDefaults).toBe(true);
+  expect(after.features).toEqual({ policies: true, permissionGate: true, pathAccess: true });
+  expect(after.policies.rules).toEqual([theirs, ...ship.policies.rules]);
+  expect(after.permissionGate.requireConfirmation).toBe(true);
+  expect(after.permissionGate.autoDenyPatterns).toEqual([{ pattern: "rm -rf /" }, ...ship.permissionGate.autoDenyPatterns]);
+  expect(JSON.parse(await readFile(`${guardrailsFile()}.bak`, "utf8"))).toEqual(before);
+});
+
+test("running it twice changes nothing the second time", async () => {
+  install();
+  const first = await installed();
+  expect(install().status).toBe(0);
+  expect(await installed()).toEqual(first);
+});
+
+async function writeConfig(yaml: string) {
+  await mkdir(join(home, ".config", "ssh-secrets-mcp"), { recursive: true });
+  await writeFile(join(home, ".config", "ssh-secrets-mcp", "config.yaml"), yaml);
+}
+
+test("a pass_store from the config file gets no access, like ~/.password-store, whether or not it is under the home folder", async () => {
+  for (const store of ["/Volumes/keys/store", "HOME/vaults/pass"]) {
+    const path = store.replace("HOME", home);
+    await writeConfig(`pass_store: ${path}/\nhosts: {}\n`);
+    expect(install().status).toBe(0);
+    const config = await installed();
+    for (const target of [path, `${path}/egov/egov-sys-VM-8/egov.gpg`, `${path}/.git/config`]) {
+      expect(refusedBy(config, "read", target, home), target).toBeDefined();
+    }
+    if (store.startsWith("HOME")) expect(refusedBy(config, "read", "~/vaults/pass/a.gpg", home)).toBeDefined();
+    expect(refusedBy(config, "read", `${path}-other/a`, home)).toBeUndefined();
+  }
+});
+
+test("the folders of pass_path and gpg_path from the config file are read-only, like /opt/homebrew", async () => {
+  await writeConfig(`pass_path: /opt/local/bin/pass\ngpg_path: ${home}/bin/gpg\nhosts: {}\n`);
+  expect(install().status).toBe(0);
+  const config = await installed();
+  for (const target of ["/opt/local/bin/pass", "/opt/local/bin/new-program", `${home}/bin/gpg`, "~/bin/gpg"]) {
+    expect(refusedBy(config, "write", target, home), target).toBeDefined();
+    expect(refusedBy(config, "read", target, home), target).toBeUndefined();
+  }
+  expect(refusedBy(config, "write", "/opt/local/lib/x", home)).toBeUndefined();
+});
+
+test("running it again after a config key changes drops the rule for the old path", async () => {
+  await writeConfig("pass_path: /opt/local/bin/pass\nhosts: {}\n");
+  install();
+  await writeConfig("pass_path: /usr/pkg/bin/pass\nhosts: {}\n");
+  expect(install().status).toBe(0);
+  const config = await installed();
+  expect(refusedBy(config, "write", "/opt/local/bin/pass", home)).toBeUndefined();
+  expect(refusedBy(config, "write", "/usr/pkg/bin/pass", home)).toBeDefined();
+});
+
+/** Expects the installer to refuse, saying why, and to leave ~/.pi untouched. */
+async function expectRefusal(why: string) {
+  const before = await readFile(guardrailsFile(), "utf8").catch(() => undefined);
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("Nothing installed.");
+  expect(result.stderr).toContain(why);
+  expect(await readFile(guardrailsFile(), "utf8").catch(() => undefined)).toBe(before);
+  await expect(readFile(join(extensions(), "ssh-secrets-mcp-approvals.ts"))).rejects.toThrow();
+}
+
+test("refuses, writing nothing, when the config file is not valid YAML", async () => {
+  await writeConfig("pass_store: [unclosed\n");
+  await expectRefusal("config.yaml: not valid YAML");
+});
+
+test("refuses, writing nothing, when pass_store, pass_path or gpg_path is not an absolute path", async () => {
+  await writeConfig("gpg_path: bin/gpg\nhosts: {}\n");
+  await expectRefusal("gpg_path: must be an absolute path");
+});
+
+test("refuses, writing nothing, when guardrails.json is not valid JSON", async () => {
+  await mkdir(extensions(), { recursive: true });
+  await writeFile(guardrailsFile(), "{ not json");
+  await expectRefusal("guardrails.json: not valid JSON");
+});
+
+test("refuses, writing nothing, when guardrails.json has allowed command patterns, which skip the auto-deny patterns", async () => {
+  await writeGuardrails({ permissionGate: { allowedPatterns: [{ pattern: "git" }] } });
+  await expectRefusal("permissionGate.allowedPatterns");
+});

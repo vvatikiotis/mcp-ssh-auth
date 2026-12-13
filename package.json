@@ -13,7 +13,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "docs:check": "node scripts/docs-check.ts",
-    "setup:claude-code": "node scripts/install-claude-code.ts"
+    "setup:claude-code": "node scripts/install-claude-code.ts",
+    "setup:pi": "node scripts/install-pi.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
