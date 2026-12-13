@@ -36,7 +36,8 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
   for (const entry of options.passEntries ?? []) {
     const file = join(passStore, `${entry}.gpg`);
     await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, "not really encrypted");
+    // Unreadable: ssh_hosts must find entries by name, never by reading or decrypting them.
+    await writeFile(file, "not really encrypted", { mode: 0o000 });
   }
 
   const server = await startMcpServer({

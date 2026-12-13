@@ -20,6 +20,10 @@ const listHost = (entry: AllowlistEntry, deps: HostsDeps): Effect.Effect<HostLis
     const resolved = yield* Effect.result(resolveHost(entry.alias, deps.ssh));
     if (resolved._tag === "Failure") return { ...base, ...tail, problem: resolved.failure.message };
     const host = resolved.success;
+    if (!host.explicitUser) {
+      const problem = `~/.ssh/config sets no User for '${entry.alias}'. ssh_connect will refuse it rather than log in as the local username.`;
+      return { ...base, ...host.route, ...tail, problem };
+    }
     const entries = yield* findPassEntries(deps.passStore, entry.alias, host.loginUser);
     const passEntry =
       entries.length === 0 ? { pass_entry: null } : entries.length === 1 ? { pass_entry: entries[0] } : { pass_entry: "ambiguous", pass_entries: entries };
