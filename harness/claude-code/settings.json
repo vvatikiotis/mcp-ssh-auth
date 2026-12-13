@@ -1,0 +1,40 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__ssh-secrets-mcp__ssh_hosts",
+      "mcp__ssh-secrets-mcp__ssh_run",
+      "mcp__ssh-secrets-mcp__ssh_close",
+      "mcp__ssh-secrets-mcp__api_get"
+    ],
+    "ask": [
+      "mcp__ssh-secrets-mcp__ssh_connect",
+      "mcp__ssh-secrets-mcp__ssh_connect_root",
+      "mcp__ssh-secrets-mcp__ssh_run_sudo",
+      "mcp__ssh-secrets-mcp__ssh_put",
+      "mcp__ssh-secrets-mcp__ssh_get",
+      "mcp__ssh-secrets-mcp__ssh_put_sudo",
+      "mcp__ssh-secrets-mcp__ssh_get_sudo",
+      "mcp__ssh-secrets-mcp__api_write"
+    ],
+    "deny": [
+      "Read(~/.password-store/**)",
+      "Edit(~/.password-store/**)",
+      "Read(~/.gnupg/**)",
+      "Edit(~/.gnupg/**)",
+      "Read(~/.ssh/**)",
+      "Edit(~/.ssh/**)",
+      "Edit(//opt/homebrew/**)",
+      "Edit(//usr/local/**)",
+      "Edit(~/.config/ssh-secrets-mcp/**)",
+      "Edit(~/.ssh/config)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "filesystem": {
+      "denyRead": ["~/.password-store", "~/.gnupg", "~/.ssh"],
+      "allowRead": ["~/.ssh/config"],
+      "denyWrite": ["/opt/homebrew", "/usr/local", "~/.config/ssh-secrets-mcp", "~/.ssh/config"]
+    }
+  }
+}
