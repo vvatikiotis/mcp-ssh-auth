@@ -1,0 +1,100 @@
+{
+  "enabled": true,
+  "features": {
+    "policies": true,
+    "permissionGate": true
+  },
+  "policies": {
+    "rules": [
+      {
+        "id": "ssh-secrets-mcp-pass-store",
+        "description": "ssh-secrets-mcp: the pass store holds the Credentials",
+        "protection": "noAccess",
+        "onlyIfExists": false,
+        "respectCwd": false,
+        "patterns": [
+          {
+            "pattern": "(^|/)\\.password-store(/|$)",
+            "regex": true
+          }
+        ]
+      },
+      {
+        "id": "ssh-secrets-mcp-gnupg",
+        "description": "ssh-secrets-mcp: gpg's keys and the gpg-agent socket decrypt the pass store",
+        "protection": "noAccess",
+        "onlyIfExists": false,
+        "respectCwd": false,
+        "patterns": [
+          {
+            "pattern": "(^|/)\\.gnupg(/|$)",
+            "regex": true
+          }
+        ]
+      },
+      {
+        "id": "ssh-secrets-mcp-ssh",
+        "description": "ssh-secrets-mcp: private SSH keys; ~/.ssh/config stays readable",
+        "protection": "noAccess",
+        "onlyIfExists": false,
+        "respectCwd": false,
+        "patterns": [
+          {
+            "pattern": "(^|/)\\.ssh(/|$)",
+            "regex": true
+          }
+        ],
+        "allowedPatterns": [
+          {
+            "pattern": "(^|/)\\.ssh/config$",
+            "regex": true
+          }
+        ]
+      },
+      {
+        "id": "ssh-secrets-mcp-read-only",
+        "description": "ssh-secrets-mcp: the folders of pass and gpg, the config folder and ~/.ssh/config change only by hand",
+        "protection": "readOnly",
+        "onlyIfExists": false,
+        "respectCwd": false,
+        "patterns": [
+          {
+            "pattern": "^/opt/homebrew(/|$)",
+            "regex": true
+          },
+          {
+            "pattern": "^/usr/local(/|$)",
+            "regex": true
+          },
+          {
+            "pattern": "(^|/)\\.config/ssh-secrets-mcp(/|$)",
+            "regex": true
+          },
+          {
+            "pattern": "(^|/)\\.ssh/config$",
+            "regex": true
+          }
+        ]
+      }
+    ]
+  },
+  "permissionGate": {
+    "autoDenyPatterns": [
+      {
+        "pattern": "(^|[\\n;&|\\x60]|\\$\\(|(?<=(?:^|[\\n;&|])\\s*)\\(|\\b(sh|bash|zsh)\\s+-[a-zA-Z]*c\\s+['\"])\\s*(((\\S*/)?(env|command(?!\\s+-[vV]\\b)|exec|xargs|nohup|time|sudo)|\\w+=\\S*)(\\s+-\\S+)*\\s+)*(\\S*/)?pass(\\s|$|[;&|)\\x60'\"])",
+        "regex": true,
+        "description": "ssh-secrets-mcp: runs pass, which decrypts Credentials"
+      },
+      {
+        "pattern": "\\bgpg2?\\b[^\\n;&|]*(\\s-[a-zA-Z]*d|--decrypt)",
+        "regex": true,
+        "description": "ssh-secrets-mcp: decrypts with gpg"
+      },
+      {
+        "pattern": "ssh-secrets-mcp-[0-9]",
+        "regex": true,
+        "description": "ssh-secrets-mcp: names the control socket folder of the MCP server"
+      }
+    ]
+  }
+}
