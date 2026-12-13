@@ -13,6 +13,8 @@ export interface FixtureOptions {
   readonly sshConfig?: string;
   /** Names of entries in the `pass` store, e.g. `egov/vm8/egov`. */
   readonly passEntries?: ReadonlyArray<string>;
+  /** Runs before the MCP server starts, with the paths it will use. */
+  readonly beforeStart?: (paths: { readonly controlDir: string }) => Promise<void>;
 }
 
 export interface Fixture {
@@ -40,12 +42,9 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     await writeFile(file, "not really encrypted", { mode: 0o000 });
   }
 
-  const server = await startMcpServer({
-    configFile,
-    sshConfigFile,
-    passStore,
-    controlDir: join(dir, "control"),
-  });
+  const controlDir = join(dir, "control");
+  await options.beforeStart?.({ controlDir });
+  const server = await startMcpServer({ configFile, sshConfigFile, passStore, controlDir });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "test", version: "0" });

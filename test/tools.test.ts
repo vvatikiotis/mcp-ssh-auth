@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { afterEach, describe, expect, test } from "vitest";
 import { type Fixture, startFixture, textOf } from "./fixture.ts";
@@ -38,6 +39,13 @@ describe("config file errors", () => {
     fixture = await startFixture({ config: "hosts:\n  vm8: { sudo: true }\n  vm8: { sudo: false }\n" });
     const text = textOf(await fixture.callTool("ssh_hosts"));
     expect(text).toMatch(new RegExp(`^${escape(fixture.configFile)}: not valid YAML: `));
+  });
+
+  test("the file is read once, at start: a later fix needs a restart", async () => {
+    fixture = await startFixture({ config: "hosts:\n  vm8: {}\n" });
+    await writeFile(fixture.configFile, "hosts:\n  vm8: { sudo: true }\n");
+    const result = await fixture.callTool("ssh_hosts");
+    expect(textOf(result)).toMatch(/hosts\.vm8\.sudo: missing\. Fix the file and restart the MCP server\.$/);
   });
 
   test.each([
@@ -163,6 +171,20 @@ describe("ssh_hosts", () => {
     });
     const [vm8] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
     expect(vm8).toMatchObject({ pass_entry: "ambiguous", pass_entries: ["vm8/egov", "work/vm8/egov"] });
+  });
+});
+
+describe("control socket folder", () => {
+  test("a folder that cannot be used fails every tool call", async () => {
+    fixture = await startFixture({
+      config: "hosts: {}\n",
+      beforeStart: async ({ controlDir }) => {
+        await writeFile(controlDir, "a file, not a folder");
+      },
+    });
+    const result = await fixture.callTool("ssh_hosts");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/^Control socket folder .* is not a folder owned by this user; not using it\.$/);
   });
 });
 
