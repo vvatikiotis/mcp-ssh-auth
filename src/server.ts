@@ -6,9 +6,12 @@ import {
   CallToolRequestSchema,
   type CallToolResult,
   ListToolsRequestSchema,
+  type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Result } from "effect";
-import { loadConfig } from "./config.ts";
+import packageJson from "../package.json" with { type: "json" };
+import { type Config, loadConfig } from "./config.ts";
+import { makeControlDir } from "./control-dir.ts";
 import { type HostsDeps, listHosts } from "./hosts.ts";
 
 export interface ServerOptions {
@@ -27,39 +30,77 @@ export interface McpServerHandle {
   readonly close: () => Promise<void>;
 }
 
+/** What a tool's handler gets once the MCP server started cleanly. */
+interface ToolContext {
+  readonly config: Config;
+  readonly hosts: HostsDeps;
+}
+
+/** One of the MCP server's tools: its MCP listing and a handler that returns the result text. */
+interface ToolSpec {
+  readonly listing: Tool;
+  readonly run: (context: ToolContext) => Effect.Effect<string>;
+}
+
+const noArguments = { type: "object" as const, properties: {}, additionalProperties: false };
+
+const tools: ReadonlyArray<ToolSpec> = [
+  {
+    listing: {
+      name: "ssh_hosts",
+      description:
+        "List the Hosts in the Allowlist: for each, the Login user, the Route (address and via) from ~/.ssh/config, " +
+        "whether sudo is allowed, the login method, and whether a Connection is open. Reads no Credential.",
+      inputSchema: noArguments,
+      annotations: { readOnlyHint: true },
+    },
+    run: ({ config, hosts }) =>
+      listHosts(config, hosts).pipe(Effect.map((listing) => JSON.stringify(listing, null, 2))),
+  },
+];
+
 const errorResult = (message: string): CallToolResult => ({
   isError: true,
   content: [{ type: "text", text: message }],
 });
 
+/**
+ * Start the MCP server: read the config file and set up the control socket folder, once. If either
+ * fails, the MCP server still starts and every tool call fails with that error.
+ */
 export async function startMcpServer(options: ServerOptions): Promise<McpServerHandle> {
-  const config = await Effect.runPromise(Effect.result(loadConfig(options.configFile)));
+  const started = await Effect.runPromise(
+    Effect.result(
+      Effect.gen(function* () {
+        const config = yield* loadConfig(options.configFile);
+        yield* makeControlDir(options.controlDir);
+        const hosts: HostsDeps = {
+          ssh: {
+            ...(options.sshConfigFile === undefined ? {} : { file: options.sshConfigFile }),
+            scannedFile: options.sshConfigFile ?? join(userInfo().homedir, ".ssh", "config"),
+            localUser: userInfo().username,
+          },
+          passStore: options.passStore,
+          isConnectionOpen: () => false,
+        };
+        return { config, hosts } satisfies ToolContext;
+      }),
+    ),
+  );
 
-  const server = new Server({ name: "ssh-secrets-mcp", version: "0.0.0" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: [
-      {
-        name: "ssh_hosts",
-        description: "",
-        inputSchema: { type: "object" as const, properties: {} },
-        annotations: { readOnlyHint: true },
-      },
-    ],
-  }));
-  const hostsDeps: HostsDeps = {
-    ssh: {
-      ...(options.sshConfigFile === undefined ? {} : { file: options.sshConfigFile }),
-      scannedFile: options.sshConfigFile ?? join(userInfo().homedir, ".ssh", "config"),
-      localUser: userInfo().username,
-    },
-    passStore: options.passStore,
-    isConnectionOpen: () => false,
-  };
-  server.setRequestHandler(CallToolRequestSchema, async (): Promise<CallToolResult> => {
-    if (Result.isFailure(config)) return errorResult(config.failure.message);
-    const hosts = await Effect.runPromise(listHosts(config.success, hostsDeps));
-    return { content: [{ type: "text", text: JSON.stringify(hosts, null, 2) }] };
+  const server = new Server(
+    { name: "ssh-secrets-mcp", version: packageJson.version },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: tools.map((t) => t.listing) }));
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
+    const tool = tools.find((t) => t.listing.name === request.params.name);
+    if (!tool) return errorResult(`Unknown tool '${request.params.name}'.`);
+    if (Result.isFailure(started)) return errorResult(started.failure.message);
+    const text = await Effect.runPromise(tool.run(started.success), { signal: extra.signal });
+    return { content: [{ type: "text", text }] };
   });
+
   return {
     connect: (transport) => server.connect(transport),
     close: () => server.close(),
