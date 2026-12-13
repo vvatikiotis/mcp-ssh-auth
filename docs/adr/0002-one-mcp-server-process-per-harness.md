@@ -4,6 +4,6 @@ Each harness starts its own copy of the MCP server over stdio on the Operator's 
 
 ## Considered Options
 
-- **A long-running MCP server shared by several harnesses on a local socket.** Rejected: shared Connections and approvals across harnesses, and a process that outlives them.
-- **An MCP server on each remote Host, or one central MCP server.** Rejected: Credentials would sit on the Hosts, and a central MCP server needs its own authentication.
-- **MCP elicitation for approvals.** Rejected for now: pi fails tool calls that use it.
+- A long-running MCP server shared by several harnesses on a local socket. Rejected: shared Connections and approvals across harnesses, and a process that outlives them.
+- An MCP server on each remote Host, or one central MCP server. Rejected: Credentials would sit on the Hosts, and a central MCP server needs its own authentication.
+- MCP elicitation for approvals. Rejected for now: pi fails tool calls that use it.
