@@ -11,3 +11,17 @@
 - Use each concept's glossary term, every time, in every doc. Bold marks glossary terms only, plus the **Given**/**When**/**Then**/**And** keywords that the `behavior-specification` skill asks for.
 - Name tools as the threat model in `SPEC.md` does: _the MCP server's tools_ and _the harness's tools_.
 - Every change ripples. When a rule, name or value changes, find every passage in `SPEC.md`, `GLOSSARY.md`, `docs/adr/` and this file that restates or depends on it, and update them in the same edit. The edit is done when a search of all of them for the old wording finds only what you meant to keep.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on `vvatikiotis/mcp-ssh-auth`, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels, each named after its role: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
