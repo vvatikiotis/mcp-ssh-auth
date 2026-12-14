@@ -404,7 +404,8 @@ describe("vanished Connection", () => {
     expect(textOf(ran)).toBe(
       "The Connection to 'vm1' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.",
     );
-    expect(await authCount()).toBe(logins);
+    // Not even a TCP connection to the Host.
+    expect(await authCount()).toEqual(logins);
     expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
     expect(textOf(await connect(f))).toMatch(/^Connected to 'vm1'/);
   });
@@ -422,10 +423,16 @@ describe("vanished Connection", () => {
   });
 });
 
-/** How many logins the test sshd accepted so far, from its log. */
+/** How many TCP connections and logins the test sshd saw so far, from its log. */
 const authCount = async () => {
+  // sshd writes its log lines asynchronously; give the last one a moment.
+  await new Promise((r) => setTimeout(r, 300));
   const log = await readFile(join(sshd.dir, "sshd.log"), "utf8").catch(() => "");
-  return log.split("\n").filter((l) => /Accepted /.test(l)).length;
+  const lines = log.split("\n");
+  return {
+    connections: lines.filter((l) => /Connection from /.test(l)).length,
+    logins: lines.filter((l) => /Accepted /.test(l)).length,
+  };
 };
 
 describe("ssh_run", () => {
