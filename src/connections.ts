@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { Effect, Semaphore } from "effect";
+import { Effect, Redacted, Semaphore } from "effect";
 import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
@@ -22,7 +22,7 @@ import {
 import { sudoCommand } from "./shell.ts";
 import { type ResolvedHost, type Route, resolveHost, SAFE_PATH, SSH_BIN, type SshConfigOptions } from "./ssh-config.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
-import { containsSecret, WITHHELD_MESSAGE } from "./withheld.ts";
+import { mustWithhold, WITHHELD_MESSAGE } from "./withheld.ts";
 
 /** The whole `ssh_connect` call is capped at this, in milliseconds. */
 const CONNECT_CAP_MS = CONNECT_TIMEOUT_S * 1000;
@@ -79,7 +79,7 @@ export interface RunSudoRequest extends HostRequest {
 /** What a `_sudo` tool runs with: the open Connection, and the Login user's sudo password. */
 export interface SudoAccess {
   readonly handle: ConnectionHandle;
-  readonly password: string;
+  readonly password: Redacted.Redacted<string>;
 }
 
 export interface Connections {
@@ -255,7 +255,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
               SSH_SECRETS_MCP_HOME: pass.success.env.HOME,
               SSH_SECRETS_MCP_STORE: pass.success.env.PASSWORD_STORE_DIR,
             }
-          : { SSH_SECRETS_MCP_FAIL: pass.failure };
+          : { SSH_SECRETS_MCP_FAIL: pass.failure.message };
       return {
         SSH_ASKPASS: askpass.file,
         SSH_ASKPASS_REQUIRE: "force",
@@ -581,7 +581,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         });
       }
       return yield* readEntry(options.credentials, entries[0]!, options.readTimeoutMs).pipe(
-        Effect.mapError((why) => new ToolError({ message: `${why} Nothing was run.` })),
+        Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was run.` })),
       );
     });
 
@@ -611,12 +611,12 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const result = yield* runProcess(SSH_BIN, remoteArgs(handle, sudoCommand(command)), {
         env: sshEnv(),
         timeoutMs,
-        input: Buffer.from(`${password}\n`),
+        input: Buffer.from(`${Redacted.value(password)}\n`),
       });
       if (yield* vanished(host, handle, result)) return yield* vanishedError(host);
       const { output, text, isError } = commandResult(result, timeoutMs);
       // Both what the MCP server kept and what the agent would see: a cut can start inside a printed password.
-      if (containsSecret(result.out, password, result.outTruncated) || containsSecret(output.shown, password, output.cut)) {
+      if (mustWithhold(result.out, password, result.outTruncated) || mustWithhold(output.shown, password, output.cut)) {
         return yield* withhold(host);
       }
       return { text, isError };

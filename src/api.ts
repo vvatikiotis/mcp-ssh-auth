@@ -13,7 +13,7 @@ import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type CredentialsOptions, readEntry } from "./credentials.ts";
 import { HttpError, type HttpResponse, sendHttp, type TlsOptions } from "./http-client.ts";
 import { cutForAgent } from "./output.ts";
-import { containsSecret, WITHHELD_MESSAGE } from "./withheld.ts";
+import { mustWithhold, WITHHELD_MESSAGE } from "./withheld.ts";
 
 /** Each HTTP request may take this long, in milliseconds. Reading the Credential does not count. */
 export const API_TIMEOUT_MS = 15_000;
@@ -47,27 +47,33 @@ export interface ApiWrite {
   readonly contentType?: string;
 }
 
-/** What one call sends to prove itself, and every form of a secret that must never reach the agent. */
+/** What one call sends to prove itself, and every form of its Credential that must never reach the agent. */
 interface Authorization {
   readonly headers: Readonly<Record<string, string>>;
-  readonly secrets: ReadonlyArray<string>;
+  readonly forms: ReadonlyArray<Redacted.Redacted<string>>;
 }
 
-const basicForm = (user: string, password: string) => Buffer.from(`${user}:${password}`, "utf8").toString("base64");
+/** `base64(user:password)`, the form `Authorization: Basic` sends. */
+const basicForm = (user: string, password: Redacted.Redacted<string>) =>
+  Redacted.make(Buffer.from(`${user}:${Redacted.value(password)}`, "utf8").toString("base64"));
 
 /** `application/x-www-form-urlencoded` encoding of one value, as RFC 6749 section 2.3.1 asks for the client id and secret. */
 const formEncode = (value: string) => new URLSearchParams({ v: value }).toString().slice(2);
 
+/** `client_secret_basic`: `base64(urlencode(client_id):urlencode(client secret))`. */
+const clientSecretBasic = (clientId: string, clientSecret: Redacted.Redacted<string>) =>
+  basicForm(formEncode(clientId), Redacted.make(formEncode(Redacted.value(clientSecret))));
+
 /** The Authorization of a profile whose Credential is sent as it is (every type but `client_credentials`). */
-const authorize = (auth: Exclude<ApiAuth, { type: "client_credentials" }>, credential: string): Authorization => {
+const authorize = (auth: Exclude<ApiAuth, { type: "client_credentials" }>, credential: Redacted.Redacted<string>): Authorization => {
   switch (auth.type) {
     case "bearer":
-      return { headers: { Authorization: `Bearer ${credential}` }, secrets: [credential] };
+      return { headers: { Authorization: `Bearer ${Redacted.value(credential)}` }, forms: [credential] };
     case "header":
-      return { headers: { [auth.name]: credential }, secrets: [credential] };
+      return { headers: { [auth.name]: Redacted.value(credential) }, forms: [credential] };
     case "basic": {
       const encoded = basicForm(auth.user, credential);
-      return { headers: { Authorization: `Basic ${encoded}` }, secrets: [credential, encoded] };
+      return { headers: { Authorization: `Basic ${Redacted.value(encoded)}` }, forms: [credential, encoded] };
     }
   }
 };
@@ -171,9 +177,9 @@ export const makeApi = (options: ApiOptions): Api => {
       return Effect.succeed(entry.profile);
     });
 
-  /** Withhold a result that contains any form of a secret, and block the profile. */
-  const leaked = (secrets: ReadonlyArray<string>, texts: ReadonlyArray<readonly [string, boolean]>) =>
-    secrets.some((secret) => texts.some(([text, truncated]) => containsSecret(text, secret, truncated)));
+  /** Whether any of `texts` (each with whether it lost its beginning) carries one of `forms`. */
+  const leaked = (forms: ReadonlyArray<Redacted.Redacted<string>>, texts: ReadonlyArray<readonly [string, boolean]>) =>
+    forms.some((form) => texts.some(([text, truncated]) => mustWithhold(text, form, truncated)));
 
   const withhold = (profile: ApiProfile) =>
     Effect.suspend(() => {
@@ -218,25 +224,25 @@ export const makeApi = (options: ApiOptions): Api => {
     });
   };
 
-  /** The status line, body text and cut output of a response, and whether any of them leaks one of `secrets`. */
-  const readResponse = (response: HttpResponse, secrets: ReadonlyArray<string>) => {
+  /** The status line, body text and cut output of a response, and whether any of them leaks one of `forms`. */
+  const readResponse = (response: HttpResponse, forms: ReadonlyArray<Redacted.Redacted<string>>) => {
     const body = response.body.toString("utf8");
     const output = cutForAgent(body, response.truncated);
     const statusLine = `HTTP ${response.status}${response.statusText === "" ? "" : ` ${response.statusText}`}`;
-    const leaks = leaked(secrets, [[body, response.truncated], [output.shown, output.cut], [statusLine, false]]);
+    const leaks = leaked(forms, [[body, response.truncated], [output.shown, output.cut], [statusLine, false]]);
     return { statusLine, output, leaks };
   };
 
   /**
    * Trade the client secret for an Access token at the profile's `token_path` (`client_secret_basic`). The token is
-   * added to `secrets` and held for later calls; a successful token response never reaches the agent.
+   * added to `forms` and held for later calls; a successful token response never reaches the agent.
    */
   const fetchToken = (
     profile: ApiProfile,
     auth: Extract<ApiAuth, { type: "client_credentials" }>,
     socketPath: string,
-    secret: string,
-    secrets: string[],
+    clientSecret: Redacted.Redacted<string>,
+    forms: Array<Redacted.Redacted<string>>,
   ) =>
     Effect.gen(function* () {
       tokens.delete(profile.name);
@@ -248,18 +254,18 @@ export const makeApi = (options: ApiOptions): Api => {
           headers: {
             "Content-Type": "application/x-www-form-urlencoded",
             Accept: "application/json",
-            Authorization: `Basic ${basicForm(formEncode(auth.clientId), formEncode(secret))}`,
+            Authorization: `Basic ${Redacted.value(clientSecretBasic(auth.clientId, clientSecret))}`,
           },
           body: "grant_type=client_credentials",
         }),
       );
       if (sent._tag === "Failure") {
-        if (leaked(secrets, [[sent.failure.message, false]])) return yield* withhold(profile);
+        if (leaked(forms, [[sent.failure.message, false]])) return yield* withhold(profile);
         return yield* new ToolError({ message: failureText(profile, "the token request", sent.failure) });
       }
       const response = sent.success;
       if (response.status < 200 || response.status > 299) {
-        const { statusLine, output, leaks } = readResponse(response, secrets);
+        const { statusLine, output, leaks } = readResponse(response, forms);
         if (leaks) return yield* withhold(profile);
         const shown = isBinary(response) ? "" : `\n${output.text}`;
         return yield* new ToolError({ message: `The token request to API profile '${profile.name}' failed: ${statusLine}${shown}` });
@@ -282,13 +288,14 @@ export const makeApi = (options: ApiOptions): Api => {
       if (fields.token_type !== undefined && (typeof fields.token_type !== "string" || fields.token_type.toLowerCase() !== "bearer")) {
         return yield* unusable("with a token_type other than Bearer");
       }
-      secrets.push(token);
+      const accessToken = Redacted.make(token);
+      forms.push(accessToken);
       const seconds = expiresIn(fields.expires_in);
       tokens.set(profile.name, {
-        token: Redacted.make(token),
+        token: accessToken,
         ...(seconds !== undefined && { expiresAt: sentAt + seconds * 1000 }),
       });
-      return token;
+      return accessToken;
     });
 
   const call = (name: string, method: string, path: string, payload?: Payload) =>
@@ -302,7 +309,7 @@ export const makeApi = (options: ApiOptions): Api => {
         port: portOf(baseUrl),
       });
       const credential = yield* readEntry(options.credentials, auth.entry, options.readTimeoutMs).pipe(
-        Effect.mapError((why) => new ToolError({ message: `${why} Nothing was sent.` })),
+        Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was sent.` })),
       );
       const request = (headers: Readonly<Record<string, string>>) =>
         send(profile, socketPath, {
@@ -313,22 +320,22 @@ export const makeApi = (options: ApiOptions): Api => {
         });
 
       /** Every form of a Credential or Access token used in this call so far. */
-      const secrets: string[] = [];
+      const forms: Array<Redacted.Redacted<string>> = [];
       let sent: Result.Result<HttpResponse, HttpError>;
       if (auth.type === "client_credentials") {
-        secrets.push(credential, basicForm(formEncode(auth.clientId), formEncode(credential)));
+        forms.push(credential, clientSecretBasic(auth.clientId, credential));
         const held = tokens.get(name);
         const valid = held !== undefined && (held.expiresAt === undefined || Date.now() < held.expiresAt) ? held : undefined;
-        if (valid) secrets.push(Redacted.value(valid.token));
-        const token = valid ? Redacted.value(valid.token) : yield* fetchToken(profile, auth, socketPath, credential, secrets);
-        sent = yield* Effect.result(request({ Authorization: `Bearer ${token}` }));
+        if (valid) forms.push(valid.token);
+        const token = valid ? valid.token : yield* fetchToken(profile, auth, socketPath, credential, forms);
+        sent = yield* Effect.result(request({ Authorization: `Bearer ${Redacted.value(token)}` }));
         if (valid && sent._tag === "Success" && sent.success.status === 401) {
-          const renewed = yield* fetchToken(profile, auth, socketPath, credential, secrets);
-          sent = yield* Effect.result(request({ Authorization: `Bearer ${renewed}` }));
+          const renewed = yield* fetchToken(profile, auth, socketPath, credential, forms);
+          sent = yield* Effect.result(request({ Authorization: `Bearer ${Redacted.value(renewed)}` }));
         }
       } else {
         const authorization = authorize(auth, credential);
-        secrets.push(...authorization.secrets);
+        forms.push(...authorization.forms);
         if (!Object.values(authorization.headers).every(fitsHeader)) {
           return yield* new ToolError({
             message: `The Credential of API profile '${name}' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent.`,
@@ -337,14 +344,14 @@ export const makeApi = (options: ApiOptions): Api => {
         sent = yield* Effect.result(request(authorization.headers));
       }
       if (sent._tag === "Failure") {
-        if (leaked(secrets, [[sent.failure.message, false]])) return yield* withhold(profile);
+        if (leaked(forms, [[sent.failure.message, false]])) return yield* withhold(profile);
         const failure = failureText(profile, "the request", sent.failure);
         return yield* new ToolError({
           message: method === "GET" ? failure : `${failure.replace(/\.?$/, ".")} ${MAY_HAVE_APPLIED}`,
         });
       }
       const response = sent.success;
-      const { statusLine, output, leaks } = readResponse(response, secrets);
+      const { statusLine, output, leaks } = readResponse(response, forms);
       if (leaks) return yield* withhold(profile);
       if (isBinary(response)) {
         return yield* new ToolError({

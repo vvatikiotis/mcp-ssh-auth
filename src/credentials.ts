@@ -5,7 +5,7 @@
 import { constants } from "node:fs";
 import { access, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { Effect } from "effect";
+import { Data, Effect, Redacted } from "effect";
 import { runProcess } from "./run-process.ts";
 
 /** Searched for `pass` and `gpg`, in this order, unless `pass_path` or `gpg_path` is set. */
@@ -24,6 +24,9 @@ export interface CredentialsOptions {
   /** Searched for `pass` and `gpg`: SEARCH_FOLDERS, except in tests. */
   readonly searchFolders: ReadonlyArray<string>;
 }
+
+/** No Credential can be read, or this one could not be. `message` names the entry, if any, never its contents. */
+export class CredentialError extends Data.TaggedError("CredentialError")<{ readonly message: string }> {}
 
 /** How to run `pass`: by absolute path, with exactly this environment. */
 export interface PassCommand {
@@ -84,14 +87,14 @@ const terminalPinentry = async (home: string, gpg: string) => {
  * PASSWORD_STORE_DIR. The fixed PATH starts with the folder of `gpg_path`, then that of `pass_path` (each if
  * set), then the search folders: `pass` runs `gpg` by name, so a `gpg_path` comes before any other `gpg`.
  */
-export const passCommand = (options: CredentialsOptions): Effect.Effect<PassCommand, string> =>
+export const passCommand = (options: CredentialsOptions): Effect.Effect<PassCommand, CredentialError> =>
   Effect.gen(function* () {
     const pass = yield* Effect.promise(() => find("pass", options.passPath, options.searchFolders));
-    if (pass === undefined) return yield* Effect.fail(notFound("pass", "pass_path", options.searchFolders));
+    if (pass === undefined) return yield* new CredentialError({ message: notFound("pass", "pass_path", options.searchFolders) });
     const gpg = yield* Effect.promise(() => find("gpg", options.gpgPath, options.searchFolders));
-    if (gpg === undefined) return yield* Effect.fail(notFound("gpg", "gpg_path", options.searchFolders));
+    if (gpg === undefined) return yield* new CredentialError({ message: notFound("gpg", "gpg_path", options.searchFolders) });
     const pinentry = yield* Effect.promise(() => terminalPinentry(options.home, gpg));
-    if (pinentry !== undefined) return yield* Effect.fail(pinentry);
+    if (pinentry !== undefined) return yield* new CredentialError({ message: pinentry });
     // gpg_path first: a `gpg` in the folder of pass_path would otherwise win over it.
     const configured = [options.gpgPath, options.passPath].flatMap((file) => (file === undefined ? [] : [dirname(file)]));
     const path = [...new Set([...configured, ...options.searchFolders])].join(":");
@@ -102,17 +105,22 @@ export const passCommand = (options: CredentialsOptions): Effect.Effect<PassComm
 const ENTRY_MAX_BYTES = 64 * 1024;
 
 /**
- * Read the first line of a `pass` entry, without one trailing `\r`: for a sudo password. Fails, naming the entry and
+ * Read the first line of a `pass` entry, without one trailing `\r`: a Credential. Fails, naming the entry and
  * never showing what `pass` printed, when `pass` cannot be run or fails, takes longer than `timeoutMs`, or the first
  * line is empty. Interrupting the Effect (the tool call was aborted) ends `pass`.
  */
-export const readEntry = (options: CredentialsOptions, entry: string, timeoutMs: number): Effect.Effect<string, string> =>
+export const readEntry = (
+  options: CredentialsOptions,
+  entry: string,
+  timeoutMs: number,
+): Effect.Effect<Redacted.Redacted<string>, CredentialError> =>
   Effect.gen(function* () {
     const { pass, env } = yield* passCommand(options);
     const result = yield* runProcess(pass, ["show", "--", entry], { env, timeoutMs, stdoutLimit: ENTRY_MAX_BYTES });
-    if (result.timedOut) return yield* Effect.fail(`Reading pass entry ${entry} timed out after ${timeoutMs / 1000} s.`);
-    if (result.code !== 0) return yield* Effect.fail(`pass could not read entry ${entry} (exit ${result.code ?? "by a signal"}).`);
+    const fail = (message: string) => new CredentialError({ message });
+    if (result.timedOut) return yield* fail(`Reading pass entry ${entry} timed out after ${timeoutMs / 1000} s.`);
+    if (result.code !== 0) return yield* fail(`pass could not read entry ${entry} (exit ${result.code ?? "by a signal"}).`);
     const line = (result.stdout ?? Buffer.alloc(0)).toString("utf8").split("\n")[0]!.replace(/\r$/, "");
-    if (line === "") return yield* Effect.fail(`pass entry ${entry} has an empty first line; nothing was sent.`);
-    return line;
+    if (line === "") return yield* fail(`pass entry ${entry} has an empty first line; nothing was sent.`);
+    return Redacted.make(line);
   });
