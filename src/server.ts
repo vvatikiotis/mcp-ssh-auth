@@ -142,9 +142,22 @@ const GetArgs = Schema.Struct({
   overwrite: Schema.optionalKey(Overwrite),
 });
 const ApiGetArgs = Schema.Struct({ profile: Profile, path: ApiPath });
+/**
+ * `api_write`'s method. GET, and a method of `WRITE_METHODS` in another letter case, get their own text; any other
+ * value gets the usual "Invalid arguments for …", worded as Effect words a value outside the list.
+ */
+const WriteMethod = Schema.Literals(WRITE_METHODS).annotate({
+  description: "The HTTP method.",
+  ...rule(`Expected ${WRITE_METHODS.map((m) => JSON.stringify(m)).join(" | ")}`, (given) => {
+    const capitals = typeof given === "string" ? given.toUpperCase() : undefined;
+    if (capitals === "GET") return "api_write does not send GET; use api_get. Nothing was sent.";
+    if (WRITE_METHODS.some((m) => m === capitals)) return `Use the method in capitals: ${capitals}. Nothing was sent.`;
+    return undefined;
+  }),
+});
 const ApiWriteArgs = Schema.Struct({
   profile: Profile,
-  method: Schema.Literals(WRITE_METHODS).annotate({ description: "The HTTP method." }),
+  method: WriteMethod,
   path: ApiPath,
   body: Schema.optionalKey(Schema.String.annotate({ description: "The request body, as text. Omit for none." })),
   content_type: Schema.optionalKey(

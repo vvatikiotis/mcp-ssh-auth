@@ -5,14 +5,18 @@
 import { Effect, Schema, SchemaIssue } from "effect";
 import { ToolError } from "./tool-result.ts";
 
-/** The rules made with `rule`, by their message annotation: how to word the failure, given the value the call passed. */
-const rules = new Map<string, (given: unknown) => string>();
+/**
+ * The rules made with `rule`, by their message annotation: how to word the failure, given the value the call passed;
+ * `undefined` for the usual "Invalid arguments for …".
+ */
+const rules = new Map<string, (given: unknown) => string | undefined>();
 
 /**
  * Annotations for a check whose failure the agent gets as its own text, not as "Invalid arguments for …": `message`
- * names the rule; `word` makes the error text from the value the call passed (default: `message` alone).
+ * names the rule; `word` makes the error text from the value the call passed (default: `message` alone), or returns
+ * `undefined` to give the usual "Invalid arguments for …" with `message`.
  */
-export const rule = (message: string, word: (given: unknown) => string = () => message) => {
+export const rule = (message: string, word: (given: unknown) => string | undefined = () => message) => {
   rules.set(message, word);
   return { message };
 };
@@ -33,8 +37,8 @@ export const decodeArgs = <S extends Schema.Top>(tool: string, schema: S, args: 
   Schema.decodeUnknownEffect(schema)(args ?? {}, { onExcessProperty: "error" }).pipe(
     Effect.mapError((e) => {
       const [issue] = formatIssue(e.issue).issues;
-      const word = issue === undefined ? undefined : rules.get(issue.message);
-      if (issue !== undefined && word !== undefined) return new ToolError({ message: word(valueAt(args, issue.path ?? [])) });
+      const worded = issue === undefined ? undefined : rules.get(issue.message)?.(valueAt(args, issue.path ?? []));
+      if (worded !== undefined) return new ToolError({ message: worded });
       return new ToolError({ message: `Invalid arguments for ${tool}: ${e.message.replace(/\n\s*/g, " ")}` });
     }),
   ) as Effect.Effect<S["Type"], ToolError>;
