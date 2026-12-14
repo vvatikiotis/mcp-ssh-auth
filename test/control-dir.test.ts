@@ -1,7 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ALIVE_SOCKET, BUILDING_PREFIX, type ControlDir, controlDirPath, makeControlDir } from "../src/control-dir.ts";
@@ -131,6 +133,37 @@ describe("the subfolder of one MCP server process", () => {
     expect((await readdir(path)).sort()).toEqual(
       [first.subfolder, second.subfolder].map((s) => s.slice(path.length + 1)).sort(),
     );
+  });
+
+  test("of a busy process, refusing the first check but answering a later one, is left alone", async () => {
+    const path = join(base, "control");
+    await mkdir(path, { mode: 0o700 });
+    // A running process whose alive socket refuses for a while (on macOS: a full listen queue). On Linux the socket
+    // file exists with nothing listening, so a check is refused, until the process starts listening on it.
+    const busy = join(path, "busyProcessName1");
+    await mkdir(busy, { mode: 0o700 });
+    const script = [
+      "import socket, sys",
+      "s = socket.socket(socket.AF_UNIX)",
+      `s.bind(${JSON.stringify(join(busy, ALIVE_SOCKET))})`,
+      "print('bound', flush=True)",
+      "sys.stdin.readline()",
+      "s.listen(8)",
+      "sys.stdin.readline()",
+    ].join("\n");
+    const listener = spawn("python3", ["-c", script], { stdio: ["pipe", "pipe", "inherit"] });
+    try {
+      await once(listener.stdout, "data");
+      const starting = make(path);
+      // Between the first check and the third, 200 ms after it.
+      await setTimeout(100);
+      listener.stdin.write("listen\n");
+      await starting;
+      expect((await stat(busy)).isDirectory()).toBe(true);
+      expect((await stat(join(busy, ALIVE_SOCKET))).isSocket()).toBe(true);
+    } finally {
+      listener.kill();
+    }
   });
 });
 
