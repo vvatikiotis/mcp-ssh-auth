@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ALIVE_SOCKET } from "../src/control-dir.ts";
+import { GPG_FOLDER } from "../src/credentials.ts";
 import { startMcpServer } from "../src/server.ts";
 
 export interface FixtureOptions {
@@ -40,7 +41,7 @@ export interface Fixture {
   readonly controlDir: string;
   /** The MCP server process's own subfolder of the control socket folder, where its sockets are. */
   readonly socketDir: string;
-  /** The names of the Connections' sockets in `socketDir`: everything there but the alive socket. */
+  /** The names of the Connections' sockets in `socketDir`: everything there but the alive socket and the gpg folder. */
   readonly sockets: () => Promise<string[]>;
   /** The MCP server's working directory: local transfer paths must be inside it. */
   readonly workDir: string;
@@ -101,7 +102,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     configFile,
     controlDir,
     socketDir,
-    sockets: async () => (await readdir(socketDir)).filter((name) => name !== ALIVE_SOCKET),
+    sockets: async () => (await readdir(socketDir)).filter((name) => name !== ALIVE_SOCKET && name !== GPG_FOLDER),
     workDir,
     client,
     callTool: async (name, args = {}, signal) =>

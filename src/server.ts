@@ -16,7 +16,7 @@ import { type Connections, type HostRequest, makeConnections } from "./connectio
 import { decodeArgs, inputSchema, rule } from "./tool-args.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { makeControlDir } from "./control-dir.ts";
-import { type CredentialsOptions, READ_TIMEOUT_MS, SEARCH_FOLDERS } from "./credentials.ts";
+import { type CredentialsOptions, GPG_FOLDER, READ_TIMEOUT_MS, SEARCH_FOLDERS } from "./credentials.ts";
 import { type HostsOptions, listHosts } from "./hosts.ts";
 import { makeTransfers, TRANSFER_MAX_BYTES, TRANSFER_TIMEOUT_MS, type Transfers } from "./transfer.ts";
 
@@ -366,6 +366,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
           ...(config.passPath === undefined ? {} : { passPath: config.passPath }),
           ...(config.gpgPath === undefined ? {} : { gpgPath: config.gpgPath }),
           searchFolders: options.searchFolders ?? SEARCH_FOLDERS,
+          gpgFolder: join(controlDir.subfolder, GPG_FOLDER),
         };
         const connections = makeConnections({
           ssh,

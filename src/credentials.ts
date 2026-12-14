@@ -2,7 +2,8 @@
  * What reading a Credential with `pass` needs: where `pass` and `gpg` are, the fixed `PATH` and environment
  * `pass` runs with, and whether gpg-agent could ask for the gpg passphrase at all.
  */
-import { readFile, realpath } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, readlink, realpath, rename, rm, symlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Data, Effect, Redacted } from "effect";
 import { isExecutableFile } from "./files.ts";
@@ -10,6 +11,12 @@ import { runProcess } from "./run-process.ts";
 
 /** Searched for `pass` and `gpg`, in this order, unless `pass_path` or `gpg_path` is set. */
 export const SEARCH_FOLDERS: ReadonlyArray<string> = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+
+/**
+ * The private folder of the MCP server, in its subfolder of the control socket folder: first on the fixed PATH, with
+ * `gpg` and `gpg2` both leading to the chosen gpg.
+ */
+export const GPG_FOLDER = "gpg";
 
 /** Reading one entry may take this long, in milliseconds, before it is stopped. */
 export const READ_TIMEOUT_MS = 60_000;
@@ -23,6 +30,8 @@ export interface CredentialsOptions {
   readonly gpgPath?: string;
   /** Searched for `pass` and `gpg`: SEARCH_FOLDERS, except in tests. */
   readonly searchFolders: ReadonlyArray<string>;
+  /** The MCP server's private folder for `gpg` and `gpg2` (GPG_FOLDER in its subfolder of the control socket folder). */
+  readonly gpgFolder: string;
 }
 
 /** No Credential can be read, or this one could not be. `message` names the entry, if any, never its contents. */
@@ -77,9 +86,31 @@ const terminalPinentry = async (home: string, gpg: string) => {
 };
 
 /**
+ * Make `gpg` and `gpg2` in `folder` symlinks to `gpg`, creating the folder with mode 0700 if needed. Each link is
+ * made under a random name and renamed into place, so concurrent reads never see a missing or half-made link.
+ */
+const linkGpg = async (folder: string, gpg: string) => {
+  await mkdir(folder, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "EEXIST") throw e;
+  });
+  await chmod(folder, 0o700);
+  for (const name of ["gpg", "gpg2"]) {
+    const link = join(folder, name);
+    if ((await readlink(link).catch(() => undefined)) === gpg) continue;
+    const temporary = join(folder, `.${name}-${randomBytes(8).toString("hex")}`);
+    await symlink(gpg, temporary);
+    await rename(temporary, link).catch(async (e) => {
+      await rm(temporary, { force: true });
+      throw e;
+    });
+  }
+};
+
+/**
  * How to run `pass`, or why no Credential can be read. `pass` runs with only HOME, the fixed PATH and
- * PASSWORD_STORE_DIR. The fixed PATH starts with the folder of `gpg_path`, then that of `pass_path` (each if
- * set), then the search folders: `pass` runs `gpg` by name, so a `gpg_path` comes before any other `gpg`.
+ * PASSWORD_STORE_DIR. `pass` runs `gpg` by name, and prefers any `gpg2` on the PATH, so the fixed PATH starts with the
+ * private gpg folder, where both lead to the chosen gpg. Then come the folder of `gpg_path`, then that of `pass_path`
+ * (each if set), then the search folders.
  */
 export const passCommand = (options: CredentialsOptions): Effect.Effect<PassCommand, CredentialError> =>
   Effect.gen(function* () {
@@ -89,9 +120,12 @@ export const passCommand = (options: CredentialsOptions): Effect.Effect<PassComm
     if (gpg === undefined) return yield* new CredentialError({ message: notFound("gpg", "gpg_path", options.searchFolders) });
     const pinentry = yield* Effect.promise(() => terminalPinentry(options.home, gpg));
     if (pinentry !== undefined) return yield* new CredentialError({ message: pinentry });
-    // gpg_path first: a `gpg` in the folder of pass_path would otherwise win over it.
+    yield* Effect.tryPromise({
+      try: () => linkGpg(options.gpgFolder, gpg),
+      catch: (e) => new CredentialError({ message: `Cannot read Credentials: ${options.gpgFolder} cannot be set up: ${String(e)}` }),
+    });
     const configured = [options.gpgPath, options.passPath].flatMap((file) => (file === undefined ? [] : [dirname(file)]));
-    const path = [...new Set([...configured, ...options.searchFolders])].join(":");
+    const path = [...new Set([options.gpgFolder, ...configured, ...options.searchFolders])].join(":");
     return { pass, env: { HOME: options.home, PATH: path, PASSWORD_STORE_DIR: options.passStore } };
   });
 
