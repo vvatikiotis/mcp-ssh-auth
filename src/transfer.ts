@@ -9,13 +9,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, open, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Redacted } from "effect";
 import { type Connections, type HostRequest, sshEnv, sshReason } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
 import { runProcess } from "./run-process.ts";
 import { shQuote, sudoCommand } from "./shell.ts";
-import { containsSecret } from "./withheld.ts";
+import { mustWithhold } from "./withheld.ts";
 import { remoteArgs, type ConnectionHandle } from "./ssh-args.ts";
 import { SSH_BIN } from "./ssh-config.ts";
 
@@ -260,7 +260,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
   const connectionFor = (request: HostRequest, sudo: boolean) =>
     sudo
       ? connections.sudo(request)
-      : connections.requireOpen(request.host).pipe(Effect.map((handle) => ({ handle, password: undefined as string | undefined })));
+      : connections.requireOpen(request.host).pipe(Effect.map((handle) => ({ handle, password: undefined as Redacted.Redacted<string> | undefined })));
 
   /**
    * Run a script on the Host as the Login user, with `input` on stdin; or, given the sudo password, through sudo,
@@ -269,17 +269,17 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
   const runScript = (
     handle: ConnectionHandle,
     script: string,
-    o: { readonly password?: string | undefined; readonly input?: Uint8Array; readonly timeoutMs: number; readonly stdoutLimit?: number },
+    o: { readonly password?: Redacted.Redacted<string> | undefined; readonly input?: Uint8Array; readonly timeoutMs: number; readonly stdoutLimit?: number },
   ) =>
     runProcess(SSH_BIN, remoteArgs(handle, o.password === undefined ? shCommand(script) : sudoCommand(shCommand(script))), {
       env: sshEnv(),
       timeoutMs: o.timeoutMs,
-      ...(o.password !== undefined ? { input: Buffer.from(`${o.password}\n`) } : o.input ? { input: o.input } : {}),
+      ...(o.password !== undefined ? { input: Buffer.from(`${Redacted.value(o.password)}\n`) } : o.input ? { input: o.input } : {}),
       ...(o.stdoutLimit === undefined ? {} : { stdoutLimit: o.stdoutLimit }),
     });
 
   /** Stop a timed-out or aborted `ssh_put` or `ssh_put_sudo` on the Host and undo its write; says what happened. */
-  const undoPut = (handle: ConnectionHandle, remotePath: string, work: string, password: string | undefined) =>
+  const undoPut = (handle: ConnectionHandle, remotePath: string, work: string, password: Redacted.Redacted<string> | undefined) =>
     runScript(handle, undoScript(remotePath, work), { password, timeoutMs: UNDO_TIMEOUT_MS }).pipe(
       Effect.map((r) =>
         r.code === 0 && !r.timedOut
@@ -355,7 +355,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       const { result, undone } = password === undefined ? yield* write(undefined) : yield* uploadThenWrite;
       if (
         password !== undefined &&
-        (containsSecret(result.out, password, result.outTruncated) || (undone?.includes(password) ?? false))
+        (mustWithhold(result.out, password, result.outTruncated) || (undone !== undefined && mustWithhold(undone, password, false)))
       ) {
         return yield* connections.withhold(host);
       }
@@ -446,7 +446,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       // Through sudo, the file is the command's output: it is withheld, and not written, if it holds the password.
       if (
         password !== undefined &&
-        (containsSecret(result.out, password, result.outTruncated) || (result.stdout?.includes(password) ?? false))
+        (mustWithhold(result.out, password, result.outTruncated) || (result.stdout?.includes(Redacted.value(password)) ?? false))
       ) {
         return yield* connections.withhold(host);
       }
