@@ -89,6 +89,17 @@ describe("api_write on a bearer API profile", () => {
     expect(api.seen[0]?.headers.authorization).toBe(`Bearer ${CREDENTIAL}`);
   });
 
+  test("an empty string is a body: it is sent with its Content-Type, default or given", async () => {
+    const { f } = await start();
+    await f.callTool("api_write", { profile: "app", method: "POST", path: "/users", body: "" });
+    const typed = await f.callTool("api_write", { profile: "app", method: "PUT", path: "/users/7", body: "", content_type: "text/plain" });
+    expect(textOf(typed)).toBe("HTTP 200 OK\nok");
+    expect(api.seen).toHaveLength(2);
+    expect(api.seen[0]).toMatchObject({ method: "POST", url: "/users", body: "" });
+    expect(api.seen[0]?.headers).toMatchObject({ "content-type": "application/json", "content-length": "0" });
+    expect(api.seen[1]?.headers).toMatchObject({ "content-type": "text/plain", "content-length": "0" });
+  });
+
   test("content_type without a body fails without sending anything", async () => {
     const { f, pass } = await start();
     const result = await f.callTool("api_write", { profile: "app", method: "POST", path: "/users", content_type: "text/plain" });
@@ -103,14 +114,36 @@ describe("api_write on a bearer API profile", () => {
 describe("only method, path, body and content_type can be set", () => {
   test.each([
     { name: "a headers argument", args: { method: "POST", headers: { Authorization: "Bearer mine" } } },
-    { name: "a method other than POST, PUT, PATCH or DELETE", args: { method: "GET" } },
-    { name: "a lowercase method", args: { method: "post" } },
+    { name: "a method other than POST, PUT, PATCH, DELETE or GET", args: { method: "HEAD" } },
     { name: "a body that is not text", args: { method: "POST", body: { name: "a" } } },
   ])("$name fails without sending anything", async ({ args }) => {
     const { f, pass } = await start();
     const result = await f.callTool("api_write", { profile: "app", path: "/users", ...args });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(/^Invalid arguments for api_write: /);
+    expect(api.seen).toEqual([]);
+    expect(await pass.runs()).toEqual([]);
+  });
+
+  test.each(["GET", "get", "Get"])("method %j fails, saying to use api_get, without sending anything", async (method) => {
+    const { f, pass } = await start();
+    const result = await f.callTool("api_write", { profile: "app", method, path: "/users" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("api_write does not send GET; use api_get. Nothing was sent.");
+    expect(api.seen).toEqual([]);
+    expect(await pass.runs()).toEqual([]);
+  });
+
+  test.each([
+    ["post", "POST"],
+    ["Patch", "PATCH"],
+    ["put", "PUT"],
+    ["delete", "DELETE"],
+  ])("method %j fails, giving the method in capitals, without sending anything", async (method, capitals) => {
+    const { f, pass } = await start();
+    const result = await f.callTool("api_write", { profile: "app", method, path: "/users", body: "{}" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`Use the method in capitals: ${capitals}. Nothing was sent.`);
     expect(api.seen).toEqual([]);
     expect(await pass.runs()).toEqual([]);
   });
