@@ -51,6 +51,12 @@ const authorize = (auth: ApiAuth, credential: string): Authorization => {
   switch (auth.type) {
     case "bearer":
       return { headers: { Authorization: `Bearer ${credential}` }, secrets: [credential] };
+    case "header":
+      return { headers: { [auth.name]: credential }, secrets: [credential] };
+    case "basic": {
+      const encoded = Buffer.from(`${auth.user}:${credential}`, "utf8").toString("base64");
+      return { headers: { Authorization: `Basic ${encoded}` }, secrets: [credential, encoded] };
+    }
   }
 };
 

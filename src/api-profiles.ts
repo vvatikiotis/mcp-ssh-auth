@@ -5,7 +5,10 @@
 import type { AllowlistEntry } from "./config.ts";
 
 /** How the Credential is sent: one `auth.type` per way. */
-export type ApiAuth = { readonly type: "bearer"; readonly entry: string };
+export type ApiAuth =
+  | { readonly type: "bearer"; readonly entry: string }
+  | { readonly type: "header"; readonly name: string; readonly entry: string }
+  | { readonly type: "basic"; readonly user: string; readonly entry: string };
 
 export interface ApiProfile {
   readonly name: string;
@@ -58,9 +61,37 @@ const onlyKeys = (raw: Record<string, unknown>, allowed: ReadonlyArray<string>, 
   if (extra !== undefined) throw new Problem(prefix + extra, what);
 };
 
+/** Headers a `header` profile may not name, in any letter case. */
+const RESERVED_HEADERS = ["authorization", "cookie", "host"];
+
+/** An HTTP header name: a `token` of RFC 9110 section 5.6.2. */
+const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+const headerName = (raw: Record<string, unknown>): string => {
+  const name = requiredString(raw, "name", "auth.");
+  if (!HTTP_TOKEN.test(name)) throw new Problem("auth.name", `'${name}' is not an HTTP header name`);
+  if (RESERVED_HEADERS.includes(name.toLowerCase())) throw new Problem("auth.name", `'${name}' is not allowed for type header`);
+  return name;
+};
+
+/** A `basic` user name: it cannot hold the colon that ends it (RFC 7617 section 2). */
+const basicUser = (raw: Record<string, unknown>): string => {
+  const user = requiredString(raw, "user", "auth.");
+  if (user.includes(":")) throw new Problem("auth.user", "must not contain ':'");
+  return user;
+};
+
 /** Each `auth.type`: its fields besides `type`, and how to read them. */
 const AUTH_TYPES: Readonly<Record<string, { readonly fields: ReadonlyArray<string>; readonly read: (raw: Record<string, unknown>) => ApiAuth }>> = {
   bearer: { fields: ["entry"], read: (raw) => ({ type: "bearer", entry: requiredString(raw, "entry", "auth.") }) },
+  header: {
+    fields: ["name", "entry"],
+    read: (raw) => ({ type: "header", name: headerName(raw), entry: requiredString(raw, "entry", "auth.") }),
+  },
+  basic: {
+    fields: ["user", "entry"],
+    read: (raw) => ({ type: "basic", user: basicUser(raw), entry: requiredString(raw, "entry", "auth.") }),
+  },
 };
 
 const parseAuth = (raw: Record<string, unknown>): ApiAuth => {
