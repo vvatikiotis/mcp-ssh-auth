@@ -5,6 +5,7 @@
 import { realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { Effect } from "effect";
+import { isInside } from "./files.ts";
 import { ToolError } from "./tool-result.ts";
 
 export interface LocalPathRules {
@@ -28,8 +29,6 @@ const HARNESS_FOLDERS = [".claude", ".pi"];
  * keeps case this refuses a few more paths, never fewer.
  */
 const fold = (path: string) => path.toLowerCase();
-const isInside = (path: string, folder: string) =>
-  fold(path) === fold(folder) || fold(path).startsWith(fold(folder.endsWith(sep) ? folder : folder + sep));
 
 /** The folder and the folder with symlinks resolved (macOS `/tmp` is `/private/tmp`). */
 const bothForms = async (folder: string) => [folder, await realpath(folder).catch(() => folder)];
@@ -56,7 +55,7 @@ const violation = async (path: string, rules: LocalPathRules): Promise<string | 
   ];
   for (const folder of folders) {
     for (const form of await bothForms(folder)) {
-      if (isInside(path, form)) return `${path} is inside ${folder}, which file transfers never touch`;
+      if (isInside(path, form, { ignoreCase: true })) return `${path} is inside ${folder}, which file transfers never touch`;
     }
   }
   return undefined;
