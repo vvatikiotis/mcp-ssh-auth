@@ -6,7 +6,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
@@ -262,6 +262,38 @@ describe("ssh_put refuses local files that are not regular files", () => {
   }, 60_000);
 });
 
+describe("ssh_put and hard links", () => {
+  test("refuses a local file with a second hard link outside the working directory", async () => {
+    const f = await connected();
+    const key = join(f.dir, "home", ".ssh", "id_ed25519");
+    await mkdir(dirname(key), { recursive: true });
+    await writeFile(key, "private key\n");
+    await link(key, join(f.workDir, "notes.txt"));
+
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "notes.txt", remote_path: join(remote, "notes.txt") });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `REFUSED: ${join(f.workDir, "notes.txt")} has 2 hard links; one of them may be inside a folder that file transfers never touch. ` +
+        "Copy it to a new file first if you mean to upload it.",
+    );
+    expect(await readdir(remote)).toEqual([]);
+    expect(await readdir(hostTmp)).toEqual([]);
+  });
+
+  test("uploads a copy of it, which has one link", async () => {
+    const f = await connected();
+    await writeFile(join(f.dir, "original"), "contents\n");
+    await link(join(f.dir, "original"), join(f.workDir, "linked"));
+    await copyFile(join(f.workDir, "linked"), join(f.workDir, "copy"));
+
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "copy", remote_path: join(remote, "copy") });
+
+    expect(result.isError).toBeFalsy();
+    expect(await readFile(join(remote, "copy"), "utf8")).toBe("contents\n");
+  });
+});
+
 /** Each tool, called with a local path; the remote side is valid, so only the local path can be refused. */
 const transferWith = async (f: Fixture, tool: "ssh_put" | "ssh_get", localPath: string) => {
   const remoteFile = join(remote, "remote.txt");
@@ -430,6 +462,23 @@ describe("ssh_get", () => {
         `Size: 4 bytes. SHA-256: ${sha256("new\n")}.`,
     );
     expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("new\n");
+  });
+
+  test("with overwrite: true replaces a hard-linked local file with a new one, so the other link keeps its content", async () => {
+    const f = await connected();
+    const source = join(remote, "app.log");
+    await writeFile(source, "new\n");
+    const other = join(f.dir, "other-link");
+    await writeFile(other, "old\n");
+    await link(other, join(f.workDir, "app.log"));
+
+    const result = await f.callTool("ssh_get", { host: "vm1", remote_path: source, local_path: "app.log", overwrite: true });
+
+    expect(result.isError).toBeFalsy();
+    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("new\n");
+    expect(await readFile(other, "utf8")).toBe("old\n");
+    expect((await stat(other)).nlink).toBe(1);
+    expect((await stat(join(f.workDir, "app.log"))).mode & 0o7777).toBe(0o600);
   });
 
   test("refuses a local symlink or directory in the way, even with overwrite: true", async () => {
