@@ -56,6 +56,28 @@ const Executable = AbsolutePath.check(
   ),
 );
 
+/**
+ * The keys that name where `pass` and `gpg` are, checked only for being absolute paths: what the harness installers
+ * need, before the folders or programs exist on this machine.
+ */
+export const PassKeyPaths = Schema.Struct({
+  pass_store: Schema.optionalKey(AbsolutePath),
+  pass_path: Schema.optionalKey(AbsolutePath),
+  gpg_path: Schema.optionalKey(AbsolutePath),
+});
+
+/**
+ * The problem with the `pass` keys of a parsed config file, as "<key>: <problem>", or their values. Only the rules of
+ * PassKeyPaths are checked.
+ */
+export const checkPassKeyPaths = (parsed: Record<string, unknown>): { readonly problem: string } | typeof PassKeyPaths.Type => {
+  const picked = Object.fromEntries(Object.entries(parsed).filter(([key]) => Object.hasOwn(PassKeyPaths.fields, key)));
+  const issue = issueOf(Schema.decodeUnknownExit(PassKeyPaths)(picked));
+  if (issue === undefined) return picked as typeof PassKeyPaths.Type;
+  const { field, message } = firstProblem(issue);
+  return { problem: `${field}: ${message}` };
+};
+
 /** The parts of the file this module checks, in the order their problems are reported. `api:` is checked on its own. */
 const ConfigSchema = Schema.Struct({
   // A key that is not a HostAlias is an unexpected key of the Record.

@@ -9,17 +9,21 @@
  * Run it again after changing those keys.
  */
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
-import { parse } from "yaml";
+import {
+  InstallError,
+  isObject,
+  type Json,
+  type PassKeys,
+  parseJsonFile,
+  readIfExists,
+  readPassKeys,
+  writeAtomically,
+} from "./install-shared.ts";
 
 const repo = join(import.meta.dirname, "..");
-
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-
-const isObject = (v: Json | undefined): v is { [key: string]: Json } =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
  * Adds `shipped` to `existing`: objects merge key by key, arrays keep the existing entries and gain the missing
@@ -36,39 +40,6 @@ function merge(existing: Json | undefined, shipped: Json): Json {
     return [...existing, ...shipped.filter((v) => !seen.has(JSON.stringify(v)))];
   }
   return shipped;
-}
-
-class InstallError extends Error {}
-
-/** The config keys that change the settings: absolute paths, or undefined when unset. */
-interface PassKeys {
-  readonly pass_store?: string;
-  readonly pass_path?: string;
-  readonly gpg_path?: string;
-}
-
-async function readPassKeys(file: string): Promise<PassKeys> {
-  let text: string;
-  try {
-    text = await readFile(file, "utf8");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw e;
-  }
-  let raw: Record<string, unknown>;
-  try {
-    raw = (parse(text) ?? {}) as Record<string, unknown>;
-  } catch {
-    throw new InstallError(`${file}: not valid YAML. Fix the file and run this again.`);
-  }
-  const keys: Record<string, string> = {};
-  for (const key of ["pass_store", "pass_path", "gpg_path"] as const) {
-    const value = raw[key];
-    if (value === undefined || value === null) continue;
-    if (typeof value !== "string" || !isAbsolute(value)) throw new InstallError(`${file}: ${key}: must be an absolute path`);
-    keys[key] = normalize(value).replace(/(.)\/+$/, "$1");
-  }
-  return keys;
 }
 
 /** The settings that `keys` add to the shipped ones. Permission rules spell an absolute path with `//`. */
@@ -123,24 +94,6 @@ function check(file: string, settings: Json, shippedAllowRead: ReadonlyArray<str
   }
 }
 
-/** The current settings file, or undefined when there is none. */
-async function readSettings(file: string): Promise<string | undefined> {
-  try {
-    return await readFile(file, "utf8");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw e;
-  }
-}
-
-function parseSettings(file: string, text: string): Json {
-  try {
-    return JSON.parse(text) as Json;
-  } catch {
-    throw new InstallError(`${file}: not valid JSON. Fix the file and run this again.`);
-  }
-}
-
 function shippedAllowRead(shipped: Json): string[] {
   const sandbox = isObject(shipped) ? shipped["sandbox"] : undefined;
   const filesystem = isObject(sandbox) ? sandbox["filesystem"] : undefined;
@@ -151,15 +104,13 @@ function shippedAllowRead(shipped: Json): string[] {
 async function main() {
   const shipped = JSON.parse(await readFile(join(repo, "harness", "claude-code", "settings.json"), "utf8")) as Json;
   const target = join(homedir(), ".claude", "settings.json");
-  const current = await readSettings(target);
+  const current = await readIfExists(target);
   const keys = await readPassKeys(join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"));
-  const merged = merge(merge(current === undefined ? undefined : parseSettings(target, current), shipped), settingsFor(keys));
+  const merged = merge(merge(current === undefined ? undefined : parseJsonFile(target, current), shipped), settingsFor(keys));
   check(target, merged, shippedAllowRead(shipped));
   await mkdir(dirname(target), { recursive: true });
   if (current !== undefined) await writeFile(`${target}.bak`, current);
-  const temp = `${target}.tmp-${process.pid}`;
-  await writeFile(temp, `${JSON.stringify(merged, null, 2)}\n`);
-  await rename(temp, target);
+  await writeAtomically(target, `${JSON.stringify(merged, null, 2)}\n`);
   console.log(`Installed the ssh-secrets-mcp settings in ${target}.`);
   console.log("Register the MCP server at user level (once):");
   console.log(`  claude mcp add --scope user ssh-secrets-mcp -- ${process.execPath} ${join(repo, "src", "main.ts")}`);
