@@ -44,6 +44,17 @@ interface Connection {
   readonly route: Route;
 }
 
+/** What `ssh_connect` and `ssh_connect_root` ask for. */
+export interface ConnectRequest {
+  /** The Host's Allowlist entry; unset: `host` is not in the Allowlist. */
+  readonly entry: AllowlistEntry | undefined;
+  readonly host: string;
+  readonly address: string;
+  readonly via: string | undefined;
+  /** `ssh_connect_root`: the Login user must be root. `ssh_connect`: it must not be. */
+  readonly root: boolean;
+}
+
 export interface Connections {
   /**
    * Whether a Connection to the alias is open, from the MCP server's own record. Never talks to the master,
@@ -51,7 +62,7 @@ export interface Connections {
    * the idle time, or it vanished) is dropped from the record.
    */
   readonly isOpen: (alias: string) => boolean;
-  readonly connect: (entry: AllowlistEntry | undefined, host: string, address: string, via: string | undefined) => Effect.Effect<ToolResult, ToolError>;
+  readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError>;
   readonly run: (host: string, command: string, timeoutS: number) => Effect.Effect<ToolResult, ToolError>;
   readonly close: (host: string) => Effect.Effect<ToolResult>;
   /** Close every Connection: the MCP server is exiting. */
@@ -114,6 +125,8 @@ const makeLoginClock = (capMs: number, readMs: number) => {
       since = Date.now();
       arm("connect", Math.max(left, 0));
     },
+    /** The time left of `capMs`, once the login ended. */
+    remainingMs: () => Math.max(left - (Date.now() - since), 0),
     stop: () => clearTimeout(timer),
   };
 };
@@ -218,15 +231,19 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           }
         },
       });
-      return { result, events, expired: clock.expired(), tag };
+      return { result, events, expired: clock.expired(), tag, remainingMs: clock.remainingMs() };
     }).pipe(Effect.scoped);
 
-  /** Open the master; on success, says how it logged in. */
+  /**
+   * Open the master; on success, says how it logged in and how much of the `ssh_connect` time cap is left. A
+   * failed login leaves no master behind; the caller closes it if a later check fails.
+   */
   const openMaster = (host: string, target: SshTarget, resolved: ResolvedHost, login: LoginMethod, entry: string | undefined) =>
     Effect.gen(function* () {
-      const { result, events, expired, tag } = yield* runMaster(target, resolved, login, entry);
+      const { result, events, expired, tag, remainingMs } = yield* runMaster(target, resolved, login, entry);
       if (result.code === 0 && expired === undefined && existsSync(target.controlPath)) {
-        return events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
+        const how = events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
+        return { how, remainingMs };
       }
       const reason = sshReason(result.stderr, tag);
       const fail = (why: string) => loginFailure(host, target.loginUser, [...events.errors, why].filter(Boolean).join("\n"));
@@ -249,12 +266,46 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         }
       }
       return yield* fail(why);
-    }).pipe(
-      // A failed, timed-out or aborted login must not leave a master or a socket file behind.
-      Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : exitMaster(target))),
-    );
+    });
 
-  const connect: Connections["connect"] = (entry, host, address, via) =>
+  /**
+   * The Login user's user id, from `id -u` on the new master. Its last line of output counts, so a shell
+   * start-up file that prints something does not hide it. Fails if `id -u` fails or prints no number.
+   */
+  const loginUserId = (host: string, target: SshTarget, timeoutMs: number) =>
+    Effect.gen(function* () {
+      const result = yield* runProcess(SSH_BIN, remoteArgs(target, "id -u"), { env: sshEnv(), timeoutMs });
+      const last = result.out.trimEnd().split("\n").at(-1)?.trim() ?? "";
+      if (result.code === 0 && !result.timedOut && /^\d+$/.test(last)) return Number(last);
+      const why = result.timedOut
+        ? `it timed out (the ${CONNECT_TIMEOUT_S} s limit of ssh_connect ran out)`
+        : `it exited with ${result.code ?? "a signal"}${result.out.trim() ? `: ${result.out.trim()}` : ""}`;
+      return yield* new ToolError({
+        message: `Could not check whether the Login user '${target.loginUser}' of '${host}' is root: 'id -u' failed, ${why}. Closed the new Connection.`,
+      });
+    });
+
+  /**
+   * Check that the Login user is root for `ssh_connect_root`, and is not for `ssh_connect`. A user named root
+   * never reaches here through `ssh_connect`; any other name is checked with `id -u`.
+   */
+  const checkRoot = (host: string, target: SshTarget, root: boolean, remainingMs: number) =>
+    Effect.gen(function* () {
+      if (target.loginUser === "root") return;
+      const uid = yield* loginUserId(host, target, remainingMs);
+      if (uid === 0 && !root) {
+        return yield* new ToolError({
+          message: `'${host}' logs in as '${target.loginUser}', whose user id is 0 (root). Closed the new Connection: use ssh_connect_root for a root Login user.`,
+        });
+      }
+      if (uid !== 0 && root) {
+        return yield* new ToolError({
+          message: `'${host}' logs in as '${target.loginUser}', whose user id is ${uid}, not root. Closed the new Connection: use ssh_connect for a Login user that is not root.`,
+        });
+      }
+    });
+
+  const connect: Connections["connect"] = ({ entry, host, address, via, root }) =>
     Effect.gen(function* () {
       if (!entry) return yield* new ToolError({ message: `'${host}' is not in the Allowlist.` });
       const existing = current(host);
@@ -279,7 +330,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
             message: `~/.ssh/config sets no User for '${host}'. Not connecting: ssh would fall back to the local username '${loginUser}'. The Operator adds 'User <name>' to its Host block.`,
           });
         }
-        if (loginUser === "root") {
+        if (loginUser === "root" && !root) {
           return yield* new ToolError({
             message: `'${host}' logs in as root. Not connecting: use ssh_connect_root for a root Login user.`,
           });
@@ -311,7 +362,12 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           loginUser,
           alias: host,
         };
-        const how = yield* openMaster(host, target, resolved, login, entry);
+        // The Connection is recorded only after the root check, so no other call can use it before then. A failed,
+        // timed-out or aborted login or check must not leave a master or a socket file behind.
+        const { how } = yield* openMaster(host, target, resolved, login, entry).pipe(
+          Effect.tap(({ remainingMs }) => checkRoot(host, target, root, remainingMs)),
+          Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : exitMaster(target))),
+        );
         open.set(host, { target, route });
         return { text: `Connected to '${host}' as ${loginUser} (${routeText(route)}; login: ${how}).` };
       }).pipe(Effect.ensuring(Effect.sync(() => opening.delete(host))));

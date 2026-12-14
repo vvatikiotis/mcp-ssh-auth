@@ -83,6 +83,30 @@ const runTimeout = (value: unknown) =>
           }),
         );
 
+/** `ssh_connect` and `ssh_connect_root`: the same rules, for a Login user that is not root or that is. */
+const connectTool = (name: string, description: string, root: boolean): ToolSpec => ({
+  listing: {
+    name,
+    description,
+    inputSchema: {
+      type: "object",
+      properties: {
+        host: hostProperty,
+        address: { type: "string", description: "hostname:port, as ssh_hosts reports it." },
+        via: { type: "string", description: "The ProxyJump or ProxyCommand, as ssh_hosts reports it. Omit when there is none." },
+      },
+      required: ["host", "address"],
+      additionalProperties: false,
+    },
+  },
+  run: ({ config, connections }, args) =>
+    Effect.gen(function* () {
+      const { host, address, via } = yield* decodeArgs(name, ConnectArgs, args);
+      const entry = config.hosts.find((h) => h.alias === host);
+      return yield* connections.connect({ entry, host, address, via, root });
+    }),
+});
+
 const tools: ReadonlyArray<ToolSpec> = [
   {
     listing: {
@@ -96,31 +120,21 @@ const tools: ReadonlyArray<ToolSpec> = [
     run: ({ config, hosts }) =>
       listHosts(config, hosts).pipe(Effect.map((listing) => ({ text: JSON.stringify(listing, null, 2) }))),
   },
-  {
-    listing: {
-      name: "ssh_connect",
-      description:
-        "Open a Connection to a Host in the Allowlist. State the Route exactly as ssh_hosts reports it: address " +
-        "(hostname:port) and via (the ProxyJump or ProxyCommand; leave it out when ssh_hosts shows none). " +
-        "A root Login user needs ssh_connect_root instead.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          host: hostProperty,
-          address: { type: "string", description: "hostname:port, as ssh_hosts reports it." },
-          via: { type: "string", description: "The ProxyJump or ProxyCommand, as ssh_hosts reports it. Omit when there is none." },
-        },
-        required: ["host", "address"],
-        additionalProperties: false,
-      },
-    },
-    run: ({ config, connections }, args) =>
-      Effect.gen(function* () {
-        const { host, address, via } = yield* decodeArgs("ssh_connect", ConnectArgs, args);
-        const entry = config.hosts.find((h) => h.alias === host);
-        return yield* connections.connect(entry, host, address, via);
-      }),
-  },
+  connectTool(
+    "ssh_connect",
+    "Open a Connection to a Host in the Allowlist. State the Route exactly as ssh_hosts reports it: address " +
+      "(hostname:port) and via (the ProxyJump or ProxyCommand; leave it out when ssh_hosts shows none). " +
+      "A root Login user (named root, or with user id 0) needs ssh_connect_root instead.",
+    false,
+  ),
+  connectTool(
+    "ssh_connect_root",
+    "Open a Connection to a Host in the Allowlist whose Login user is root (named root, or with user id 0). " +
+      "Every ssh_run on it runs as root. State the Route exactly as ssh_hosts reports it: address (hostname:port) " +
+      "and via (the ProxyJump or ProxyCommand; leave it out when ssh_hosts shows none). " +
+      "A Login user that is not root needs ssh_connect instead.",
+    true,
+  ),
   {
     listing: {
       name: "ssh_run",

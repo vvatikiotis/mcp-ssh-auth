@@ -60,10 +60,11 @@ const expectNoConnection = async (f: Fixture) => {
   expect(hosts.every((h) => !h.connection_open)).toBe(true);
 };
 
-describe("ssh_connect refuses without connecting", () => {
+// ssh_connect_root applies every rule of ssh_connect; the local test sshd's user is not root, which it checks only after login.
+describe.each(["ssh_connect", "ssh_connect_root"])("%s refuses without connecting", (tool) => {
   test("a Host not in the Allowlist", async () => {
     const f = await start({ sshConfig: sshd.hostBlock("vm1") + sshd.hostBlock("other") });
-    const result = await f.callTool("ssh_connect", { host: "other", address: sshd.address });
+    const result = await f.callTool(tool, { host: "other", address: sshd.address });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe("'other' is not in the Allowlist.");
     await expectNoConnection(f);
@@ -71,7 +72,7 @@ describe("ssh_connect refuses without connecting", () => {
 
   test("an alias with no User: never the local username", async () => {
     const f = await start({ sshConfig: sshd.hostBlock("vm1", { user: null }) });
-    const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
+    const result = await f.callTool(tool, { host: "vm1", address: sshd.address });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
       `~/.ssh/config sets no User for 'vm1'. Not connecting: ssh would fall back to the local username '${sshd.user}'. The Operator adds 'User <name>' to its Host block.`,
@@ -81,7 +82,7 @@ describe("ssh_connect refuses without connecting", () => {
 
   test("an address that differs from ssh -G, naming both values", async () => {
     const f = await start();
-    const result = await f.callTool("ssh_connect", { host: "vm1", address: "127.0.0.2:22" });
+    const result = await f.callTool(tool, { host: "vm1", address: "127.0.0.2:22" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
       `REFUSED: address '127.0.0.2:22' differs from ~/.ssh/config, where ssh -G gives '${sshd.address}' for 'vm1'. Not connecting.`,
@@ -91,7 +92,7 @@ describe("ssh_connect refuses without connecting", () => {
 
   test("a via given when ~/.ssh/config has none", async () => {
     const f = await start();
-    const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address, via: "bastion" });
+    const result = await f.callTool(tool, { host: "vm1", address: sshd.address, via: "bastion" });
     expect(textOf(result)).toBe(
       "REFUSED: via 'bastion' differs from ~/.ssh/config, where ssh -G gives absent (ProxyJump or ProxyCommand) for 'vm1'. Not connecting.",
     );
@@ -100,7 +101,7 @@ describe("ssh_connect refuses without connecting", () => {
 
   test("a via left out when ~/.ssh/config sets a ProxyJump", async () => {
     const f = await start({ sshConfig: sshd.hostBlock("vm1", { extra: "  ProxyJump bastion" }) });
-    const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
+    const result = await f.callTool(tool, { host: "vm1", address: sshd.address });
     expect(textOf(result)).toBe(
       "REFUSED: via absent differs from ~/.ssh/config, where ssh -G gives 'bastion' (ProxyJump or ProxyCommand) for 'vm1'. Not connecting.",
     );
@@ -109,18 +110,32 @@ describe("ssh_connect refuses without connecting", () => {
 
   test("a via that differs from the ProxyCommand", async () => {
     const f = await start({ sshConfig: sshd.hostBlock("vm1", { extra: "  ProxyCommand nc %h %p" }) });
-    const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address, via: "nc other 22" });
+    const result = await f.callTool(tool, { host: "vm1", address: sshd.address, via: "nc other 22" });
     expect(textOf(result)).toBe(
       "REFUSED: via 'nc other 22' differs from ~/.ssh/config, where ssh -G gives 'nc %h %p' (ProxyJump or ProxyCommand) for 'vm1'. Not connecting.",
     );
     await expectNoConnection(f);
   });
+});
 
+describe("ssh_connect refuses without connecting", () => {
   test("a Login user named root, pointing to ssh_connect_root", async () => {
     const f = await start({ sshConfig: sshd.hostBlock("vm1", { user: "root" }) });
     const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe("'vm1' logs in as root. Not connecting: use ssh_connect_root for a root Login user.");
+    await expectNoConnection(f);
+  });
+});
+
+describe("ssh_connect_root refuses without connecting", () => {
+  test("a Login user named root still needs the Route that ssh -G gives", async () => {
+    const f = await start({ sshConfig: sshd.hostBlock("vm1", { user: "root" }) });
+    const result = await f.callTool("ssh_connect_root", { host: "vm1", address: "127.0.0.2:22" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `REFUSED: address '127.0.0.2:22' differs from ~/.ssh/config, where ssh -G gives '${sshd.address}' for 'vm1'. Not connecting.`,
+    );
     await expectNoConnection(f);
   });
 });
@@ -475,22 +490,30 @@ describe("ssh_run", () => {
 });
 
 describe("tool list and arguments", () => {
-  test("ssh_connect, ssh_run and ssh_close are listed without readOnlyHint", async () => {
+  test("ssh_connect, ssh_connect_root, ssh_run and ssh_close are listed without readOnlyHint", async () => {
     const f = await start();
     const { tools } = await f.client.listTools();
-    for (const name of ["ssh_connect", "ssh_run", "ssh_close"]) {
+    for (const name of ["ssh_connect", "ssh_connect_root", "ssh_run", "ssh_close"]) {
       const tool = tools.find((t) => t.name === name);
       expect(tool, name).toBeDefined();
       expect(tool?.annotations?.readOnlyHint, name).toBeUndefined();
     }
   });
 
-  test("a missing argument fails the call without connecting", async () => {
+  test.each(["ssh_connect", "ssh_connect_root"])("a missing argument fails %s without connecting", async (tool) => {
     const f = await start();
-    const result = await f.callTool("ssh_connect", { host: "vm1" });
+    const result = await f.callTool(tool, { host: "vm1" });
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe('Invalid arguments for ssh_connect: Missing key at ["address"]');
+    expect(textOf(result)).toBe(`Invalid arguments for ${tool}: Missing key at ["address"]`);
     await expectNoConnection(f);
+  });
+
+  test("ssh_connect and ssh_connect_root take the same arguments", async () => {
+    const f = await start();
+    const { tools } = await f.client.listTools();
+    const schema = (name: string) => tools.find((t) => t.name === name)?.inputSchema;
+    expect(schema("ssh_connect_root")).toEqual(schema("ssh_connect"));
+    expect(schema("ssh_connect_root")?.required).toEqual(["host", "address"]);
   });
 
   test("an unknown argument fails the call", async () => {
