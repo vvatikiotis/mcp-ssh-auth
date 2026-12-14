@@ -217,7 +217,7 @@ const notRegular = (path: string, info: { isDirectory(): boolean; isSymbolicLink
         ? undefined
         : `REFUSED: ${path} is not a regular file (a FIFO, device or socket).`;
 
-/** Read the local file for `ssh_put` or `ssh_put_sudo`: a regular file, not through a symlink, at most TRANSFER_MAX_BYTES. */
+/** Read the local file for `ssh_put` or `ssh_put_sudo`: a regular file with one link, not through a symlink, at most TRANSFER_MAX_BYTES. */
 const readLocalFile = (path: string, tool: string) =>
   Effect.tryPromise({
     try: async () => {
@@ -231,6 +231,12 @@ const readLocalFile = (path: string, tool: string) =>
         const opened = await handle.stat();
         const changed = notRegular(path, opened);
         if (changed) throw new Error(changed);
+        // Another name of the same file may be in a folder no path check can see, such as ~/.ssh.
+        if (opened.nlink > 1) {
+          throw new Error(
+            `REFUSED: ${path} has ${opened.nlink} hard links; one of them may be inside a folder that file transfers never touch. Copy it to a new file first if you mean to upload it.`,
+          );
+        }
         if (opened.size > TRANSFER_MAX_BYTES) {
           throw new Error(
             `${path} is ${opened.size} bytes, over the ${megabytes(TRANSFER_MAX_BYTES)} limit of ${tool}. Split or compress it and upload the parts.`,

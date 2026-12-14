@@ -5,9 +5,9 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
 import { type Fixture, startFixture, textOf } from "./fixture.ts";
@@ -254,6 +254,26 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "a", remote_path: join(remote, "a"), owner: "-R root" });
       expect(textOf(result)).toBe("owner must be 'user' or 'user:group', such as www-data:www-data; got '-R root'. Nothing was written.");
       expect((await pass.runs()).length).toBe(readsAfterLogin);
+    });
+
+    test("a local file with a second hard link outside the working directory fails before anything reaches the Host", async () => {
+      const { f, pass } = await connected();
+      const readsAfterLogin = (await pass.runs()).length;
+      const key = join(f.dir, "home", ".ssh", "id_ed25519");
+      await mkdir(dirname(key), { recursive: true });
+      await writeFile(key, "private key\n");
+      await link(key, join(f.workDir, "notes.txt"));
+
+      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "notes.txt", remote_path: join(remote, "notes.txt") });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        `REFUSED: ${join(f.workDir, "notes.txt")} has 2 hard links; one of them may be inside a folder that file transfers never touch. ` +
+          "Copy it to a new file first if you mean to upload it.",
+      );
+      expect((await pass.runs()).length).toBe(readsAfterLogin);
+      expect(sshd.exec(`ls -A ${remote}`).trim()).toBe("");
+      expect(uploadsLeft()).toBe("");
     });
   });
 
