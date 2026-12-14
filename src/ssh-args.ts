@@ -29,10 +29,13 @@ const NO_EXTRAS = options(
 export const CONNECT_TIMEOUT_S = 10;
 
 /**
- * Only matter when the master is gone: ssh then falls back to a direct connection, and these make that
- * attempt fail instead of logging in again.
+ * Only matter when the master is gone: ssh then falls back to a connection of its own, and these make that attempt
+ * fail before it reaches the Host or a jump host. A ProxyCommand that fails at once replaces the Route's ProxyJump or
+ * ProxyCommand (whose child ssh would not get these options) and the direct TCP connection; ssh would otherwise try
+ * at least the `none` method. The rest are a second line, should a connection ever be made.
  */
 const NO_FALLBACK_LOGIN = options(
+  "ProxyCommand=/usr/bin/false",
   "BatchMode=yes",
   "PreferredAuthentications=none",
   "PasswordAuthentication=no",
