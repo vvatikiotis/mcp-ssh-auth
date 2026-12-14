@@ -94,6 +94,23 @@ function check(file: string, settings: Json, shippedAllowRead: ReadonlyArray<str
   }
 }
 
+/** The shipped sandbox settings that the Operator's settings may leave unset but never set otherwise. */
+const sandboxLocks = [
+  ["allowUnsandboxedCommands", false, "so that a Bash command can never run outside the sandbox"],
+  ["failIfUnavailable", true, "so that Bash fails rather than running without the sandbox when it cannot start"],
+] as const;
+
+/** Throws if the Operator's settings set one of `sandboxLocks` otherwise: the merge would silently undo their choice. */
+function checkExisting(file: string, existing: Json | undefined) {
+  const sandbox = isObject(existing) ? existing["sandbox"] : undefined;
+  if (!isObject(sandbox)) return;
+  for (const [key, value, why] of sandboxLocks) {
+    if (key in sandbox && sandbox[key] !== value) {
+      throw new InstallError(`${file}: sandbox.${key} must be ${value}, ${why}. Change it and run this again.`);
+    }
+  }
+}
+
 function shippedAllowRead(shipped: Json): string[] {
   const sandbox = isObject(shipped) ? shipped["sandbox"] : undefined;
   const filesystem = isObject(sandbox) ? sandbox["filesystem"] : undefined;
@@ -106,7 +123,9 @@ async function main() {
   const target = join(homedir(), ".claude", "settings.json");
   const current = await readIfExists(target);
   const keys = await readPassKeys(join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"));
-  const merged = merge(merge(current === undefined ? undefined : parseJsonFile(target, current), shipped), settingsFor(keys));
+  const existing = current === undefined ? undefined : parseJsonFile(target, current);
+  checkExisting(target, existing);
+  const merged = merge(merge(existing, shipped), settingsFor(keys));
   check(target, merged, shippedAllowRead(shipped));
   await mkdir(dirname(target), { recursive: true });
   if (current !== undefined) await writeFile(`${target}.bak`, current);

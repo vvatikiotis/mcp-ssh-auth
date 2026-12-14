@@ -6,6 +6,8 @@ What it sets:
 
 - `permissions.allow` / `permissions.ask`: one rule for each of the MCP server's tools, `mcp__ssh-secrets-mcp__<tool>`, as in the approvals table. The `ask` rules prompt on every call, even if an `allow` rule is saved later in any settings file.
 - `sandbox.enabled`: Bash commands run in the sandbox.
+- `sandbox.allowUnsandboxedCommands: false`: a Bash command can never run outside the sandbox.
+- `sandbox.failIfUnavailable: true`: Bash fails rather than running without the sandbox when it cannot start.
 - `sandbox.filesystem.denyRead` on `~/.password-store`, `~/.gnupg` and `~/.ssh`, with `allowRead` re-opening `~/.ssh/config` for the shell; `Read` and `Edit` deny rules on the same places, so the Read tool cannot read `~/.ssh/config` either.
 - `sandbox.filesystem.denyWrite` and `Edit` deny rules on `/opt/homebrew`, `/usr/local`, `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`.
 - No `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`: Unix sockets stay blocked, so the harness's tools cannot reach the MCP server's control sockets.
@@ -20,7 +22,7 @@ Requires Node 22.18 or later (Node runs the TypeScript sources directly) and the
    - the previous file is kept as `~/.claude/settings.json.bak`;
    - a `pass_store` from the config file is denied like `~/.password-store`, and the folders of `pass_path` and `gpg_path` are made read-only like `/opt/homebrew`.
 
-   It writes nothing, and says why, if the config file or `~/.claude/settings.json` cannot be parsed, if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if your user settings set `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`, or have an `allowRead` entry that re-opens a denied read place.
+   It writes nothing, and says why, if the config file or `~/.claude/settings.json` cannot be parsed, if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if your user settings set `sandbox.allowUnsandboxedCommands` to anything but `false` or `sandbox.failIfUnavailable` to anything but `true`, set `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`, or have an `allowRead` entry that re-opens a denied read place.
 3. Register the MCP server at user level, under the name `ssh-secrets-mcp`. The installer prints the exact command, for example:
 
    ```sh
