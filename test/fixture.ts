@@ -27,6 +27,8 @@ export interface FixtureOptions {
   readonly workDir?: (dir: string) => string;
   /** How long one file transfer may take, instead of 120 s. */
   readonly transferTimeoutMs?: number;
+  /** How long one API request may take, instead of 15 s. */
+  readonly apiTimeoutMs?: number;
 }
 
 export interface Fixture {
@@ -78,6 +80,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
     workingDir: workDir,
     ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
+    ...(options.apiTimeoutMs === undefined ? {} : { apiTimeoutMs: options.apiTimeoutMs }),
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);

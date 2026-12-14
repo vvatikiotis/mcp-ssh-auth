@@ -10,10 +10,11 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Result, Schema } from "effect";
 import packageJson from "../package.json" with { type: "json" };
+import { API_TIMEOUT_MS, type Api, makeApi } from "./api.ts";
 import { type Config, loadConfig } from "./config.ts";
 import { type Connections, makeConnections, ToolError, type ToolResult } from "./connections.ts";
 import { makeControlDir } from "./control-dir.ts";
-import { READ_TIMEOUT_MS, SEARCH_FOLDERS } from "./credentials.ts";
+import { type CredentialsOptions, READ_TIMEOUT_MS, SEARCH_FOLDERS } from "./credentials.ts";
 import { type HostsDeps, listHosts } from "./hosts.ts";
 import { makeTransfers, TRANSFER_MAX_BYTES, TRANSFER_TIMEOUT_MS, type Transfers } from "./transfer.ts";
 
@@ -38,6 +39,8 @@ export interface ServerOptions {
   readonly workingDir?: string;
   /** How long one file transfer may take, in milliseconds. Default 120 s. */
   readonly transferTimeoutMs?: number;
+  /** How long one API request may take, in milliseconds. Default 15 s. */
+  readonly apiTimeoutMs?: number;
 }
 
 const DEFAULT_IDLE_TIMEOUT = "30m";
@@ -53,6 +56,7 @@ interface ToolContext {
   readonly hosts: HostsDeps;
   readonly connections: Connections;
   readonly transfers: Transfers;
+  readonly api: Api;
 }
 
 /** One of the MCP server's tools: its MCP listing and a handler that checks its arguments and runs it. */
@@ -72,6 +76,9 @@ const decodeArgs = <S extends Schema.Top>(tool: string, schema: S, args: unknown
   ) as Effect.Effect<S["Type"], ToolError>;
 
 const HostArgs = Schema.Struct({ host: Schema.String });
+const ApiGetArgs = Schema.Struct({ profile: Schema.String, path: Schema.String });
+
+const profileProperty = { type: "string", description: "An API profile from the config file." };
 const ConnectArgs = Schema.Struct({ host: Schema.String, address: Schema.String, via: Schema.optionalKey(Schema.String) });
 const RunArgs = Schema.Struct({ host: Schema.String, command: Schema.String, timeout: Schema.optionalKey(Schema.Unknown) });
 const PutArgs = Schema.Struct({
@@ -274,6 +281,29 @@ const tools: ReadonlyArray<ToolSpec> = [
   },
   {
     listing: {
+      name: "api_get",
+      description:
+        "GET a path on an API profile's REST API. The MCP server sends the request through an SSH forward on the " +
+        "Connection to the profile's Host (call ssh_connect first) and adds the profile's Credential itself; no other " +
+        "header can be set. Returns the HTTP status, then the response body as text; never the response headers. " +
+        "4xx and 5xx are error results. Redirects are not followed. A binary response fails: use ssh_get for files. " +
+        "Output that contains the Credential is withheld, and the profile blocked until the MCP server restarts.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          profile: profileProperty,
+          path: { type: "string", description: "The path after the profile's base URL, starting with /, with its query string." },
+        },
+        required: ["profile", "path"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true },
+    },
+    run: ({ api }, args) =>
+      decodeArgs("api_get", ApiGetArgs, args).pipe(Effect.flatMap(({ profile, path }) => api.get(profile, path))),
+  },
+  {
+    listing: {
       name: "ssh_close",
       description: "Close the Connection to a Host.",
       inputSchema: { type: "object", properties: { host: hostProperty }, required: ["host"], additionalProperties: false },
@@ -304,21 +334,22 @@ export async function startMcpServer(options: ServerOptions): Promise<McpServerH
           localUser: userInfo().username,
         };
         const passStore = config.passStore ?? options.passStore;
+        const home = options.home ?? userInfo().homedir;
+        const credentials: CredentialsOptions = {
+          home,
+          passStore,
+          ...(config.passPath === undefined ? {} : { passPath: config.passPath }),
+          ...(config.gpgPath === undefined ? {} : { gpgPath: config.gpgPath }),
+          searchFolders: options.searchFolders ?? SEARCH_FOLDERS,
+        };
         const connections = makeConnections({
           ssh,
-          credentials: {
-            home: options.home ?? userInfo().homedir,
-            passStore,
-            ...(config.passPath === undefined ? {} : { passPath: config.passPath }),
-            ...(config.gpgPath === undefined ? {} : { gpgPath: config.gpgPath }),
-            searchFolders: options.searchFolders ?? SEARCH_FOLDERS,
-          },
+          credentials,
           readTimeoutMs: options.readTimeoutMs ?? READ_TIMEOUT_MS,
           controlDir,
           idleTimeout: options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT,
         });
         const hosts: HostsDeps = { ssh, passStore, isConnectionOpen: connections.isOpen };
-        const home = options.home ?? userInfo().homedir;
         const transfers = makeTransfers({
           connections,
           localPaths: {
@@ -333,7 +364,14 @@ export async function startMcpServer(options: ServerOptions): Promise<McpServerH
           },
           timeoutMs: options.transferTimeoutMs ?? TRANSFER_TIMEOUT_MS,
         });
-        return { config, hosts, connections, transfers } satisfies ToolContext;
+        const api = makeApi({
+          profiles: config.api,
+          connections,
+          credentials,
+          readTimeoutMs: options.readTimeoutMs ?? READ_TIMEOUT_MS,
+          requestTimeoutMs: options.apiTimeoutMs ?? API_TIMEOUT_MS,
+        });
+        return { config, hosts, connections, transfers, api } satisfies ToolContext;
       }),
     ),
   );
