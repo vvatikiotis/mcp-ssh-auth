@@ -129,7 +129,7 @@ export interface Connections {
    */
   readonly vanished: (host: string, target: SshTarget, result: RunResult) => Effect.Effect<boolean>;
   readonly close: (host: string) => Effect.Effect<ToolResult>;
-  /** Close every Connection: the MCP server is exiting. */
+  /** The MCP server is exiting: stop every login in progress, and close every Connection. Opens none after. */
   readonly closeAll: () => Effect.Effect<void>;
 }
 
@@ -201,8 +201,13 @@ const describe = (value: string | undefined) => (value === undefined ? "absent" 
 
 export const makeConnections = (options: ConnectionsOptions): Connections => {
   const open = new Map<string, Connection>();
-  /** Aliases whose Connection is being opened by a call. */
-  const opening = new Set<string>();
+  /**
+   * Logins in progress, by alias. `stop` ends one (the MCP server is exiting); `done` resolves once its call ended
+   * and, on failure, its master is closed.
+   */
+  const opening = new Map<string, { readonly stop: AbortController; readonly done: Promise<void> }>();
+  /** Set once `closeAll` started: no new Connection is opened or recorded. */
+  let closing = false;
 
   /** ssh leaves a forward's socket file behind when the master exits; the MCP server removes it. */
   const removeForwards = (connection: Connection) => {
@@ -238,6 +243,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       }
       yield* Effect.promise(() => rm(target.controlPath, { force: true }));
     });
+
+  const stoppedError = (host: string) =>
+    new ToolError({ message: `Not connected to '${host}': the MCP server is exiting.` });
 
   const notOpen = (host: string) =>
     new ToolError({
@@ -276,7 +284,14 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    * Run the master login; with an entry, the askpass helper answers the password prompt from it. `capMs`: what is
    * left of the `ssh_connect` time cap when the login starts.
    */
-  const runMaster = (target: SshTarget, resolved: ResolvedHost, login: LoginMethod, entry: string | undefined, capMs: number) =>
+  const runMaster = (
+    target: SshTarget,
+    resolved: ResolvedHost,
+    login: LoginMethod,
+    entry: string | undefined,
+    capMs: number,
+    stop: AbortSignal,
+  ) =>
     Effect.gen(function* () {
       const tag = randomBytes(8).toString("hex");
       const askpass =
@@ -294,7 +309,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const prefix = `ssh-secrets-mcp ${tag} `;
       const result = yield* runProcess(SSH_BIN, masterArgs(target, login, options.idleTimeout), {
         env,
-        kill: clock.kill,
+        kill: AbortSignal.any([clock.kill, stop]),
         onStderrLine: (line) => {
           if (!line.startsWith(prefix)) return;
           const message = line.slice(prefix.length);
@@ -322,9 +337,11 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     login: LoginMethod,
     entry: string | undefined,
     capMs: number,
+    stop: AbortSignal,
   ) =>
     Effect.gen(function* () {
-      const { result, events, expired, tag, remainingMs } = yield* runMaster(target, resolved, login, entry, capMs);
+      const { result, events, expired, tag, remainingMs } = yield* runMaster(target, resolved, login, entry, capMs, stop);
+      if (stop.aborted) return yield* stoppedError(host);
       if (result.code === 0 && expired === undefined && existsSync(target.controlPath)) {
         const how = events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
         return { how, remainingMs };
@@ -356,9 +373,10 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    * The Login user's user id, from `id -u` on the new master. Its last line of output counts, so a shell
    * start-up file that prints something does not hide it. Fails if `id -u` fails or prints no number.
    */
-  const loginUserId = (host: string, target: SshTarget, timeoutMs: number) =>
+  const loginUserId = (host: string, target: SshTarget, timeoutMs: number, stop: AbortSignal) =>
     Effect.gen(function* () {
-      const result = yield* runProcess(SSH_BIN, remoteArgs(target, "id -u"), { env: sshEnv(), timeoutMs });
+      const result = yield* runProcess(SSH_BIN, remoteArgs(target, "id -u"), { env: sshEnv(), timeoutMs, kill: stop });
+      if (stop.aborted) return yield* stoppedError(host);
       const last = result.out.trimEnd().split("\n").at(-1)?.trim() ?? "";
       if (result.code === 0 && !result.timedOut && /^\d+$/.test(last)) return Number(last);
       const why = result.timedOut
@@ -373,10 +391,10 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    * Check that the Login user is root for `ssh_connect_root`, and is not for `ssh_connect`. A user named root
    * never reaches here through `ssh_connect`; any other name is checked with `id -u`.
    */
-  const checkRoot = (host: string, target: SshTarget, root: boolean, remainingMs: number) =>
+  const checkRoot = (host: string, target: SshTarget, root: boolean, remainingMs: number, stop: AbortSignal) =>
     Effect.gen(function* () {
       if (target.loginUser === "root") return;
-      const uid = yield* loginUserId(host, target, remainingMs);
+      const uid = yield* loginUserId(host, target, remainingMs, stop);
       if (uid === 0 && !root) {
         return yield* new ToolError({
           message: `'${host}' logs in as '${target.loginUser}', whose user id is 0 (root). Closed the new Connection: use ssh_connect_root for a root Login user.`,
@@ -398,12 +416,15 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           text: `A Connection to '${host}' is already open (Login user ${existing.target.loginUser}, ${routeText(existing.route)}). Nothing was opened.`,
         };
       }
+      if (closing) return yield* stoppedError(host);
       if (opening.has(host)) {
         return yield* new ToolError({
           message: `REFUSED: a Connection to '${host}' is being opened by another call. Only one Connection per Host; retry after it completes.`,
         });
       }
-      opening.add(host);
+      const stop = new AbortController();
+      let ended!: () => void;
+      opening.set(host, { stop, done: new Promise<void>((resolve) => (ended = resolve)) });
       // The time cap counts from here. Only reading the entry, during the login, is not counted.
       const startedAt = Date.now();
       return yield* Effect.gen(function* () {
@@ -425,13 +446,23 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         };
         // The Connection is recorded only after the root check, so no other call can use it before then. A failed,
         // timed-out or aborted login or check must not leave a master or a socket file behind.
-        const { how } = yield* openMaster(host, target, resolved, login, entry, CONNECT_CAP_MS - (Date.now() - startedAt)).pipe(
-          Effect.tap(({ remainingMs }) => checkRoot(host, target, root, remainingMs)),
+        const capMs = CONNECT_CAP_MS - (Date.now() - startedAt);
+        const { how } = yield* openMaster(host, target, resolved, login, entry, capMs, stop.signal).pipe(
+          Effect.tap(({ remainingMs }) => checkRoot(host, target, root, remainingMs, stop.signal)),
+          // closeAll may have started during the checks: it would not see this Connection.
+          Effect.tap(() => (closing ? stoppedError(host) : Effect.void)),
           Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : exitMaster(target))),
         );
         open.set(host, { target, route, forwards: new Map(), forwardLock: Semaphore.makeUnsafe(1) });
         return { text: `Connected to '${host}' as ${loginUser} (${routeText(route)}; login: ${how}).` };
-      }).pipe(Effect.ensuring(Effect.sync(() => opening.delete(host))));
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            opening.delete(host);
+            ended();
+          }),
+        ),
+      );
     });
 
   /**
@@ -614,14 +645,21 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     });
 
   const closeAll: Connections["closeAll"] = () =>
-    Effect.forEach(
-      [...open.entries()],
-      ([alias, connection]) => {
-        open.delete(alias);
-        return exitMaster(connection.target).pipe(Effect.ensuring(Effect.sync(() => removeForwards(connection))));
-      },
-      { concurrency: "unbounded", discard: true },
-    );
+    Effect.gen(function* () {
+      closing = true;
+      // Stop the logins in progress, and wait until each closed the master it may have started.
+      const logins = [...opening.values()];
+      for (const login of logins) login.stop.abort();
+      yield* Effect.promise(() => Promise.all(logins.map((login) => login.done)));
+      yield* Effect.forEach(
+        [...open.entries()],
+        ([alias, connection]) => {
+          open.delete(alias);
+          return exitMaster(connection.target).pipe(Effect.ensuring(Effect.sync(() => removeForwards(connection))));
+        },
+        { concurrency: "unbounded", discard: true },
+      );
+    });
 
   return {
     isOpen: (alias) => current(alias) !== undefined,

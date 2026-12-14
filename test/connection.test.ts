@@ -379,6 +379,42 @@ describe("Connection lifetime", () => {
     expect(Date.now() - started).toBeGreaterThan(idleS * 1000);
   });
 
+  test.each([
+    ["during the master login", 2],
+    ["during the root check, with the master up", 3],
+  ])("a login in progress %s is stopped when the MCP server exits, leaving nothing running", async (_when, slowCall) => {
+    // `Match exec` runs on every ssh call that reads the config; call number `slowCall` (1: ssh -G, 2: the master
+    // login, 3: `id -u`) takes 4 s, so the MCP server exits while it runs.
+    const slowDir = await mkdtemp("/tmp/sst-slow.");
+    const slow = join(slowDir, "slow.sh");
+    await writeFile(
+      slow,
+      `#!/bin/sh\nn=$(cat ${slowDir}/count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > ${slowDir}/count\n[ $n -eq ${slowCall} ] && sleep 4\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    const f = await start({ sshConfig: `Match exec ${slow}\n  ServerAliveInterval 0\n${sshd.hostBlock("vm1")}` });
+    const sshConfig = join(f.dir, "ssh_config");
+    /** ssh processes of this MCP server: every one has its ssh config file on the command line. */
+    const sshRunning = () => spawnSync("/usr/bin/pgrep", ["-f", "--", `-F ${sshConfig}`]).status === 0;
+    try {
+      const connecting = connect(f).catch(() => undefined);
+      for (let i = 0; i < 100 && Number(await readFile(join(slowDir, "count"), "utf8").catch(() => "0")) < slowCall; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(sshRunning()).toBe(true);
+      await f.close();
+      fixture = undefined;
+      // Once close() returned, nothing of the login is left, also not after the slow call would have ended.
+      expect(sshRunning()).toBe(false);
+      await connecting;
+      await new Promise((r) => setTimeout(r, 4_500));
+      expect(sshRunning()).toBe(false);
+    } finally {
+      spawnSync("/usr/bin/pkill", ["-f", "--", `-F ${sshConfig}`]);
+      await rm(slowDir, { recursive: true, force: true });
+    }
+  });
+
   test("Connections close when the MCP server exits", async () => {
     const f = await start();
     await connect(f);
