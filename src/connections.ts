@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { Data, Effect } from "effect";
+import { Data, Effect, Semaphore } from "effect";
 import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
@@ -10,7 +10,15 @@ import { type CredentialsOptions, passCommand, readEntry } from "./credentials.t
 import { cutForAgent } from "./output.ts";
 import { findPassEntries } from "./pass-store.ts";
 import { type RunResult, runProcess } from "./run-process.ts";
-import { CONNECT_TIMEOUT_S, exitArgs, type LoginMethod, masterArgs, remoteArgs, type SshTarget } from "./ssh-args.ts";
+import {
+  CONNECT_TIMEOUT_S,
+  exitArgs,
+  forwardArgs,
+  type LoginMethod,
+  masterArgs,
+  remoteArgs,
+  type SshTarget,
+} from "./ssh-args.ts";
 import { sudoCommand } from "./shell.ts";
 import { type ResolvedHost, type Route, resolveHost, SAFE_PATH, SSH_BIN, type SshConfigOptions } from "./ssh-config.ts";
 import { containsSecret, WITHHELD_MESSAGE } from "./withheld.ts";
@@ -44,6 +52,16 @@ export interface ConnectionsOptions {
 interface Connection {
   readonly target: SshTarget;
   readonly route: Route;
+  /** API forwards on this Connection: their local Unix socket, by the key the caller chose. */
+  readonly forwards: Map<string, string>;
+  /** One forward is added at a time, so two calls never add the same one twice. */
+  readonly forwardLock: Semaphore.Semaphore;
+}
+
+/** Where an API forward goes, as seen from the Host. */
+export interface ForwardRemote {
+  readonly host: string;
+  readonly port: number;
 }
 
 /** What `ssh_connect` and `ssh_connect_root` ask for. */
@@ -80,6 +98,12 @@ export interface Connections {
    * contains the password is withheld, and the Connection is closed.
    */
   readonly runSudo: (request: RunSudoRequest) => Effect.Effect<ToolResult, ToolError>;
+  /**
+   * The local Unix socket of the forward `key` on the open Connection to `host`, to `remote` as seen from the Host.
+   * The first call for a key adds it to the master (`ssh -O forward`: no new login); later calls reuse it. It closes
+   * with the Connection. Fails if no Connection is open, or the forward cannot be added.
+   */
+  readonly forward: (host: string, key: string, remote: ForwardRemote) => Effect.Effect<string, ToolError>;
   /** The open Connection to `host`, for a tool that runs its own ssh commands on it; fails if none is open. */
   readonly use: (host: string) => Effect.Effect<SshTarget, ToolError>;
   /**
@@ -163,17 +187,27 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   /** Aliases whose Connection is being opened by a call. */
   const opening = new Set<string>();
 
+  /** ssh leaves a forward's socket file behind when the master exits; the MCP server removes it. */
+  const removeForwards = (connection: Connection) => {
+    for (const socket of connection.forwards.values()) rmSync(socket, { force: true });
+    connection.forwards.clear();
+  };
+
   const forget = (alias: string) =>
     Effect.promise(async () => {
       const connection = open.get(alias);
       open.delete(alias);
-      if (connection) await rm(connection.target.controlPath, { force: true });
+      if (connection) {
+        await rm(connection.target.controlPath, { force: true });
+        removeForwards(connection);
+      }
     });
 
   const current = (alias: string): Connection | undefined => {
     const connection = open.get(alias);
     if (connection && !existsSync(connection.target.controlPath)) {
       open.delete(alias);
+      removeForwards(connection);
       return undefined;
     }
     return connection;
@@ -391,7 +425,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           Effect.tap(({ remainingMs }) => checkRoot(host, target, root, remainingMs)),
           Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : exitMaster(target))),
         );
-        open.set(host, { target, route });
+        open.set(host, { target, route, forwards: new Map(), forwardLock: Semaphore.makeUnsafe(1) });
         return { text: `Connected to '${host}' as ${loginUser} (${routeText(route)}; login: ${how}).` };
       }).pipe(Effect.ensuring(Effect.sync(() => opening.delete(host))));
     });
@@ -400,6 +434,33 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     Effect.suspend(() => {
       const connection = current(host);
       return connection ? Effect.succeed(connection.target) : Effect.fail(notOpen(host));
+    });
+
+  const forward: Connections["forward"] = (host, key, remote) =>
+    Effect.gen(function* () {
+      const connection = current(host);
+      if (!connection) return yield* notOpen(host);
+      return yield* connection.forwardLock.withPermit(
+        Effect.gen(function* () {
+          const existing = connection.forwards.get(key);
+          if (existing !== undefined && existsSync(existing)) return existing;
+          const socket = options.controlDir.socketPath();
+          const result = yield* runProcess(SSH_BIN, forwardArgs(connection.target, socket, remote.host, remote.port), {
+            env: sshEnv(),
+            timeoutMs: CONTROL_TIMEOUT_MS,
+          });
+          if (yield* vanished(host, connection.target, result)) return yield* vanishedError(host);
+          if (result.code !== 0 || result.timedOut || !existsSync(socket)) {
+            yield* Effect.promise(() => rm(socket, { force: true }));
+            const why = result.timedOut ? "ssh -O forward timed out" : sshReason(result.stderr) || `ssh exited with ${result.code}`;
+            return yield* new ToolError({
+              message: `Could not add the forward to ${remote.host}:${remote.port} on the Connection to '${host}': ${why}`,
+            });
+          }
+          connection.forwards.set(key, socket);
+          return socket;
+        }),
+      );
     });
 
   const vanished: Connections["vanished"] = (host, target, result) =>
@@ -489,6 +550,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (!connection) return { text: `No Connection to '${host}' is open; nothing to close.` };
       open.delete(host);
       yield* exitMaster(connection.target);
+      removeForwards(connection);
       return { text: `Closed the Connection to '${host}'.` };
     });
 
@@ -497,10 +559,10 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       [...open.entries()],
       ([alias, connection]) => {
         open.delete(alias);
-        return exitMaster(connection.target);
+        return exitMaster(connection.target).pipe(Effect.ensuring(Effect.sync(() => removeForwards(connection))));
       },
       { concurrency: "unbounded", discard: true },
     );
 
-  return { isOpen: (alias) => current(alias) !== undefined, connect, run, runSudo, use, vanished, close, closeAll };
+  return { isOpen: (alias) => current(alias) !== undefined, connect, run, runSudo, forward, use, vanished, close, closeAll };
 };

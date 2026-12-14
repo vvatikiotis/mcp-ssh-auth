@@ -27,6 +27,11 @@ export class TailBuffer {
     }
   }
 
+  /** The bytes kept. */
+  bytes(): Buffer {
+    return Buffer.concat(this.chunks);
+  }
+
   /** Decoded once, so multi-byte characters split across chunks stay intact. */
   text(): string {
     return Buffer.concat(this.chunks).toString("utf8");

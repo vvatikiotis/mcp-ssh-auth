@@ -1,0 +1,423 @@
+/**
+ * api_get with a bearer API profile. The local test sshd is the Host; a small HTTP server on its loopback is the
+ * API. The MCP server gets the Credential from a fake `pass` (`pass_path`) that prints a chosen entry.
+ */
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
+import { startSshd, type TestSshd } from "./sshd.ts";
+
+const CREDENTIAL = "Bearer-Test-Credential-42";
+/** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
+const GUI_PINENTRY = "pinentry-program /opt/homebrew/bin/pinentry-mac\n";
+
+interface SeenRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly headers: IncomingHttpHeaders;
+}
+
+/** The API: answers each request with `respond`, and records what it got. */
+interface TestApi {
+  readonly port: number;
+  readonly seen: SeenRequest[];
+  respond: (req: SeenRequest, res: ServerResponse) => void;
+  /** Requests whose connection closed before an answer. */
+  readonly aborted: SeenRequest[];
+}
+
+let sshd: TestSshd;
+let api: TestApi;
+let apiServer: Server;
+let scratch: string;
+
+beforeAll(async () => {
+  sshd = await startSshd();
+  scratch = await mkdtemp(join(tmpdir(), "sst-api-"));
+  const seen: SeenRequest[] = [];
+  const aborted: SeenRequest[] = [];
+  const state: TestApi = {
+    port: 0,
+    seen,
+    aborted,
+    respond: (_req, res) => res.end("ok"),
+  };
+  apiServer = createServer((req, res) => {
+    const request = { method: req.method ?? "", url: req.url ?? "", headers: req.headers };
+    seen.push(request);
+    res.on("close", () => {
+      if (!res.writableFinished) aborted.push(request);
+    });
+    state.respond(request, res);
+  });
+  await new Promise<void>((resolve) => apiServer.listen(0, "127.0.0.1", resolve));
+  api = Object.assign(state, { port: (apiServer.address() as AddressInfo).port });
+});
+afterAll(async () => {
+  apiServer.closeAllConnections();
+  await new Promise((r) => apiServer.close(r));
+  await sshd.stop();
+  await rm(scratch, { recursive: true, force: true });
+});
+
+let fixture: Fixture | undefined;
+afterEach(async () => {
+  await fixture?.close();
+  fixture = undefined;
+  api.seen.length = 0;
+  api.aborted.length = 0;
+  api.respond = (_req, res) => res.end("ok");
+});
+
+/** A fake `pass` that records its arguments and prints `output` exactly. */
+const fakePass = async (output: string) => {
+  const folder = await mkdtemp(join(scratch, "bin-"));
+  const path = join(folder, "pass");
+  await writeFile(join(folder, "output"), output);
+  await writeFile(path, `#!/bin/sh\necho "$*" >> '${folder}/runs'\ncat '${folder}/output'\n`);
+  await chmod(path, 0o755);
+  const runs = async () => (await readFile(join(folder, "runs"), "utf8").catch(() => "")).split("\n").filter(Boolean);
+  return { path, runs };
+};
+
+interface StartOptions {
+  /** The `api:` section, indented under it; default: profile `app` on vm1, the test API on `localhost`. */
+  readonly api?: string;
+  /** What the fake pass prints; default: CREDENTIAL and a second line. */
+  readonly entry?: string;
+  readonly fixture?: Partial<FixtureOptions>;
+}
+
+const appProfile = () =>
+  `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: []\n`;
+
+const start = async (options: StartOptions = {}) => {
+  const pass = await fakePass(options.entry ?? `${CREDENTIAL}\nsecond line\n`);
+  fixture = await startFixture({
+    config: `hosts:\n  vm1: { sudo: false }\npass_path: ${pass.path}\napi:\n${options.api ?? appProfile()}`,
+    sshConfig: sshd.hostBlock("vm1"),
+    gpgAgentConf: GUI_PINENTRY,
+    ...options.fixture,
+  });
+  return { f: fixture, pass };
+};
+
+const connect = async (f: Fixture) => {
+  const connected = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
+  expect(textOf(connected)).toMatch(/^Connected to 'vm1'/);
+};
+
+describe("api_get on a bearer API profile", () => {
+  test("sends GET through the forward with base_url's Host header and the Credential, and returns status then body", async () => {
+    api.respond = (_req, res) => {
+      res.setHeader("X-Secret-Header", "never shown");
+      res.end('{"users":[]}');
+    };
+    const { f, pass } = await start();
+    await connect(f);
+
+    const result = await f.callTool("api_get", { profile: "app", path: "/users?limit=1" });
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe('HTTP 200 OK\n{"users":[]}');
+    expect(api.seen).toHaveLength(1);
+    expect(api.seen[0]).toMatchObject({ method: "GET", url: "/users?limit=1" });
+    expect(api.seen[0]?.headers.host).toBe(`localhost:${api.port}`);
+    expect(api.seen[0]?.headers.authorization).toBe(`Bearer ${CREDENTIAL}`);
+    expect(await pass.runs()).toEqual(["show -- api/app"]);
+  });
+});
+
+/** The forward sockets in the control socket folder: every entry that is not the master's control socket. */
+const socketsIn = async (dir: string) => {
+  const entries = await readdir(dir);
+  return Promise.all(entries.map(async (name) => ({ name, socket: (await stat(join(dir, name))).isSocket() })));
+};
+
+describe("the forward", () => {
+  test("the first call opens it as a Unix socket in the control socket folder; later calls reuse it; it closes with the Connection", async () => {
+    const { f } = await start();
+    await connect(f);
+    const before = await socketsIn(f.controlDir);
+    expect(before).toHaveLength(1); // the master's control socket
+
+    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nok");
+    const after = await socketsIn(f.controlDir);
+    expect(after).toHaveLength(2);
+    expect(after.every((s) => s.socket)).toBe(true);
+
+    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/b" }))).toBe("HTTP 200 OK\nok");
+    expect(await socketsIn(f.controlDir)).toEqual(after);
+
+    await f.callTool("ssh_close", { host: "vm1" });
+    expect(await readdir(f.controlDir)).toEqual([]);
+  });
+
+  test("without an open Connection the call fails with the usual rule, and nothing is sent", async () => {
+    const { f, pass } = await start();
+    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      "No Connection to 'vm1' is open. Call ssh_connect (or ssh_connect_root for a root Login user) first.",
+    );
+    expect(api.seen).toEqual([]);
+    expect(await pass.runs()).toEqual([]);
+  });
+
+  test("an unknown profile fails without sending anything", async () => {
+    const { f, pass } = await start();
+    await connect(f);
+    const result = await f.callTool("api_get", { profile: "nope", path: "/a" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("API profile 'nope' is not in the config file. Nothing was sent.");
+    expect(api.seen).toEqual([]);
+    expect(await pass.runs()).toEqual([]);
+    expect(await readdir(f.controlDir)).toHaveLength(1);
+  });
+});
+
+test("a Connection closed after its idle time leaves no forward socket behind", async () => {
+  const { f } = await start({ fixture: { idleTimeout: "2s" } });
+  await connect(f);
+  await f.callTool("api_get", { profile: "app", path: "/a" });
+  expect(await readdir(f.controlDir)).toHaveLength(2);
+  await new Promise((r) => setTimeout(r, 3_500));
+  const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ connection_open: boolean }>;
+  expect(hosts[0]?.connection_open).toBe(false);
+  expect(await readdir(f.controlDir)).toEqual([]);
+});
+
+describe("API profiles are checked at start", () => {
+  const FIX = "Fix the file and restart the MCP server.";
+  const profile = (lines: string) => `  bad:\n${lines}`;
+  const good = { host: "    host: vm1\n", url: () => `    base_url: http://localhost:${api.port}\n`, auth: "    auth: { type: bearer, entry: api/bad }\n", deny: "    deny_paths: []\n" };
+
+  test.each([
+    {
+      name: "an unknown auth.type",
+      lines: () => good.host + good.url() + "    auth: { type: magic, entry: api/bad }\n" + good.deny,
+      problem: "api.bad.auth.type: unknown type 'magic'; supported: bearer",
+    },
+    {
+      name: "a missing auth.entry",
+      lines: () => good.host + good.url() + "    auth: { type: bearer }\n" + good.deny,
+      problem: "api.bad.auth.entry: missing",
+    },
+    {
+      name: "a field the auth.type does not have",
+      lines: () => good.host + good.url() + "    auth: { type: bearer, entry: api/bad, name: X-Key }\n" + good.deny,
+      problem: "api.bad.auth.name: not a field of type bearer",
+    },
+    {
+      name: "a host that is not a string",
+      lines: () => "    host: [vm1]\n" + good.url() + good.auth + good.deny,
+      problem: "api.bad.host: must be a non-empty string",
+    },
+    {
+      name: "a host not in the Allowlist",
+      lines: () => "    host: vm9\n" + good.url() + good.auth + good.deny,
+      problem: "api.bad.host: 'vm9' is not in the Allowlist",
+    },
+    {
+      name: "a missing deny_paths",
+      lines: () => good.host + good.url() + good.auth,
+      problem: "api.bad.deny_paths: missing (use [] when nothing is blocked)",
+    },
+    {
+      name: "a deny_paths that is not a list of strings",
+      lines: () => good.host + good.url() + good.auth + "    deny_paths: /admin\n",
+      problem: "api.bad.deny_paths: must be a list of strings",
+    },
+    {
+      name: "a base_url that is not http or https",
+      lines: () => good.host + "    base_url: ftp://localhost/\n" + good.auth + good.deny,
+      problem: "api.bad.base_url: must be an http or https URL",
+    },
+    {
+      name: "a ca_file on an http base_url",
+      lines: () => good.host + good.url() + good.auth + good.deny + "    ca_file: ca.pem\n",
+      problem: "api.bad.ca_file: is only for an https base_url",
+    },
+    {
+      name: "an unknown field",
+      lines: () => good.host + good.url() + good.auth + good.deny + "    timeout: 5\n",
+      problem: "api.bad.timeout: unknown field",
+    },
+  ])("$name fails only the calls on that profile", async ({ lines, problem }) => {
+    const { f, pass } = await start({ api: appProfile() + profile(lines()) });
+    await connect(f);
+
+    const bad = await f.callTool("api_get", { profile: "bad", path: "/a" });
+    expect(bad.isError).toBe(true);
+    expect(textOf(bad)).toBe(`API profile 'bad' is not usable: ${f.configFile}: ${problem}. ${FIX}`);
+    expect(api.seen).toEqual([]);
+    expect(await pass.runs()).toEqual([]);
+
+    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nok");
+    expect(textOf(await f.callTool("ssh_run", { host: "vm1", command: "echo hi" }))).toBe("hi\n[exit 0]");
+  });
+
+  test("an api section that is not a mapping fails every API call, and the SSH tools keep working", async () => {
+    const { f } = await start({ api: "  - app\n" });
+    await connect(f);
+    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`${f.configFile}: api: must be a mapping. ${FIX}`);
+    expect(textOf(await f.callTool("ssh_run", { host: "vm1", command: "echo hi" }))).toBe("hi\n[exit 0]");
+  });
+});
+
+describe("responses", () => {
+  test("a 4xx or 5xx status is an error result, with the status and body", async () => {
+    const { f } = await start();
+    await connect(f);
+    api.respond = (req, res) => {
+      res.statusCode = req.url === "/missing" ? 404 : 503;
+      res.end(req.url === "/missing" ? "no such user" : "down");
+    };
+    const missing = await f.callTool("api_get", { profile: "app", path: "/missing" });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toBe("HTTP 404 Not Found\nno such user");
+    const down = await f.callTool("api_get", { profile: "app", path: "/down" });
+    expect(down.isError).toBe(true);
+    expect(textOf(down)).toBe("HTTP 503 Service Unavailable\ndown");
+  });
+
+  test("a redirect is not followed, and its Location header is not returned", async () => {
+    const { f } = await start();
+    await connect(f);
+    api.respond = (_req, res) => {
+      res.writeHead(302, { Location: "/elsewhere" });
+      res.end("moved");
+    };
+    const result = await f.callTool("api_get", { profile: "app", path: "/old" });
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe("HTTP 302 Found\nmoved");
+    expect(api.seen.map((r) => r.url)).toEqual(["/old"]);
+  });
+
+  test.each([
+    { name: "a binary Content-Type", type: "image/png", body: Buffer.from("PNG but text") },
+    { name: "a NUL byte", type: "text/plain", body: Buffer.from([0x61, 0x00, 0x62]) },
+    { name: "bytes that are not UTF-8", type: undefined, body: Buffer.from([0xff, 0xfe, 0x41]) },
+  ])("a binary response ($name) fails and suggests ssh_get", async ({ type, body }) => {
+    const { f } = await start();
+    await connect(f);
+    api.respond = (_req, res) => {
+      if (type) res.setHeader("Content-Type", type);
+      res.end(body);
+    };
+    const result = await f.callTool("api_get", { profile: "app", path: "/file" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      "HTTP 200 OK: the response of API profile 'app' is binary; only text is returned. Use ssh_get to download files.",
+    );
+  });
+
+  test("a long body is cut to its last 2000 lines, as for ssh_run", async () => {
+    const { f } = await start();
+    await connect(f);
+    const lines = Array.from({ length: 2500 }, (_, i) => `line ${i + 1}`);
+    api.respond = (_req, res) => res.end(`${lines.join("\n")}\n`);
+    const text = textOf(await f.callTool("api_get", { profile: "app", path: "/long" }));
+    const [status, notice, first] = text.split("\n");
+    expect(status).toBe("HTTP 200 OK");
+    expect(notice).toMatch(/^\[Output truncated: showing the last 2000 lines \(\d+ bytes\) of 2500 lines \(\d+ bytes\)\]$/);
+    expect(first).toBe("line 501");
+    expect(text.endsWith("line 2500\n")).toBe(true);
+  });
+});
+
+describe("Withheld output", () => {
+  const BLOCKED = "API profile 'app' is blocked after a leaked Credential or Access token, until the MCP server restarts.";
+  const WITHHELD =
+    "Output withheld: it contained a Credential or Access token used in this call. API profile 'app' is now blocked until the MCP server restarts; the Connection to 'vm1' stays open.";
+
+  const twoProfiles = () =>
+    appProfile() +
+    `  other:\n    host: vm1\n    base_url: http://127.0.0.1:${api.port}\n    auth: { type: bearer, entry: api/other }\n    deny_paths: []\n`;
+
+  test.each([
+    { name: "a 200 body", status: 200, body: () => `{"token":"${CREDENTIAL}"}` },
+    { name: "a 4xx body", status: 401, body: () => `bad token ${CREDENTIAL}` },
+  ])("$name holding the Credential is withheld; the profile is blocked, the Connection and other profiles are not", async ({ status, body }) => {
+    const { f } = await start({ api: twoProfiles() });
+    await connect(f);
+    api.respond = (req, res) => {
+      res.statusCode = req.url === "/leak" ? status : 200;
+      res.end(req.url === "/leak" ? body() : "fine");
+    };
+    const leak = await f.callTool("api_get", { profile: "app", path: "/leak" });
+    expect(leak.isError).toBe(true);
+    expect(textOf(leak)).toBe(WITHHELD);
+
+    const again = await f.callTool("api_get", { profile: "app", path: "/fine" });
+    expect(again.isError).toBe(true);
+    expect(textOf(again)).toBe(BLOCKED);
+    expect(api.seen.map((r) => r.url)).toEqual(["/leak"]);
+
+    expect(textOf(await f.callTool("api_get", { profile: "other", path: "/fine" }))).toBe("HTTP 200 OK\nfine");
+    expect(textOf(await f.callTool("ssh_run", { host: "vm1", command: "echo hi" }))).toBe("hi\n[exit 0]");
+  });
+
+  test("a status text holding the Credential is withheld", async () => {
+    const { f } = await start();
+    await connect(f);
+    api.respond = (_req, res) => {
+      res.statusMessage = `Hello ${CREDENTIAL}`;
+      res.end("body");
+    };
+    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe(WITHHELD);
+  });
+
+  test("a truncated body that starts with a suffix of the Credential of at least 4 characters is withheld", async () => {
+    const { f } = await start();
+    await connect(f);
+    // The cut keeps the last 2000 lines: the first kept line starts with the last 4 characters of the Credential.
+    const lines = Array.from({ length: 2000 }, (_, i) => `line ${i}`);
+    api.respond = (_req, res) => res.end(`${CREDENTIAL.slice(0, -4)}\n${CREDENTIAL.slice(-4)}${lines.join("\n")}`);
+    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/long" }))).toBe(WITHHELD);
+  });
+
+  test("a suffix shorter than 4 characters at the start of a truncated body is not withheld", async () => {
+    const { f } = await start();
+    await connect(f);
+    const lines = Array.from({ length: 2000 }, (_, i) => `line ${i}`);
+    api.respond = (_req, res) => res.end(`${CREDENTIAL.slice(0, -3)}\n${CREDENTIAL.slice(-3)}${lines.join("\n")}`);
+    const result = await f.callTool("api_get", { profile: "app", path: "/long" });
+    expect(textOf(result)).toMatch(/^HTTP 200 OK\n\[Output truncated/);
+  });
+});
+
+describe("timeout and abort", () => {
+  test("a request with no answer in time fails, and the API sees it cancelled", async () => {
+    const { f } = await start({ fixture: { apiTimeoutMs: 1_000 } });
+    await connect(f);
+    api.respond = () => {};
+    const result = await f.callTool("api_get", { profile: "app", path: "/slow" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("The request to API profile 'app' timed out after 1 s.");
+    await expect.poll(() => api.aborted.map((r) => r.url)).toEqual(["/slow"]);
+  });
+
+  test("aborting the tool call cancels the request", async () => {
+    const { f } = await start();
+    await connect(f);
+    api.respond = () => {};
+    const abort = new AbortController();
+    const call = f.callTool("api_get", { profile: "app", path: "/slow" }, abort.signal);
+    await expect.poll(() => api.seen.length).toBe(1);
+    abort.abort();
+    await expect(call).rejects.toThrow();
+    await expect.poll(() => api.aborted.map((r) => r.url)).toEqual(["/slow"]);
+  });
+});
+
+test("api_get is listed with readOnlyHint", async () => {
+  const { f } = await start();
+  const { tools } = await f.client.listTools();
+  expect(tools.find((t) => t.name === "api_get")?.annotations?.readOnlyHint).toBe(true);
+});

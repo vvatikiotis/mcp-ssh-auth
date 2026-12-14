@@ -3,6 +3,7 @@ import { access, readFile, stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { Data, Effect, Exit, Schema, SchemaIssue } from "effect";
 import { parseDocument } from "yaml";
+import { type ApiProfiles, parseApiProfiles } from "./api-profiles.ts";
 
 /** The config file is not usable. Every tool call fails with `message`. */
 export class ConfigError extends Data.TaggedError("ConfigError")<{ readonly message: string }> {}
@@ -16,6 +17,8 @@ export interface AllowlistEntry {
 export interface Config {
   /** The Allowlist, in the order of the file. */
   readonly hosts: ReadonlyArray<AllowlistEntry>;
+  /** The API profiles; a bad one fails only the calls on it. */
+  readonly api: ApiProfiles;
   /** `pass_store`: the `pass` store folder, instead of `~/.password-store`. */
   readonly passStore?: string;
   /** `pass_path`: `pass`, instead of searching for it. */
@@ -64,7 +67,7 @@ const parseYaml = (file: string, text: string): Effect.Effect<unknown, ConfigErr
 const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1();
 
 /** Check the parsed file; the first problem found is reported. */
-const decodeConfig = (file: string, parsed: unknown): Effect.Effect<Config, ConfigError> => {
+const decodeConfig = (file: string, parsed: unknown): Effect.Effect<Omit<Config, "api">, ConfigError> => {
   const raw = parsed ?? {};
   if (typeof raw !== "object" || Array.isArray(raw)) return Effect.fail(fail(file, "the file must be a YAML mapping"));
   const section = Object.hasOwn(raw, "hosts") ? { hosts: (raw as { hosts: unknown }).hosts } : {};
@@ -116,8 +119,10 @@ export const loadConfig = (file: string): Effect.Effect<Config, ConfigError> =>
     const passStore = yield* checkPath(file, paths, "pass_store");
     const passPath = yield* checkPath(file, paths, "pass_path");
     const gpgPath = yield* checkPath(file, paths, "gpg_path");
+    const api = parseApiProfiles(file, (raw as { api?: unknown }).api, config.hosts);
     return {
       ...config,
+      api,
       ...(passStore === undefined ? {} : { passStore }),
       ...(passPath === undefined ? {} : { passPath }),
       ...(gpgPath === undefined ? {} : { gpgPath }),
