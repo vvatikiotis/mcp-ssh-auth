@@ -77,6 +77,14 @@ const decodeArgs = <S extends Schema.Top>(tool: string, schema: S, args: unknown
 
 const HostArgs = Schema.Struct({ host: Schema.String });
 const ApiGetArgs = Schema.Struct({ profile: Schema.String, path: Schema.String });
+const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
+const ApiWriteArgs = Schema.Struct({
+  profile: Schema.String,
+  method: Schema.Literals(WRITE_METHODS),
+  path: Schema.String,
+  body: Schema.optionalKey(Schema.String),
+  content_type: Schema.optionalKey(Schema.String),
+});
 
 const profileProperty = { type: "string", description: "An API profile from the config file." };
 const ConnectArgs = Schema.Struct({ host: Schema.String, address: Schema.String, via: Schema.optionalKey(Schema.String) });
@@ -378,6 +386,46 @@ const tools: ReadonlyArray<ToolSpec> = [
     },
     run: ({ api }, args) =>
       decodeArgs("api_get", ApiGetArgs, args).pipe(Effect.flatMap(({ profile, path }) => api.get(profile, path))),
+  },
+  {
+    listing: {
+      name: "api_write",
+      description:
+        "POST, PUT, PATCH or DELETE a path on an API profile's REST API. The MCP server sends the request through an SSH " +
+        "forward on the Connection to the profile's Host (call ssh_connect first) and adds the profile's Credential " +
+        "itself; only the method, path, body and Content-Type can be set, no other header. The body is text; with a " +
+        "body and no content_type, Content-Type is application/json. Returns the HTTP status, then the response body " +
+        "as text; never the response headers. 4xx and 5xx are error results. Redirects are not followed. Output that " +
+        "contains the Credential is withheld, and the profile blocked until the MCP server restarts. If the call fails " +
+        "after sending, times out or is aborted, the API may still have applied the change; check before repeating it.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          profile: profileProperty,
+          method: { type: "string", enum: [...WRITE_METHODS], description: "The HTTP method." },
+          path: { type: "string", description: "The path after the profile's base URL, starting with /, with its query string." },
+          body: { type: "string", description: "The request body, as text. Omit for none." },
+          content_type: {
+            type: "string",
+            description: "The body's Content-Type; default application/json. Only with a body.",
+          },
+        },
+        required: ["profile", "method", "path"],
+        additionalProperties: false,
+      },
+    },
+    run: ({ api }, args) =>
+      decodeArgs("api_write", ApiWriteArgs, args).pipe(
+        Effect.flatMap(({ profile, method, path, body, content_type }) =>
+          api.write({
+            profile,
+            method,
+            path,
+            ...(body === undefined ? {} : { body }),
+            ...(content_type === undefined ? {} : { contentType: content_type }),
+          }),
+        ),
+      ),
   },
   {
     listing: {
