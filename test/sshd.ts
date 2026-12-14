@@ -64,6 +64,8 @@ const keygen = (file: string) => execFileSync("/usr/bin/ssh-keygen", ["-q", "-t"
 export interface SshdOptions {
   /** Environment variables sshd sets in every session (`SetEnv`), overriding HOME, PATH and the rest. */
   readonly setEnv?: Readonly<Record<string, string>>;
+  /** Text the sshd sends before authentication (`Banner`); ssh prints it on stderr. */
+  readonly banner?: string;
 }
 
 export async function startSshd(sshdOptions: SshdOptions = {}): Promise<TestSshd> {
@@ -75,6 +77,7 @@ export async function startSshd(sshdOptions: SshdOptions = {}): Promise<TestSshd
   keygen(p("clientkey"));
   keygen(p("otherkey"));
   await writeFile(p("authorized_keys"), await readFile(p("clientkey.pub")), { mode: 0o600 });
+  if (sshdOptions.banner !== undefined) await writeFile(p("banner"), sshdOptions.banner);
   const port = await freePort();
   await writeFile(
     p("sshd_config"),
@@ -91,6 +94,7 @@ export async function startSshd(sshdOptions: SshdOptions = {}): Promise<TestSshd
       "AllowAgentForwarding yes",
       "PerSourcePenalties no",
       "LogLevel VERBOSE",
+      ...(sshdOptions.banner === undefined ? [] : [`Banner ${p("banner")}`]),
       ...(sshdOptions.setEnv
         ? [`SetEnv ${Object.entries(sshdOptions.setEnv).map(([k, v]) => `${k}=${v}`).join(" ")}`]
         : []),

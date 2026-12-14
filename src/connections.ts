@@ -124,20 +124,69 @@ export interface Connections {
 export const sshEnv = (): NodeJS.ProcessEnv => ({ ...process.env, PATH: SAFE_PATH });
 
 /**
- * ssh's own diagnostics, one per line; drops the notice OpenSSH 10 prints when stdin is not a terminal, and the
- * askpass helper's own lines (tagged).
+ * ssh's own diagnostics on an open Connection, one per line; drops the notice OpenSSH 10 prints when stdin is not a
+ * terminal. A login's are filtered by `loginReason` instead.
  */
-export const sshReason = (stderr: string, tag?: string) =>
+export const sshReason = (stderr: string) =>
   stderr
     .split("\n")
     .map((line) => line.trim())
-    .filter(
-      (line) =>
-        line !== "" &&
-        !line.startsWith("Pseudo-terminal will not be allocated") &&
-        (tag === undefined || !line.startsWith(`ssh-secrets-mcp ${tag} `)),
-    )
+    .filter((line) => line !== "" && !line.startsWith("Pseudo-terminal will not be allocated"))
     .join("\n");
+
+/** A host name, or an IPv4 or IPv6 address, as ssh prints it. */
+const HOST_NAME = String.raw`(?:[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*)`;
+const PORT = String.raw`(?:6553[0-5]|655[0-2]\d|65[0-4]\d{2}|6[0-4]\d{3}|[1-5]\d{4}|[1-9]\d{0,3}|0)`;
+const AUTH_METHOD = "(?:publickey|password|keyboard-interactive|hostbased|gssapi-with-mic|gssapi-keyex|none)";
+/** Why a host name did not resolve: getaddrinfo's messages on glibc, musl and macOS. */
+const RESOLVE_ERROR =
+  "(?:Name or service not known|Temporary failure in name resolution|No address associated with hostname|Non-recoverable failure in name resolution|Address family for hostname not supported|Name does not resolve|Try again|nodename nor servname provided, or not known)";
+const CONNECT_ERROR = "(?:Connection refused|Connection timed out|Operation timed out|No route to host|Network is unreachable)";
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * ssh's known error lines. Their variable parts are a host name or address, a port number, SSH authentication methods,
+ * and the Login user.
+ */
+const knownSshLine = (loginUser: string) =>
+  new RegExp(
+    `^(?:${[
+      `(?:${escapeRegExp(loginUser)}@${HOST_NAME}: )?Permission denied \\(${AUTH_METHOD}(?:,${AUTH_METHOD})*\\)\\.`,
+      "Host key verification failed\\.",
+      `(?:ssh: connect to host ${HOST_NAME} port ${PORT}: )?${CONNECT_ERROR}`,
+      "Connection timed out during banner exchange",
+      `(?:ssh: )?Could not resolve hostname ${HOST_NAME}: ${RESOLVE_ERROR}`,
+      `Connection closed by (?:${HOST_NAME}|UNKNOWN) port ${PORT}`,
+      "kex_exchange_identification: Connection closed by remote host",
+      "kex_exchange_identification: read: Connection reset by peer",
+    ].join("|")})$`,
+  );
+/** ssh's complaint about a local file; the path must exist here, so a Host cannot make one up. */
+const BAD_PERMISSIONS = /^Bad owner or permissions on (\/\S*)$/;
+
+/**
+ * ssh's error output from a login, as the agent may see it. The Host can make ssh print text of its own (a login
+ * banner, a disconnect reason), and the MCP server cannot search it for the login password, which only the askpass
+ * helper reads. So only whole lines matching ssh's known error messages are shown; the other lines are counted. The
+ * askpass helper's own lines (tagged) are neither.
+ */
+const loginReason = (stderr: string, tag: string, loginUser: string) => {
+  const known = knownSshLine(loginUser);
+  const lines = stderr
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith(`ssh-secrets-mcp ${tag} `));
+  const shown = lines.filter((line) => {
+    const badPath = BAD_PERMISSIONS.exec(line)?.[1];
+    return known.test(line) || (badPath !== undefined && existsSync(badPath));
+  });
+  const others = lines.length - shown.length;
+  const note =
+    others === 0
+      ? []
+      : [`(ssh printed ${others} other ${others === 1 ? "line" : "lines"}, not shown: they can come from the Host.)`];
+  return { shown: shown.join("\n"), text: [...shown, ...note].join("\n") };
+};
 
 /** What the askpass helper reported during one login. */
 interface AskpassEvents {
@@ -334,16 +383,16 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         const how = events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
         return { how, remainingMs };
       }
-      const reason = sshReason(result.stderr, tag);
+      const { shown, text: reason } = loginReason(result.stderr, tag, handle.loginUser);
       const fail = (why: string) => loginFailure(host, handle.loginUser, [...events.errors, why].filter(Boolean).join("\n"));
       if (expired === "read") {
         return yield* fail(`reading pass entry ${entry} timed out after ${options.readTimeoutMs / 1000} s.${reason ? `\n${reason}` : ""}`);
       }
-      if (expired === "connect" || /timed out/i.test(reason)) {
+      if (expired === "connect" || /timed out/i.test(shown)) {
         return yield* fail(`timed out after ${CONNECT_TIMEOUT_S} s.${reason ? `\n${reason}` : ""}`);
       }
-      let why = reason || `ssh exited with ${result.code}`;
-      if (/Permission denied/.test(reason) && events.errors.length === 0) {
+      let why = shown ? reason : [`ssh exited with ${result.code}`, reason].filter(Boolean).join("\n");
+      if (/Permission denied/.test(shown) && events.errors.length === 0) {
         if (login === "key-only") {
           why += `\n'${host}' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.`;
         } else if (entry === undefined) {
@@ -359,7 +408,8 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
 
   /**
    * The Login user's user id, from `id -u` on the new master. Its last line of output counts, so a shell
-   * start-up file that prints something does not hide it. Fails if `id -u` fails or prints no number.
+   * start-up file that prints something does not hide it. Fails if `id -u` fails or prints no number, giving only
+   * its exit status: what it printed comes from the Host, and is never returned.
    */
   const loginUserId = (host: string, handle: ConnectionHandle, timeoutMs: number, stop: AbortSignal) =>
     Effect.gen(function* () {
@@ -369,9 +419,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (result.code === 0 && !result.timedOut && /^\d+$/.test(last)) return Number(last);
       const why = result.timedOut
         ? `it timed out (the ${CONNECT_TIMEOUT_S} s limit of ssh_connect ran out)`
-        : `it exited with ${result.code ?? "a signal"}${result.out.trim() ? `: ${result.out.trim()}` : ""}`;
+        : `it exited with ${result.code ?? "a signal"}${result.code === 0 ? " but printed no user id" : ""} (its output is never shown: it comes from the Host)`;
       return yield* new ToolError({
-        message: `Could not check whether the Login user '${handle.loginUser}' of '${host}' is root: 'id -u' failed, ${why}. Closed the new Connection.`,
+        message: `Could not check whether the Login user '${handle.loginUser}' of '${host}' is root: 'id -u' failed: ${why}. Closed the new Connection.`,
       });
     });
 
