@@ -205,6 +205,28 @@ describe("login rules", () => {
     expect(textOf(await connect(f))).toMatch(/^Connected to 'vm1'/);
   });
 
+  test("a User set only in a file that the Host block includes is explicit: ssh_connect connects", async () => {
+    const included = join(sshd.dir, "include-user.conf");
+    await writeFile(included, `User ${sshd.user}\n`);
+    const f = await start({ sshConfig: sshd.hostBlock("vm1", { user: null, extra: `  Include ${included}` }) });
+    const connected = await connect(f);
+    expect(textOf(connected)).toBe(`Connected to 'vm1' as ${sshd.user} (address ${sshd.address}; login: key-only).`);
+  });
+
+  test("an IdentityFile from a file that the Host block includes makes it key-only: no password offered", async () => {
+    const included = join(sshd.dir, "include-key.conf");
+    await writeFile(included, `IdentityFile ${sshd.otherKey}\nIdentitiesOnly yes\n`);
+    const f = await start({
+      sshConfig: sshd.hostBlock("vm1", { identityFile: false, extra: `  Include ${included}` }),
+      passEntries: [`vm1/${sshd.user}`],
+    });
+    expect(textOf(await connect(f))).toBe(
+      `Login to 'vm1' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
+        "'vm1' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.",
+    );
+    await expectNoConnection(f);
+  });
+
   test("no agent forwarding, LocalCommand or RemoteCommand from ~/.ssh/config", async () => {
     const agentDir = await mkdtemp("/tmp/sst-agent.");
     const agentSocket = join(agentDir, "agent");
