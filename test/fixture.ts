@@ -31,6 +31,8 @@ export interface FixtureOptions {
   readonly transferTimeoutMs?: number;
   /** How long one API request may take, instead of 15 s. */
   readonly apiTimeoutMs?: number;
+  /** The program run as `ssh -G`, instead of /usr/bin/ssh. */
+  readonly sshGBin?: string;
 }
 
 export interface Fixture {
@@ -87,6 +89,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     workingDir: workDir,
     ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
     ...(options.apiTimeoutMs === undefined ? {} : { apiTimeoutMs: options.apiTimeoutMs }),
+    ...(options.sshGBin === undefined ? {} : { sshGBin: options.sshGBin }),
   });
   // The control socket folder is new, so the only subfolder in it is this MCP server's (none if it is unusable).
   const subfolders = await readdir(controlDir).catch(() => []);

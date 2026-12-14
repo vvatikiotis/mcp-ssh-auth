@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
+import { userInfo } from "node:os";
+import { resolve } from "node:path";
 import { Data, Effect } from "effect";
 
 /** Every ssh call uses this root-owned binary, never a `PATH` lookup. */
@@ -16,6 +18,8 @@ export interface SshConfigOptions {
   readonly scannedFile: string;
   /** The local username, which ssh falls back to when no `User` is set. */
   readonly localUser: string;
+  /** The program run as `ssh -G`. Default: SSH_BIN. Tests only. */
+  readonly sshGBin?: string;
 }
 
 /** Where a Connection to a Host really goes, as `ssh -G` reports it. */
@@ -74,7 +78,7 @@ const sshG = (alias: string, options: SshConfigOptions) =>
   Effect.callback<SshGOutput, SshResolveError>((resume, signal) => {
     const args = [...(options.file === undefined ? [] : ["-F", options.file]), "-vvv", "-G", "--", alias];
     execFile(
-      SSH_BIN,
+      options.sshGBin ?? SSH_BIN,
       args,
       { env: { ...process.env, PATH: SAFE_PATH }, timeout: SSH_G_TIMEOUT_MS, signal },
       (error, stdout, stderr) => {
@@ -119,12 +123,56 @@ const namesFile = (parent: string, file: string): boolean =>
 
 const readConfigFile = (file: string) => Effect.promise(() => readFile(file, "utf8").catch(() => ""));
 
+/** Split the arguments of a config line as ssh does: quotes, backslash escapes, and a `#` starting a comment. */
+const argvSplit = (s: string): string[] => {
+  const args: string[] = [];
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === " " || s[i] === "\t") continue;
+    if (s[i] === "#") break;
+    let arg = "";
+    let quote = "";
+    for (; i < s.length; i++) {
+      const c = s[i]!;
+      const after = s[i + 1];
+      const escapes = after === "'" || after === '"' || after === "\\" || (quote === "" && after === " ");
+      if (c === "\\" && escapes) arg += s[++i];
+      else if (quote === "" && (c === " " || c === "\t")) break;
+      else if (quote === "" && (c === '"' || c === "'")) quote = c;
+      else if (c === quote) quote = "";
+      else arg += c;
+    }
+    args.push(arg);
+  }
+  return args;
+};
+
+/** The arguments of an `Include` line (`Include path…` or `Include=path…`); undefined for any other line. */
+const includeArgs = (line: string): string[] | undefined => {
+  const rest = /^\s*Include(?:\s*=\s*|\s+)(.*)$/i.exec(line.trimEnd())?.[1];
+  return rest === undefined ? undefined : argvSplit(rest);
+};
+
+/**
+ * The path an `Include` argument names, as ssh expands it: `~` is `$HOME`, and a relative path is in `~/.ssh`.
+ * Undefined for a glob, and for a path ssh expands further (tokens, environment variables, `~user`).
+ */
+const literalIncludePath = (arg: string): string | undefined => {
+  if (/[*?[%]/.test(arg) || arg.includes("${")) return undefined;
+  const home = process.env.HOME ?? userInfo().homedir;
+  if (arg === "~" || arg.startsWith("~/")) return resolve(home, arg.slice(2));
+  if (arg.startsWith("~")) return undefined;
+  return arg.startsWith("/") ? resolve(arg) : resolve(home, ".ssh", arg);
+};
+
+const exists = (path: string) => Effect.promise(() => lstat(path).then(() => true, () => false));
+
 /**
  * True if a `Host`/`Match` block naming the alias sets the keyword (uncommented). With `includeWildcard`, `Host *`
  * blocks count too. Lines before the first block never count. Each `Include` is followed as ssh followed it
  * (`inclusions`): the lines of an included file before its first `Host`/`Match` belong to the block holding the
  * `Include`, a `Host`/`Match` line in it starts a block that ends with that file, and nothing counts in a file that ssh
- * included from a block that does not apply to the alias.
+ * included from a block that does not apply to the alias. Fails if an `Include` names an existing path without
+ * wildcards that ssh did not report including: then the scan cannot know what ssh read.
  */
 const blockSets = (
   scannedFile: string,
@@ -132,32 +180,49 @@ const blockSets = (
   alias: string,
   keyword: string,
   includeWildcard: boolean,
-): Effect.Effect<boolean> => {
+): Effect.Effect<boolean, SshResolveError> => {
   const setting = new RegExp(`^${keyword}\\s+\\S`, "i");
   let next = 0;
-  const scan = (file: string, depth: number, inherited: boolean, parseOnly: boolean): Effect.Effect<boolean> =>
+  // Every line is scanned, even after the keyword is found, so that every Include is checked.
+  const scan = (
+    file: string,
+    depth: number,
+    inherited: boolean,
+    parseOnly: boolean,
+  ): Effect.Effect<boolean, SshResolveError> =>
     Effect.gen(function* () {
       let inBlock = inherited;
+      let found = false;
       for (const [index, line] of (yield* readConfigFile(file)).split("\n").entries()) {
         const text = line.replace(/#.*/, "").trim();
         const header = text.match(/^(Host|Match)\s+(.+)$/i);
+        const include = header ? undefined : includeArgs(line);
         if (header) {
           const tokens = (header[2] ?? "").split(/\s+/);
           const wildcard = includeWildcard && header[1]?.toLowerCase() === "host" && tokens.includes("*");
           inBlock = !parseOnly && (tokens.includes(alias) || wildcard);
-        } else if (/^Include\s/i.test(text)) {
+        } else if (include) {
           // ssh's files for this Include come next; each is scanned, so that the next Include finds its own files.
           const fromHere = (inc: Inclusion | undefined): inc is Inclusion =>
             inc?.depth === depth && inc.line === index + 1 && namesFile(inc.parent, file);
+          const reported = new Set<string>();
           for (let inc = inclusions[next]; fromHere(inc); inc = inclusions[next]) {
             next++;
-            if (yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly)) return true;
+            reported.add(resolve(inc.file));
+            if (yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly)) found = true;
+          }
+          for (const path of include.flatMap((arg) => literalIncludePath(arg) ?? [])) {
+            if (!reported.has(path) && (yield* exists(path))) {
+              return yield* new SshResolveError({
+                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh did not report ${path}, which exists (Include at ${file} line ${index + 1}).`,
+              });
+            }
           }
         } else if (inBlock && setting.test(text)) {
-          return true;
+          found = true;
         }
       }
-      return false;
+      return found;
     });
   return scan(scannedFile, 0, false, false);
 };

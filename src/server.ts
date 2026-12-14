@@ -43,6 +43,8 @@ export interface McpServerOptions {
   readonly transferTimeoutMs?: number;
   /** How long one API request may take, in milliseconds. Default 15 s. */
   readonly apiTimeoutMs?: number;
+  /** The program run as `ssh -G`. Default: SSH_BIN. Tests only. */
+  readonly sshGBin?: string;
 }
 
 const DEFAULT_IDLE_TIMEOUT = "30m";
@@ -370,6 +372,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
           ...(options.sshConfigFile === undefined ? {} : { file: options.sshConfigFile }),
           scannedFile: options.sshConfigFile ?? join(userInfo().homedir, ".ssh", "config"),
           localUser: userInfo().username,
+          ...(options.sshGBin === undefined ? {} : { sshGBin: options.sshGBin }),
         };
         const passStore = config.passStore ?? options.passStore;
         const home = options.home ?? userInfo().homedir;
