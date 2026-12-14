@@ -54,21 +54,41 @@ const EXIT_TIMEOUT_MS = 10_000;
 const ALIVE_TIMEOUT_MS = 2_000;
 
 /**
- * Whether the process of a subfolder has ended: nothing listens on its alive socket (refused), or the socket is
- * gone. Anything else (it answers, a timeout, another error) counts as running, so that subfolder is left alone.
+ * On macOS a running process refuses a check when its alive socket's listen queue is full, so a refused check is
+ * tried again: this many checks in all, this far apart.
  */
-const hasEnded = (subfolder: string) =>
-  new Promise<boolean>((resolve) => {
+const ALIVE_CHECKS = 3;
+const ALIVE_RETRY_MS = 100;
+
+/** One check of a subfolder's alive socket. */
+const checkAlive = (subfolder: string) =>
+  new Promise<"answered" | "refused" | "gone" | "other">((resolve) => {
     const socket = connect(join(subfolder, ALIVE_SOCKET));
-    const done = (ended: boolean) => {
+    const done = (result: "answered" | "refused" | "gone" | "other") => {
       clearTimeout(timer);
       socket.destroy();
-      resolve(ended);
+      resolve(result);
     };
-    const timer = setTimeout(() => done(false), ALIVE_TIMEOUT_MS);
-    socket.on("connect", () => done(false));
-    socket.on("error", (e: NodeJS.ErrnoException) => done(e.code === "ECONNREFUSED" || e.code === "ENOENT"));
+    const timer = setTimeout(() => done("other"), ALIVE_TIMEOUT_MS);
+    socket.on("connect", () => done("answered"));
+    socket.on("error", (e: NodeJS.ErrnoException) =>
+      done(e.code === "ECONNREFUSED" ? "refused" : e.code === "ENOENT" ? "gone" : "other"),
+    );
   });
+
+/**
+ * Whether the process of a subfolder has ended: its alive socket is gone (at once, on any check), or all
+ * `ALIVE_CHECKS` checks, `ALIVE_RETRY_MS` apart, are refused. Anything else (a check answered, a timeout, another
+ * error) counts as running, so that subfolder is left alone.
+ */
+const hasEnded = async (subfolder: string) => {
+  for (let check = 1; ; check++) {
+    const result = await checkAlive(subfolder);
+    if (result !== "refused") return result === "gone";
+    if (check === ALIVE_CHECKS) return true;
+    await new Promise((resolve) => setTimeout(resolve, ALIVE_RETRY_MS));
+  }
+};
 
 /** Close the Connections of an ended process (each master ends its forwards with it), then remove its subfolder. */
 const cleanUp = (subfolder: string) =>
