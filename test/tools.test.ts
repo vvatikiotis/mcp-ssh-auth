@@ -1,5 +1,6 @@
-import { writeFile } from "node:fs/promises";
-import { userInfo } from "node:os";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { type Fixture, startFixture, textOf } from "./fixture.ts";
 
@@ -65,6 +66,49 @@ describe("config file errors", () => {
     const result = await fixture.callTool("ssh_hosts");
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(`${fixture.configFile}: ${problem}. Fix the file and restart the MCP server.`);
+  });
+});
+
+describe("pass_store, pass_path and gpg_path", () => {
+  const hosts = "hosts:\n  vm8: { sudo: true }\n";
+
+  test.each([
+    ["pass_store not absolute", "pass_store: store\n", "pass_store: must be an absolute path"],
+    ["pass_store not a string", "pass_store: 5\n", "pass_store: must be an absolute path"],
+    ["pass_store missing", "pass_store: /nonexistent/store\n", "pass_store: '/nonexistent/store' does not exist or is not a folder"],
+    ["pass_store a file", "pass_store: /bin/sh\n", "pass_store: '/bin/sh' does not exist or is not a folder"],
+    ["pass_path not absolute", "pass_path: bin/pass\n", "pass_path: must be an absolute path"],
+    ["pass_path missing", "pass_path: /nonexistent/pass\n", "pass_path: '/nonexistent/pass' does not exist"],
+    ["pass_path not executable", "pass_path: /etc/hostname\n", "pass_path: '/etc/hostname' is not an executable file"],
+    ["gpg_path a folder", "gpg_path: /usr/bin\n", "gpg_path: '/usr/bin' is not an executable file"],
+    ["gpg_path missing", "gpg_path: /nonexistent/gpg\n", "gpg_path: '/nonexistent/gpg' does not exist"],
+  ])("%s fails every tool call, naming the field and the problem", async (_name, extra, problem) => {
+    fixture = await startFixture({ config: hosts + extra });
+    const result = await fixture.callTool("ssh_hosts");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`${fixture.configFile}: ${problem}. Fix the file and restart the MCP server.`);
+  });
+
+  test("pass_store replaces the default pass store", async () => {
+    const other = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-store-"));
+    try {
+      await mkdir(join(other, "elsewhere", "vm8"), { recursive: true });
+      await writeFile(join(other, "elsewhere", "vm8", "egov.gpg"), "not really encrypted");
+      fixture = await startFixture({
+        config: `${hosts}pass_store: ${other}\n`,
+        sshConfig,
+        passEntries: ["default/vm8/egov"],
+      });
+      const [vm8] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
+      expect(vm8).toMatchObject({ pass_entry: "elsewhere/vm8/egov", login_method: "keys then password" });
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+
+  test("good pass_path and gpg_path are accepted", async () => {
+    fixture = await startFixture({ config: `${hosts}pass_path: /bin/sh\ngpg_path: /bin/sh\n`, sshConfig });
+    expect((await fixture.callTool("ssh_hosts")).isError).toBeFalsy();
   });
 });
 

@@ -13,6 +13,7 @@ import packageJson from "../package.json" with { type: "json" };
 import { type Config, loadConfig } from "./config.ts";
 import { type Connections, makeConnections, ToolError, type ToolResult } from "./connections.ts";
 import { makeControlDir } from "./control-dir.ts";
+import { READ_TIMEOUT_MS, SEARCH_FOLDERS } from "./credentials.ts";
 import { type HostsDeps, listHosts } from "./hosts.ts";
 
 export interface ServerOptions {
@@ -20,12 +21,18 @@ export interface ServerOptions {
   readonly configFile: string;
   /** An ssh config file passed to ssh with `-F`. Unset: ssh reads its usual files. */
   readonly sshConfigFile?: string;
-  /** The `pass` store folder. */
+  /** The `pass` store folder, unless the config file sets `pass_store`. */
   readonly passStore: string;
   /** The control socket folder. */
   readonly controlDir: string;
   /** How long a Connection stays open with no use, as ssh's `ControlPersist` value. Default 30 minutes. */
   readonly idleTimeout?: string;
+  /** The Operator's home folder: HOME for `pass`, and where `~/.gnupg` is. Default: the OS user's. */
+  readonly home?: string;
+  /** The folders searched for `pass` and `gpg`. Default: SEARCH_FOLDERS. */
+  readonly searchFolders?: ReadonlyArray<string>;
+  /** How long reading a `pass` entry may take, in milliseconds. Default 60 s. */
+  readonly readTimeoutMs?: number;
 }
 
 const DEFAULT_IDLE_TIMEOUT = "30m";
@@ -175,13 +182,21 @@ export async function startMcpServer(options: ServerOptions): Promise<McpServerH
           scannedFile: options.sshConfigFile ?? join(userInfo().homedir, ".ssh", "config"),
           localUser: userInfo().username,
         };
+        const passStore = config.passStore ?? options.passStore;
         const connections = makeConnections({
           ssh,
-          passStore: options.passStore,
+          credentials: {
+            home: options.home ?? userInfo().homedir,
+            passStore,
+            ...(config.passPath === undefined ? {} : { passPath: config.passPath }),
+            ...(config.gpgPath === undefined ? {} : { gpgPath: config.gpgPath }),
+            searchFolders: options.searchFolders ?? SEARCH_FOLDERS,
+          },
+          readTimeoutMs: options.readTimeoutMs ?? READ_TIMEOUT_MS,
           controlDir,
           idleTimeout: options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT,
         });
-        const hosts: HostsDeps = { ssh, passStore: options.passStore, isConnectionOpen: connections.isOpen };
+        const hosts: HostsDeps = { ssh, passStore, isConnectionOpen: connections.isOpen };
         return { config, hosts, connections } satisfies ToolContext;
       }),
     ),

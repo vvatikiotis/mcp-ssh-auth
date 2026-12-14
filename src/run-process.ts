@@ -24,6 +24,10 @@ export interface RunResult {
 export interface RunOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
+  /** Called with each complete line of stderr, as it arrives. */
+  readonly onStderrLine?: (line: string) => void;
+  /** Aborting it ends the process (and its process group), as a timeout does, but without setting `timedOut`. */
+  readonly kill?: AbortSignal;
 }
 
 /** Signal the child's whole process group (it runs detached, as its leader). ESRCH: already gone. */
@@ -69,10 +73,18 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
       child.stderr.destroy();
       resume(Effect.succeed({ code, out: out.text(), outTruncated: out.truncated, stderr: stderr.text(), timedOut }));
     };
+    let partialLine = "";
     child.stdout.on("data", (d: Buffer) => out.push(d));
     child.stderr.on("data", (d: Buffer) => {
       stderr.push(d);
       out.push(d);
+      if (!options.onStderrLine) return;
+      const lines = (partialLine + d.toString("utf8")).split("\n");
+      partialLine = lines.pop() ?? "";
+      for (const line of lines) options.onStderrLine(line);
+    });
+    options.kill?.addEventListener("abort", () => {
+      if (!settled) terminate();
     });
     child.on("error", (error) => {
       stderr.push(Buffer.from(`${error.message}\n`));

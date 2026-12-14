@@ -28,6 +28,8 @@ export interface Route {
 
 export interface ResolvedHost {
   readonly loginUser: string;
+  /** `hostname` from `ssh -G`: the host part of the password prompt. */
+  readonly hostname: string;
   readonly route: Route;
   /** `~/.ssh/config` sets a `User` for the alias (its own block or `Host *`). */
   readonly explicitUser: boolean;
@@ -95,9 +97,11 @@ export const resolveHost = (alias: string, options: SshConfigOptions): Effect.Ef
     const configText = yield* readScanned(options.scannedFile);
     const loginUser = valueOf(out, "user") ?? "";
     const via = valueOf(out, "proxyjump") ?? valueOf(out, "proxycommand");
-    const address = `${valueOf(out, "hostname")}:${valueOf(out, "port")}`;
+    const hostname = valueOf(out, "hostname") ?? "";
+    const address = `${hostname}:${valueOf(out, "port")}`;
     return {
       loginUser,
+      hostname,
       route: via === undefined ? { address } : { address, via },
       explicitUser: loginUser !== options.localUser || blockSets(configText, alias, "User", true),
       keyOnly: blockSets(configText, alias, "IdentityFile", false),

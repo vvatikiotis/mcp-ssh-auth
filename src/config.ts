@@ -1,4 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, readFile, stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { Data, Effect, Exit, Schema, SchemaIssue } from "effect";
 import { parseDocument } from "yaml";
 
@@ -14,6 +16,12 @@ export interface AllowlistEntry {
 export interface Config {
   /** The Allowlist, in the order of the file. */
   readonly hosts: ReadonlyArray<AllowlistEntry>;
+  /** `pass_store`: the `pass` store folder, instead of `~/.password-store`. */
+  readonly passStore?: string;
+  /** `pass_path`: `pass`, instead of searching for it. */
+  readonly passPath?: string;
+  /** `gpg_path`: `gpg`, instead of searching for it. */
+  readonly gpgPath?: string;
 }
 
 const missing = { messageMissingKey: "missing" };
@@ -73,6 +81,25 @@ const decodeConfig = (file: string, parsed: unknown): Effect.Effect<Config, Conf
   return Effect.succeed({ hosts: entries });
 };
 
+type PathKey = "pass_store" | "pass_path" | "gpg_path";
+
+/** Check one of the optional path keys: an absolute path to a folder (`pass_store`) or an executable file. */
+const checkPath = (file: string, raw: object, key: PathKey): Effect.Effect<string | undefined, ConfigError> =>
+  Effect.gen(function* () {
+    if (!Object.hasOwn(raw, key)) return undefined;
+    const value = (raw as Record<string, unknown>)[key];
+    if (typeof value !== "string" || !isAbsolute(value)) return yield* fail(file, `${key}: must be an absolute path`);
+    const info = yield* Effect.promise(() => stat(value).catch(() => undefined));
+    if (key === "pass_store") {
+      if (!info?.isDirectory()) return yield* fail(file, `${key}: '${value}' does not exist or is not a folder`);
+      return value;
+    }
+    if (!info) return yield* fail(file, `${key}: '${value}' does not exist`);
+    const executable = info.isFile() && (yield* Effect.promise(() => access(value, constants.X_OK).then(() => true, () => false)));
+    if (!executable) return yield* fail(file, `${key}: '${value}' is not an executable file`);
+    return value;
+  });
+
 /** Read and check the config file. */
 export const loadConfig = (file: string): Effect.Effect<Config, ConfigError> =>
   Effect.gen(function* () {
@@ -84,5 +111,15 @@ export const loadConfig = (file: string): Effect.Effect<Config, ConfigError> =>
       },
     });
     const raw = yield* parseYaml(file, text);
-    return yield* decodeConfig(file, raw);
+    const config = yield* decodeConfig(file, raw);
+    const paths = raw as object;
+    const passStore = yield* checkPath(file, paths, "pass_store");
+    const passPath = yield* checkPath(file, paths, "pass_path");
+    const gpgPath = yield* checkPath(file, paths, "gpg_path");
+    return {
+      ...config,
+      ...(passStore === undefined ? {} : { passStore }),
+      ...(passPath === undefined ? {} : { passPath }),
+      ...(gpgPath === undefined ? {} : { gpgPath }),
+    };
   });
