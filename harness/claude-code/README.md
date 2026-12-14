@@ -4,7 +4,7 @@
 
 What it sets:
 
-- `permissions.allow` / `permissions.ask`: one rule per tool of the MCP server, `mcp__ssh-secrets-mcp__<tool>`, as in the approvals table. The `ask` rules prompt on every call, even if an `allow` rule is saved later in any settings file.
+- `permissions.allow` / `permissions.ask`: one rule for each of the MCP server's tools, `mcp__ssh-secrets-mcp__<tool>`, as in the approvals table. The `ask` rules prompt on every call, even if an `allow` rule is saved later in any settings file.
 - `sandbox.enabled`: Bash commands run in the sandbox.
 - `sandbox.filesystem.denyRead` on `~/.password-store`, `~/.gnupg` and `~/.ssh`, with `allowRead` re-opening `~/.ssh/config` for the shell; `Read` and `Edit` deny rules on the same places, so the Read tool cannot read `~/.ssh/config` either.
 - `sandbox.filesystem.denyWrite` and `Edit` deny rules on `/opt/homebrew`, `/usr/local`, `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`.
