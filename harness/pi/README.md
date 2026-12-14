@@ -9,7 +9,7 @@ The shipped pi setup (SPEC.md, "Harness setup" and "Tools and default approvals"
   - allow this tool for this session (until pi exits);
   - deny.
 
-  The `_sudo` tools and `ssh_connect_root` offer only allow once and deny, and the `ssh_connect_root` prompt starts with "ROOT LOGIN: every ssh_run on this Connection runs as root without a prompt." Tools marked "allow" run without a prompt. A tool of the MCP server that this extension does not know prompts like an "ask" tool. Without a UI to ask (print or JSON mode), every "ask" tool is blocked.
+  The `_sudo` tools and `ssh_connect_root` offer only allow once and deny, and the `ssh_connect_root` prompt starts with "ROOT LOGIN: every ssh_run on this Connection runs as root without a prompt." Tools marked "allow" run without a prompt. Any of the MCP server's tools that this extension does not know prompts like an "ask" tool. Without a UI to ask (print or JSON mode), every "ask" tool is blocked.
 - `guardrails.json`, rules for the guardrails package (`@aliou/pi-guardrails`), merged into `~/.pi/agent/extensions/guardrails.json`:
   - `noAccess` (all of pi's tools, `bash` included) for `~/.password-store`, `~/.gnupg` and `~/.ssh`, except `~/.ssh/config`;
   - `readOnly` (`write`, `edit` and `bash`) for `/opt/homebrew`, `/usr/local`, `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`;
