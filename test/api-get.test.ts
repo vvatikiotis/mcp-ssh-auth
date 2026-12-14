@@ -179,6 +179,58 @@ describe("the forward", () => {
   });
 });
 
+describe("path checks", () => {
+  test("a path that fails a check is refused before the forward opens or the Credential is read", async () => {
+    const { f, pass } = await start();
+    await connect(f);
+    const result = await f.callTool("api_get", { profile: "app", path: "@evil.example/" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("path must start with '/'. Nothing was sent.");
+    expect(api.seen).toEqual([]);
+    expect(await pass.runs()).toEqual([]);
+    expect(await readdir(f.controlDir)).toHaveLength(1);
+  });
+
+  test("the profile's deny_paths block a path, after `..` and encoded dots are resolved, and nothing is sent", async () => {
+    const { f, pass } = await start({
+      api: `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ["/secrets/**"]\n`,
+    });
+    await connect(f);
+    for (const path of ["/public/../secrets/x", "/public/%2e%2e/secrets/x", "/SECRETS"]) {
+      const result = await f.callTool("api_get", { profile: "app", path });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toMatch(/^path '\/(secrets\/x|SECRETS)' is blocked by deny_paths entry '\/secrets\/\*\*'\. Nothing was sent\.$/);
+    }
+    expect(api.seen).toEqual([]);
+    expect(await pass.runs()).toEqual([]);
+
+    const allowed = await f.callTool("api_get", { profile: "app", path: "/public/x" });
+    expect(textOf(allowed)).toBe("HTTP 200 OK\nok");
+  });
+
+  test("the normalised path is what is sent, to base_url's host", async () => {
+    const { f } = await start();
+    await connect(f);
+    await f.callTool("api_get", { profile: "app", path: "/public/%2e%2e/users//x?y=1" });
+    await f.callTool("api_get", { profile: "app", path: "//evil.example/x" });
+    expect(api.seen.map((r) => [r.url, r.headers.host])).toEqual([
+      ["/users/x?y=1", `localhost:${api.port}`],
+      ["/evil.example/x", `localhost:${api.port}`],
+    ]);
+  });
+
+  test("with a path in base_url, deny_paths match the agent's path, and `..` cannot climb above base_url's path", async () => {
+    const { f } = await start({
+      api: `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}/api\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ["/admin/**"]\n`,
+    });
+    await connect(f);
+    const blocked = await f.callTool("api_get", { profile: "app", path: "/x/../admin/users" });
+    expect(textOf(blocked)).toBe("path '/admin/users' is blocked by deny_paths entry '/admin/**'. Nothing was sent.");
+    await f.callTool("api_get", { profile: "app", path: "/../../users" });
+    expect(api.seen.map((r) => r.url)).toEqual(["/api/users"]);
+  });
+});
+
 test("a Connection closed after its idle time leaves no forward socket behind", async () => {
   const { f } = await start({ fixture: { idleTimeout: "2s" } });
   await connect(f);
