@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer } from "node:net";
 import { basename, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -250,6 +250,32 @@ describe("login rules", () => {
       await expectNoConnection(f);
     } finally {
       silent.close();
+    }
+  });
+});
+
+describe("ssh_connect time cap", () => {
+  test("counts from the start of the call: time spent before the login counts too", async () => {
+    // `Match exec` runs on every ssh call that reads the config: the first two (ssh -G, then the master login) each
+    // take 6 s. Each step alone fits in 10 s; together they do not.
+    const slowDir = await mkdtemp("/tmp/sst-slow.");
+    const slow = join(slowDir, "slow.sh");
+    await writeFile(
+      slow,
+      `#!/bin/sh\nn=$(cat ${slowDir}/count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > ${slowDir}/count\n[ $n -le 2 ] && sleep 6\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    try {
+      const f = await start({ sshConfig: `Match exec ${slow}\n  ServerAliveInterval 0\n${sshd.hostBlock("vm1")}` });
+      const started = Date.now();
+      const result = await connect(f);
+      const elapsed = Date.now() - started;
+      expect(textOf(result)).toMatch(new RegExp(`^Login to 'vm1' as '${sshd.user}' failed: timed out after 10 s\\.`));
+      expect(elapsed).toBeGreaterThan(9_000);
+      expect(elapsed).toBeLessThan(11_500);
+      await expectNoConnection(f);
+    } finally {
+      await rm(slowDir, { recursive: true, force: true });
     }
   });
 });

@@ -272,8 +272,11 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       };
     });
 
-  /** Run the master login; with an entry, the askpass helper answers the password prompt from it. */
-  const runMaster = (target: SshTarget, resolved: ResolvedHost, login: LoginMethod, entry: string | undefined) =>
+  /**
+   * Run the master login; with an entry, the askpass helper answers the password prompt from it. `capMs`: what is
+   * left of the `ssh_connect` time cap when the login starts.
+   */
+  const runMaster = (target: SshTarget, resolved: ResolvedHost, login: LoginMethod, entry: string | undefined, capMs: number) =>
     Effect.gen(function* () {
       const tag = randomBytes(8).toString("hex");
       const askpass =
@@ -284,7 +287,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
             );
       const env = askpass && entry !== undefined ? { ...sshEnv(), ...(yield* askpassEnv(askpass, tag, resolved, entry)) } : sshEnv();
       const clock = yield* Effect.acquireRelease(
-        Effect.sync(() => makeLoginClock(CONNECT_CAP_MS, options.readTimeoutMs)),
+        Effect.sync(() => makeLoginClock(capMs, options.readTimeoutMs)),
         (c) => Effect.sync(c.stop),
       );
       const events: AskpassEvents = { passwordSent: false, errors: [] };
@@ -312,9 +315,16 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    * Open the master; on success, says how it logged in and how much of the `ssh_connect` time cap is left. A
    * failed login leaves no master behind; the caller closes it if a later check fails.
    */
-  const openMaster = (host: string, target: SshTarget, resolved: ResolvedHost, login: LoginMethod, entry: string | undefined) =>
+  const openMaster = (
+    host: string,
+    target: SshTarget,
+    resolved: ResolvedHost,
+    login: LoginMethod,
+    entry: string | undefined,
+    capMs: number,
+  ) =>
     Effect.gen(function* () {
-      const { result, events, expired, tag, remainingMs } = yield* runMaster(target, resolved, login, entry);
+      const { result, events, expired, tag, remainingMs } = yield* runMaster(target, resolved, login, entry, capMs);
       if (result.code === 0 && expired === undefined && existsSync(target.controlPath)) {
         const how = events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
         return { how, remainingMs };
@@ -394,42 +404,19 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         });
       }
       opening.add(host);
+      // The time cap counts from here. Only reading the entry, during the login, is not counted.
+      const startedAt = Date.now();
       return yield* Effect.gen(function* () {
-        const resolved = yield* resolveHost(host, options.ssh).pipe(
-          Effect.mapError((e) => new ToolError({ message: e.message })),
+        const { resolved, login, entry } = yield* prepareLogin(host, address, via, root).pipe(
+          Effect.timeoutOrElse({
+            duration: CONNECT_CAP_MS,
+            orElse: () =>
+              Effect.fail(
+                new ToolError({ message: `Connecting to '${host}' timed out after ${CONNECT_TIMEOUT_S} s, before the login started.` }),
+              ),
+          }),
         );
         const { loginUser, route } = resolved;
-        if (!resolved.explicitUser) {
-          return yield* new ToolError({
-            message: `~/.ssh/config sets no User for '${host}'. Not connecting: ssh would fall back to the local username '${loginUser}'. The Operator adds 'User <name>' to its Host block.`,
-          });
-        }
-        if (loginUser === "root" && !root) {
-          return yield* new ToolError({
-            message: `'${host}' logs in as root. Not connecting: use ssh_connect_root for a root Login user.`,
-          });
-        }
-        if (address !== route.address) {
-          return yield* new ToolError({
-            message: `REFUSED: address '${address}' differs from ~/.ssh/config, where ssh -G gives '${route.address}' for '${host}'. Not connecting.`,
-          });
-        }
-        if (via !== route.via) {
-          return yield* new ToolError({
-            message: `REFUSED: via ${describe(via)} differs from ~/.ssh/config, where ssh -G gives ${describe(route.via)} (ProxyJump or ProxyCommand) for '${host}'. Not connecting.`,
-          });
-        }
-        let login: LoginMethod = resolved.keyOnly ? "key-only" : "keys";
-        let entry: string | undefined;
-        if (!resolved.keyOnly) {
-          const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser);
-          if (entries.length > 1) {
-            return yield* new ToolError({
-              message: `The pass entry of '${host}' as '${loginUser}' is ambiguous: ${entries.join(", ")}. Not connecting: the Operator keeps one of them.`,
-            });
-          }
-          if (entries.length === 1) [login, entry] = ["keys-then-password", entries[0]];
-        }
         const target: SshTarget = {
           ...(options.ssh.file === undefined ? {} : { configFile: options.ssh.file }),
           controlPath: options.controlDir.socketPath(),
@@ -438,13 +425,57 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         };
         // The Connection is recorded only after the root check, so no other call can use it before then. A failed,
         // timed-out or aborted login or check must not leave a master or a socket file behind.
-        const { how } = yield* openMaster(host, target, resolved, login, entry).pipe(
+        const { how } = yield* openMaster(host, target, resolved, login, entry, CONNECT_CAP_MS - (Date.now() - startedAt)).pipe(
           Effect.tap(({ remainingMs }) => checkRoot(host, target, root, remainingMs)),
           Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : exitMaster(target))),
         );
         open.set(host, { target, route, forwards: new Map(), forwardLock: Semaphore.makeUnsafe(1) });
         return { text: `Connected to '${host}' as ${loginUser} (${routeText(route)}; login: ${how}).` };
       }).pipe(Effect.ensuring(Effect.sync(() => opening.delete(host))));
+    });
+
+  /**
+   * Everything `ssh_connect` checks before the login: the alias resolves with an explicit User, the Login user fits
+   * the tool, the Route matches, and the Login user has at most one `pass` entry. Says how to log in.
+   */
+  const prepareLogin = (host: string, address: string, via: string | undefined, root: boolean) =>
+    Effect.gen(function* () {
+      const resolved = yield* resolveHost(host, options.ssh).pipe(
+        Effect.mapError((e) => new ToolError({ message: e.message })),
+      );
+      const { loginUser, route } = resolved;
+      if (!resolved.explicitUser) {
+        return yield* new ToolError({
+          message: `~/.ssh/config sets no User for '${host}'. Not connecting: ssh would fall back to the local username '${loginUser}'. The Operator adds 'User <name>' to its Host block.`,
+        });
+      }
+      if (loginUser === "root" && !root) {
+        return yield* new ToolError({
+          message: `'${host}' logs in as root. Not connecting: use ssh_connect_root for a root Login user.`,
+        });
+      }
+      if (address !== route.address) {
+        return yield* new ToolError({
+          message: `REFUSED: address '${address}' differs from ~/.ssh/config, where ssh -G gives '${route.address}' for '${host}'. Not connecting.`,
+        });
+      }
+      if (via !== route.via) {
+        return yield* new ToolError({
+          message: `REFUSED: via ${describe(via)} differs from ~/.ssh/config, where ssh -G gives ${describe(route.via)} (ProxyJump or ProxyCommand) for '${host}'. Not connecting.`,
+        });
+      }
+      let login: LoginMethod = resolved.keyOnly ? "key-only" : "keys";
+      let entry: string | undefined;
+      if (!resolved.keyOnly) {
+        const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser);
+        if (entries.length > 1) {
+          return yield* new ToolError({
+            message: `The pass entry of '${host}' as '${loginUser}' is ambiguous: ${entries.join(", ")}. Not connecting: the Operator keeps one of them.`,
+          });
+        }
+        if (entries.length === 1) [login, entry] = ["keys-then-password", entries[0]];
+      }
+      return { resolved, login, entry };
     });
 
   const use: Connections["use"] = (host) =>
