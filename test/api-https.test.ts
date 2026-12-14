@@ -11,12 +11,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { type Fixture, startFixture, textOf } from "./fixture.ts";
+import { connectVm1, fakePass, startApiFixture } from "./api-server.ts";
+import { type Fixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 const CREDENTIAL = "Bearer-Test-Credential-42";
-/** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
-const GUI_PINENTRY = "pinentry-program /opt/homebrew/bin/pinentry-mac\n";
 const FIX = "Fix the file and restart the MCP server.";
 
 interface SeenRequest {
@@ -91,34 +90,20 @@ afterEach(async () => {
   expired.seen.length = 0;
 });
 
-/** A fake `pass` that records its arguments and prints the Credential. */
-const fakePass = async () => {
-  const folder = await mkdtemp(join(scratch, "bin-"));
-  const path = join(folder, "pass");
-  await writeFile(path, `#!/bin/sh\necho "$*" >> '${folder}/runs'\nprintf '%s\\n' '${CREDENTIAL}'\n`);
-  await chmod(path, 0o755);
-  const runs = async () => (await readFile(join(folder, "runs"), "utf8").catch(() => "")).split("\n").filter(Boolean);
-  return { path, runs };
-};
-
 const profile = (name: string, baseUrl: string, caFile?: string) =>
   `  ${name}:\n    host: vm1\n    base_url: ${baseUrl}\n    auth: { type: bearer, entry: api/${name} }\n    deny_paths: []\n` +
   (caFile === undefined ? "" : `    ca_file: ${caFile}\n`);
 
 /** Start the MCP server with `api` (indented under `api:`); `files` runs with the config file's folder first. */
 const start = async (api: string, files?: (configDir: string) => Promise<void>) => {
-  const pass = await fakePass();
-  fixture = await startFixture({
-    config: `hosts:\n  vm1: { sudo: false }\npass_path: ${pass.path}\napi:\n${api}`,
-    sshConfig: sshd.hostBlock("vm1"),
-    gpgAgentConf: GUI_PINENTRY,
+  const pass = await fakePass(scratch, `${CREDENTIAL}\n`);
+  fixture = await startApiFixture(sshd, pass.path, api, {
     beforeStart: async ({ configDir }) => {
       await writeFile(join(configDir, "ca.pem"), caPem);
       await files?.(configDir);
     },
   });
-  const connected = await fixture.callTool("ssh_connect", { host: "vm1", address: sshd.address });
-  expect(textOf(connected)).toMatch(/^Connected to 'vm1'/);
+  await connectVm1(fixture, sshd);
   return { f: fixture, pass };
 };
 

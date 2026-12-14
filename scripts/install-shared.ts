@@ -1,0 +1,65 @@
+/** What both harness installers share: JSON values, refusals, reading the config file's `pass` keys, safe writes. */
+import { readFile, rename, writeFile } from "node:fs/promises";
+import { normalize } from "node:path";
+import { parse } from "yaml";
+import { checkPassKeyPaths } from "../src/config.ts";
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+export type JsonObject = { [key: string]: Json };
+
+export const isObject = (v: Json | undefined): v is JsonObject => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The installer refuses: nothing is installed, and the Operator gets `message`. */
+export class InstallError extends Error {}
+
+/** The file's text, or undefined when there is none. */
+export async function readIfExists(file: string): Promise<string | undefined> {
+  try {
+    return await readFile(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw e;
+  }
+}
+
+/** The JSON in `file`'s text; refuses when it is not valid JSON. */
+export function parseJsonFile(file: string, text: string): Json {
+  try {
+    return JSON.parse(text) as Json;
+  } catch {
+    throw new InstallError(`${file}: not valid JSON. Fix the file and run this again.`);
+  }
+}
+
+/** The config keys that change the harness settings: absolute paths, or undefined when unset. */
+export interface PassKeys {
+  readonly pass_store?: string;
+  readonly pass_path?: string;
+  readonly gpg_path?: string;
+}
+
+/**
+ * The `pass_store`, `pass_path` and `gpg_path` of the config file, normalised, without a trailing `/`; none when the
+ * file is missing. Refuses a file that is not valid YAML, or a key that is not an absolute path, as the MCP server would.
+ */
+export async function readPassKeys(file: string): Promise<PassKeys> {
+  const text = await readIfExists(file);
+  if (text === undefined) return {};
+  let raw: unknown;
+  try {
+    raw = parse(text) ?? {};
+  } catch {
+    throw new InstallError(`${file}: not valid YAML. Fix the file and run this again.`);
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+  const checked = checkPassKeyPaths(raw as Record<string, unknown>);
+  if ("problem" in checked) throw new InstallError(`${file}: ${checked.problem}`);
+  return Object.fromEntries(Object.entries(checked).map(([key, value]) => [key, normalize(value).replace(/(.)\/+$/, "$1")]));
+}
+
+/** Writes `text` to `file` through a temp file, so a crash never leaves half a file. */
+export async function writeAtomically(file: string, text: string) {
+  const temp = `${file}.tmp-${process.pid}`;
+  await writeFile(temp, text);
+  await rename(temp, file);
+}

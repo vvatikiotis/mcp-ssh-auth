@@ -2,71 +2,45 @@
  * API profiles with the OAuth2 `client_credentials` grant. As in api-get.test.ts, the local test sshd is the Host and
  * a small HTTP server on its loopback is both the token endpoint and the API; it records each request.
  */
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
+import { answerOk, connectVm1, fakePass, type Respond, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
+import { type Fixture, type FixtureOptions, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 const SECRET = "Client-Secret-77";
 const TOKEN_PATH = "/realms/master/protocol/openid-connect/token";
-/** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
-const GUI_PINENTRY = "pinentry-program /opt/homebrew/bin/pinentry-mac\n";
 
-interface SeenRequest {
-  readonly method: string;
-  readonly url: string;
-  readonly headers: IncomingHttpHeaders;
-  body: string;
-}
-
-interface TestServer {
-  readonly port: number;
-  readonly seen: SeenRequest[];
+/** One HTTP server plays both the token endpoint and the API. */
+interface TestServer extends TestApi {
   /** Answers requests to TOKEN_PATH, once the whole body has arrived. */
-  token: (req: SeenRequest, res: ServerResponse) => void;
+  token: Respond;
   /** Answers every other request. */
-  api: (req: SeenRequest, res: ServerResponse) => void;
-  readonly aborted: SeenRequest[];
+  api: Respond;
 }
 
 /** Issues `token-1`, `token-2`, … in turn, valid for an hour. */
 let issued = 0;
-const issueTokens = (_req: SeenRequest, res: ServerResponse) => {
+const issueTokens: Respond = (_req, res) => {
   issued++;
   res.setHeader("Content-Type", "application/json");
   res.end(JSON.stringify({ access_token: `Access-Token-${issued}`, token_type: "Bearer", expires_in: 3600 }));
 };
-const answerOk = (_req: SeenRequest, res: ServerResponse) => res.end("ok");
 
 let sshd: TestSshd;
 let server: TestServer;
-let httpServer: Server;
 let scratch: string;
 
 beforeAll(async () => {
   sshd = await startSshd();
   scratch = await mkdtemp(join(tmpdir(), "sst-apicc-"));
-  const state: TestServer = { port: 0, seen: [], aborted: [], token: issueTokens, api: answerOk };
-  httpServer = createServer((req, res) => {
-    const request: SeenRequest = { method: req.method ?? "", url: req.url ?? "", headers: req.headers, body: "" };
-    state.seen.push(request);
-    res.on("close", () => {
-      if (!res.writableFinished) state.aborted.push(request);
-    });
-    req.setEncoding("utf8");
-    req.on("data", (chunk: string) => (request.body += chunk));
-    req.on("end", () => (request.url === TOKEN_PATH ? state.token : state.api)(request, res));
-  });
-  await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
-  server = Object.assign(state, { port: (httpServer.address() as AddressInfo).port });
+  const base = await startTestApi((req, res) => (req.url === TOKEN_PATH ? server.token : server.api)(req, res));
+  server = Object.assign(base, { token: issueTokens, api: answerOk });
 });
 afterAll(async () => {
-  httpServer.closeAllConnections();
-  await new Promise((r) => httpServer.close(r));
+  await server.stop();
   await sshd.stop();
   await rm(scratch, { recursive: true, force: true });
 });
@@ -75,23 +49,11 @@ let fixture: Fixture | undefined;
 afterEach(async () => {
   await fixture?.close();
   fixture = undefined;
-  server.seen.length = 0;
-  server.aborted.length = 0;
+  server.reset();
   server.token = issueTokens;
   server.api = answerOk;
   issued = 0;
 });
-
-/** A fake `pass` that records its arguments and prints `output` exactly. */
-const fakePass = async (output: string) => {
-  const folder = await mkdtemp(join(scratch, "bin-"));
-  const path = join(folder, "pass");
-  await writeFile(join(folder, "output"), output);
-  await writeFile(path, `#!/bin/sh\necho "$*" >> '${folder}/runs'\ncat '${folder}/output'\n`);
-  await chmod(path, 0o755);
-  const runs = async () => (await readFile(join(folder, "runs"), "utf8").catch(() => "")).split("\n").filter(Boolean);
-  return { path, runs };
-};
 
 interface StartOptions {
   readonly clientId?: string;
@@ -105,17 +67,10 @@ const ccProfile = (clientId: string) =>
   `      token_path: ${TOKEN_PATH}\n      client_id: "${clientId}"\n      entry: api/kc\n    deny_paths: []\n`;
 
 const start = async (options: StartOptions = {}) => {
-  const pass = await fakePass(options.entry ?? `${SECRET}\nsecond line\n`);
-  fixture = await startFixture({
-    config: `hosts:\n  vm1: { sudo: false }\npass_path: ${pass.path}\napi:\n${ccProfile(options.clientId ?? "ssh-secrets-mcp")}`,
-    sshConfig: sshd.hostBlock("vm1"),
-    gpgAgentConf: GUI_PINENTRY,
-    ...options.fixture,
-  });
-  const f = fixture;
-  const connected = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
-  expect(textOf(connected)).toMatch(/^Connected to 'vm1'/);
-  return { f, pass };
+  const pass = await fakePass(scratch, options.entry ?? `${SECRET}\nsecond line\n`);
+  fixture = await startApiFixture(sshd, pass.path, ccProfile(options.clientId ?? "ssh-secrets-mcp"), options.fixture);
+  await connectVm1(fixture, sshd);
+  return { f: fixture, pass };
 };
 
 const tokenRequests = () => server.seen.filter((r) => r.url === TOKEN_PATH);

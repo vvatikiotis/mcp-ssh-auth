@@ -2,62 +2,27 @@
  * api_write with a bearer API profile. As in api-get.test.ts, the local test sshd is the Host and a small HTTP server
  * on its loopback is the API; it records each request's method, path, headers and body.
  */
-import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
+import { connectVm1, fakePass, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
+import { type Fixture, type FixtureOptions, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 const CREDENTIAL = "Bearer-Test-Credential-42";
-/** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
-const GUI_PINENTRY = "pinentry-program /opt/homebrew/bin/pinentry-mac\n";
-
-interface SeenRequest {
-  readonly method: string;
-  readonly url: string;
-  readonly headers: IncomingHttpHeaders;
-  body: string;
-}
-
-interface TestApi {
-  readonly port: number;
-  readonly seen: SeenRequest[];
-  /** Called once the whole request body has arrived. */
-  respond: (req: SeenRequest, res: ServerResponse) => void;
-  /** Requests whose connection closed before an answer. */
-  readonly aborted: SeenRequest[];
-}
-
-const defaultRespond = (_req: SeenRequest, res: ServerResponse) => res.end("ok");
 
 let sshd: TestSshd;
 let api: TestApi;
-let apiServer: Server;
 let scratch: string;
 
 beforeAll(async () => {
   sshd = await startSshd();
   scratch = await mkdtemp(join(tmpdir(), "sst-apiw-"));
-  const state: TestApi = { port: 0, seen: [], aborted: [], respond: defaultRespond };
-  apiServer = createServer((req, res) => {
-    const request: SeenRequest = { method: req.method ?? "", url: req.url ?? "", headers: req.headers, body: "" };
-    state.seen.push(request);
-    res.on("close", () => {
-      if (!res.writableFinished) state.aborted.push(request);
-    });
-    req.setEncoding("utf8");
-    req.on("data", (chunk: string) => (request.body += chunk));
-    req.on("end", () => state.respond(request, res));
-  });
-  await new Promise<void>((resolve) => apiServer.listen(0, "127.0.0.1", resolve));
-  api = Object.assign(state, { port: (apiServer.address() as AddressInfo).port });
+  api = await startTestApi();
 });
 afterAll(async () => {
-  apiServer.closeAllConnections();
-  await new Promise((r) => apiServer.close(r));
+  await api.stop();
   await sshd.stop();
   await rm(scratch, { recursive: true, force: true });
 });
@@ -66,37 +31,17 @@ let fixture: Fixture | undefined;
 afterEach(async () => {
   await fixture?.close();
   fixture = undefined;
-  api.seen.length = 0;
-  api.aborted.length = 0;
-  api.respond = defaultRespond;
+  api.reset();
 });
-
-/** A fake `pass` that records its arguments and prints `output` exactly. */
-const fakePass = async (output: string) => {
-  const folder = await mkdtemp(join(scratch, "bin-"));
-  const path = join(folder, "pass");
-  await writeFile(join(folder, "output"), output);
-  await writeFile(path, `#!/bin/sh\necho "$*" >> '${folder}/runs'\ncat '${folder}/output'\n`);
-  await chmod(path, 0o755);
-  const runs = async () => (await readFile(join(folder, "runs"), "utf8").catch(() => "")).split("\n").filter(Boolean);
-  return { path, runs };
-};
 
 const appProfile = (denyPaths = "[]") =>
   `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ${denyPaths}\n`;
 
 const start = async (options: { api?: string; fixture?: Partial<FixtureOptions> } = {}) => {
-  const pass = await fakePass(`${CREDENTIAL}\nsecond line\n`);
-  fixture = await startFixture({
-    config: `hosts:\n  vm1: { sudo: false }\npass_path: ${pass.path}\napi:\n${options.api ?? appProfile()}`,
-    sshConfig: sshd.hostBlock("vm1"),
-    gpgAgentConf: GUI_PINENTRY,
-    ...options.fixture,
-  });
-  const f = fixture;
-  const connected = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
-  expect(textOf(connected)).toMatch(/^Connected to 'vm1'/);
-  return { f, pass };
+  const pass = await fakePass(scratch, `${CREDENTIAL}\nsecond line\n`);
+  fixture = await startApiFixture(sshd, pass.path, options.api ?? appProfile(), options.fixture);
+  await connectVm1(fixture, sshd);
+  return { f: fixture, pass };
 };
 
 describe("api_write on a bearer API profile", () => {

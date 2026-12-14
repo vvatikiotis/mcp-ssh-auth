@@ -9,19 +9,25 @@
  * Run it again after changing those keys.
  */
 
-import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, normalize } from "node:path";
-import { parse } from "yaml";
+import { dirname, join } from "node:path";
+import {
+  InstallError,
+  isObject,
+  type Json,
+  type JsonObject,
+  type PassKeys,
+  parseJsonFile,
+  readIfExists,
+  readPassKeys,
+  writeAtomically,
+} from "./install-shared.ts";
 
 const repo = join(import.meta.dirname, "..");
 const shippedDir = join(repo, "harness", "pi");
 const EXTENSION = "ssh-secrets-mcp-approvals.ts";
 
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-type JsonObject = { [key: string]: Json };
-
-const isObject = (v: Json | undefined): v is JsonObject => typeof v === "object" && v !== null && !Array.isArray(v);
 const objectAt = (v: Json | undefined, key: string): JsonObject => {
   const child = isObject(v) ? v[key] : undefined;
   return isObject(child) ? child : {};
@@ -62,34 +68,6 @@ function merge(existing: Json | undefined, shipped: JsonObject): JsonObject {
   };
 }
 
-class InstallError extends Error {}
-
-/** The config keys that change the rules: absolute paths, or undefined when unset. */
-interface PassKeys {
-  readonly pass_store?: string;
-  readonly pass_path?: string;
-  readonly gpg_path?: string;
-}
-
-async function readPassKeys(file: string): Promise<PassKeys> {
-  const text = await readIfExists(file);
-  if (text === undefined) return {};
-  let raw: Record<string, unknown>;
-  try {
-    raw = (parse(text) ?? {}) as Record<string, unknown>;
-  } catch {
-    throw new InstallError(`${file}: not valid YAML. Fix the file and run this again.`);
-  }
-  const keys: Record<string, string> = {};
-  for (const key of ["pass_store", "pass_path", "gpg_path"] as const) {
-    const value = raw[key];
-    if (value === undefined || value === null) continue;
-    if (typeof value !== "string" || !isAbsolute(value)) throw new InstallError(`${file}: ${key}: must be an absolute path`);
-    keys[key] = normalize(value).replace(/(.)\/+$/, "$1");
-  }
-  return keys;
-}
-
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
@@ -117,24 +95,6 @@ function withPassKeys(shipped: JsonObject, keys: PassKeys): JsonObject {
   return { ...shipped, policies: { ...objectAt(shipped, "policies"), rules } };
 }
 
-/** The file's text, or undefined when there is none. */
-async function readIfExists(file: string): Promise<string | undefined> {
-  try {
-    return await readFile(file, "utf8");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw e;
-  }
-}
-
-function parseGuardrails(file: string, text: string): Json {
-  try {
-    return JSON.parse(text) as Json;
-  } catch {
-    throw new InstallError(`${file}: not valid JSON. Fix the file and run this again.`);
-  }
-}
-
 /**
  * Throws if the merged settings undo the auto-deny patterns: guardrails lets a command that matches an allowed
  * pattern through before it looks at them, and a pattern is a substring by default, so `git` would let
@@ -148,13 +108,6 @@ function check(file: string, settings: JsonObject) {
   }
 }
 
-/** Writes `text` to `file` through a temp file, so a crash never leaves half a file. */
-async function writeAtomically(file: string, text: string) {
-  const temp = `${file}.tmp-${process.pid}`;
-  await writeFile(temp, text);
-  await rename(temp, file);
-}
-
 /** pi's config folder: `PI_CODING_AGENT_DIR` if set, as pi and guardrails read it, else ~/.pi/agent. */
 const agentDir = () => process.env["PI_CODING_AGENT_DIR"] || join(homedir(), ".pi", "agent");
 
@@ -164,7 +117,7 @@ async function main() {
   const shipped = withPassKeys(JSON.parse(await readFile(join(shippedDir, "guardrails.json"), "utf8")) as JsonObject, keys);
   const target = join(extensions, "guardrails.json");
   const current = await readIfExists(target);
-  const merged = merge(current === undefined ? undefined : parseGuardrails(target, current), shipped);
+  const merged = merge(current === undefined ? undefined : parseJsonFile(target, current), shipped);
   check(target, merged);
   await mkdir(extensions, { recursive: true });
   await copyFile(join(shippedDir, EXTENSION), join(extensions, EXTENSION));
