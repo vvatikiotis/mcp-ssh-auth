@@ -4,7 +4,7 @@ A local **MCP server** that lets an agent run commands on remote **Hosts**, tran
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: implemented and tested on Linux; macOS checks are pending (#19, #20), and so are four approved changes (see "Cleanup and ssh config checks"). No coverage gaps are open; two proposals are (see "Proposed").
+Status: implemented and tested on Linux; macOS checks are pending (#19, #20). No coverage gaps are open; two proposals are (see "Proposed").
 
 ## Design rule: API-agnostic
 
@@ -21,7 +21,7 @@ Status: implemented and tested on Linux; macOS checks are pending (#19, #20), an
 
 ## Implemented behavior
 
-Verified on 2026-12-14 on Linux (Ubuntu, OpenSSH 10.2), branch `review/operator-decisions`: each section below was built by a ticket (#3 to #18, then the Operator's review of that run) with acceptance tests at the MCP server's tools, the MCP server as its own process, or the shipped settings and installers, and reviewed against this spec. `pnpm test` (551 tests), `pnpm typecheck` and `pnpm docs:check` pass. What only macOS can show is listed under "Approved, not implemented".
+Verified on 2026-12-14 on Linux (Ubuntu, OpenSSH 10.2), branch `review/open-limits`: each section below was built by a ticket (#3 to #18, then the Operator's review of that run and the four changes that followed it) with acceptance tests at the MCP server's tools, the MCP server as its own process, or the shipped settings and installers, and reviewed against this spec. `pnpm test` (578 tests), `pnpm typecheck` and `pnpm docs:check` pass. What only macOS can show is listed under "Approved, not implemented".
 
 ### Platform and Operators
 
@@ -37,6 +37,10 @@ See ADR 0002.
 - Each harness starts its own MCP server process. **Given** two harnesses (or two windows) use the MCP server **Then** each process has its own **Connections** and its own approvals; while both run, neither can use or close the other's Connections.
 - **When** the harness exits and the MCP server process ends **Then** all its Connections close. Nothing keeps running in the background.
 - **Given** an MCP server process ended without closing its Connections (it was killed with `SIGKILL`, or crashed) **When** an MCP server process next starts **Then** it closes those Connections and removes their sockets. It never closes the Connections of a process that is still running.
+- While it runs, each MCP server process listens on a socket in its subfolder of the control socket folder; a process that starts checks that socket to tell a running process from an ended one. On macOS a running process refuses the check when that socket's listen queue is full, so one refusal is not enough:
+  - **Given** the check of another process's subfolder is refused **Then** the MCP server process checks again 100 ms later, 3 checks in all. The subfolder counts as ended only when all 3 are refused. **Given** one of them is answered **Then** it counts as running.
+  - **Given** the socket is gone **Then** the subfolder counts as ended at once, without checking again.
+  - **Given** any other result (no answer in time, another error) **Then** the subfolder counts as running and is left alone.
 - Known limit: until an MCP server process next starts, or until the 30-minute idle limit (see "Connecting"), the Connections of a killed process stay open.
 - No Credential and no Access token is ever written to disk, locally or on a Host.
 
@@ -45,6 +49,7 @@ See ADR 0002.
 - The control socket folder is `/tmp/ssh-secrets-mcp-<uid>/`, mode `0700`. Each MCP server process keeps its ssh control sockets and its API forward sockets in its own subfolder there, with a random name, mode `0700`.
 - **Given** the control socket folder is not a folder owned by the Operator's OS user (for example a symlink, or a folder of another user) **Then** the MCP server does not use it, and every tool call fails, naming the folder.
 - From another process's subfolder, an MCP server process can tell whether that process is still running, even after its process ID has been reused (see "Process and lifetime").
+- Each MCP server process builds its subfolder under a name starting with `.`, then renames it into place. **Given** a `.` folder last changed more than 1 minute ago, whose process counts as ended **When** an MCP server process starts **Then** it removes the folder. Such a folder never holds the sockets of a Connection, because a process opens Connections only after its subfolder is renamed into place, so nothing is closed. **Given** a `.` folder last changed 1 minute ago or less, or whose process counts as running **Then** it is left alone: another process may still be building it.
 - Socket names cannot be predicted from the Host alias or the **Login user**, and change each time the MCP server starts. Every socket path fits the 104-byte limit on macOS.
 
 ### Config file
@@ -66,7 +71,14 @@ See ADR 0002.
   ```
 
 - The Allowlist does not hold the address or **Route**. These come from `~/.ssh/config` (through `ssh -G`); see "Connecting".
-- Whether a Host's own block sets `User` or `IdentityFile` (see "Connecting") is read from `~/.ssh/config` and the files it includes, following each `Include` as ssh does: globs, paths relative to `~/.ssh`, and an `Include` inside a `Host` block counting only for that block. The MCP server takes the list of included files from ssh itself. **Given** an `Include` names a path without wildcards that exists, but ssh reports no file for it **Then** the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes; it never treats the Host as if the file were not there.
+- Whether a Host's own block sets `User` or `IdentityFile` (see "Connecting") is read from `~/.ssh/config` and the files it includes, following each `Include` as ssh does: globs, paths relative to `~/.ssh`, and an `Include` inside a `Host` block counting only for that block. The MCP server takes the list of included files from ssh itself, from the debug output of `ssh -vvv -G`.
+  - **Given** an `Include` names a path that exists, or a glob matching a file or folder that exists, but ssh reports no file for it **Then** the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes; it never treats the Host as if the file were not there. The glob is expanded as ssh does: `~` is `$HOME`, and a relative path is in `~/.ssh`.
+    Example: `Include conf.d/*.conf`, with `~/.ssh/conf.d/a.conf` present but not in ssh's report: the check fails.
+  - `ssh -vvv -G` names the config file it reads (OpenSSH 10.2 prints `debug1: Reading configuration data <file>`). **Given** `~/.ssh/config` has an `Include` line, and ssh's debug output does not name `~/.ssh/config` as read **Then** the check fails for that Host, saying ssh's debug output has changed, so the MCP server cannot know what ssh read. **Given** `~/.ssh/config` has no `Include` line **Then** a missing `Reading configuration data` line changes nothing.
+  - An `Include` path with `%` tokens, environment variables (`${…}`) or `~user` gets no check of its own: ssh's report covers it while its debug output keeps its format, and the rule above covers a change of format.
+- ssh accepts `=` between a keyword and its value, with or without spaces around it. **Given** a `Host`, `Match`, `User` or `IdentityFile` line in that form (`Host=vm8`, `User = egov`, `IdentityFile= ~/.ssh/id_vm8`) **Then** the check reads it as the same line written with spaces only.
+  Example: `Host=vm8` followed by `IdentityFile=~/.ssh/id_vm8`: `ssh_hosts` reports vm8 as key-only, and `ssh_connect` does not offer a password.
+  Example: `Host=vm8` followed by `User=egov`: vm8 has an explicit `User`.
 - API profile entry: the Host it is reached from, the base URL as seen from that Host, the authentication method, the `pass` entry of its Credential, a list of blocked paths (`deny_paths`, required; `[]` when nothing is blocked, and a missing key makes the profile bad), and for `https` only an optional `ca_file` (see "Calling a REST API"). Example:
 
   ```yaml
@@ -313,46 +325,8 @@ Version 1 runs on macOS, but the tests ran on Linux. These parts of the behavior
 - Reading Credentials: gpg-agent asking through `pinentry-mac` and the read then succeeding; the search folders `/opt/homebrew/bin` and `/usr/local/bin` (tested with substitute folders); with Homebrew's GnuPG, `pass` running the chosen `gpg` through the private `gpg` and `gpg2` links.
 - Control socket folder: the 104-byte path limit (path lengths are tested, the limit itself only exists on macOS); `/tmp` being `/private/tmp`; a listening socket still answering after its subfolder is renamed into place.
 - Connecting, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, the error lines kept under `LogLevel=ERROR`, and the `Including file` and `Reading configuration data` lines of `ssh -vvv -G`.
-- A busy process not taken for ended: a full listen queue refusing the check (see "A busy process is not taken for ended"; the retries are tested on Linux).
+- A busy process not taken for ended: a full listen queue refusing the check (see "Process and lifetime"; the retries are tested on Linux).
 - Harness setup: whether Claude Code (Seatbelt) and pi enforce the shipped settings; see the release check below (#19).
-
-### Cleanup and ssh config checks
-
-The Operator approved these four changes on 2026-12-14. Until each is implemented, the sections they name describe the current behavior.
-
-#### A subfolder left half-built
-
-Changes "Process and lifetime" and "Control socket folder". Each MCP server process builds its subfolder under a name starting with `.`, then renames it into place. Today a process that ends between the two (it crashed, or was killed) leaves that `.` folder behind for good: no process removes it.
-
-- **Given** a folder in the control socket folder whose name starts with `.`, last changed more than 1 minute ago, and whose process counts as ended (see "A busy process is not taken for ended") **When** an MCP server process starts **Then** it removes the folder. Such a folder never holds the sockets of a Connection, because a process opens Connections only after its subfolder is renamed into place, so nothing is closed.
-- **Given** such a folder last changed 1 minute ago or less **Then** it is left alone, whatever its process does: another process may still be building it.
-- **Given** its process counts as running **Then** it is left alone.
-
-#### A busy process is not taken for ended
-
-Changes "Process and lifetime". While it runs, each MCP server process listens on a socket in its subfolder; a process that starts checks that socket to tell a running process from an ended one. Today one refused check counts as ended. On macOS a running process refuses the check when that socket's listen queue is full, so its Connections would be closed.
-
-- **Given** the check of another process's subfolder is refused **Then** the MCP server process checks again 100 ms later, 3 checks in all. The subfolder counts as ended only when all 3 are refused. **Given** one of them is answered **Then** it counts as running.
-- **Given** the socket is gone **Then** the subfolder counts as ended at once, without checking again.
-- **Given** any other result (no answer in time, another error) **Then** the subfolder counts as running and is left alone, as today.
-
-#### Include globs and ssh's debug output
-
-Changes the `Include` rule in "Config file". Today only an `Include` path without wildcards is checked against ssh's report of the files it included; a glob is not, nor a path with `%` tokens, environment variables (`${…}`) or `~user`.
-
-- **Given** an `Include` names a glob, and a file it matches exists that ssh reports no file for **Then** the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes, as for a path without wildcards. The glob is expanded as ssh does: `~` is `$HOME`, and a relative path is in `~/.ssh`.
-  Example: `Include conf.d/*.conf`, with `~/.ssh/conf.d/a.conf` present but not in ssh's report: the check fails.
-- `ssh -vvv -G` names the config file it reads (OpenSSH 10.2 prints `debug1: Reading configuration data <file>`). **Given** `~/.ssh/config` has an `Include` line, and ssh's debug output does not name `~/.ssh/config` as read **Then** the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes: ssh's debug output has changed, so the MCP server cannot know what ssh read.
-- **Given** `~/.ssh/config` has no `Include` line **Then** a missing `Reading configuration data` line changes nothing.
-- An `Include` path with `%` tokens, environment variables or `~user` gets no check of its own: ssh's report covers it while its debug output keeps its format, and the rule above covers a change of format.
-
-#### `Keyword=value` lines
-
-Changes the `User` and `IdentityFile` checks in "Config file" and "Connecting". ssh accepts `=` between a keyword and its value, with or without spaces around it (`Host=vm8`, `User = egov`, `IdentityFile= ~/.ssh/id_vm8`). Today the check misses such lines: a missed `IdentityFile=` leaves password login on for a Host the Operator meant to be key-only, and a missed `Host=` puts that block's lines under the block before it.
-
-- **Given** a `Host`, `Match`, `User` or `IdentityFile` line with `=` between the keyword and its value, with or without spaces around the `=` **Then** the check reads it as the same line written with spaces only.
-  Example: `Host=vm8` followed by `IdentityFile=~/.ssh/id_vm8`: `ssh_hosts` reports vm8 as key-only, and `ssh_connect` does not offer a password.
-  Example: `Host=vm8` followed by `User=egov`: vm8 has an explicit `User`.
 
 ### Release check: harness setup
 
