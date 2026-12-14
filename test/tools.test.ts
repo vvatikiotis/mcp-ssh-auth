@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -294,13 +294,27 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     expect(entry).toMatchObject({ problem: expect.stringMatching(/^~\/\.ssh\/config sets no User for 'vm8'\./) });
   });
 
+  // A file the glob does not match would set vm8's Port, which the address would show.
   test("a glob Include follows every matching file", async () => {
     await files({
       "conf.d/10-user.conf": `Host vm8\n  User ${me}\n`,
       "conf.d/20-key.conf": "Host vm8\n  IdentityFile ~/.ssh/id_vm8\n",
+      "conf.d/30-port.txt": "Host vm8\n  Port 2222\n",
     });
     const entry = await listVm8(`Include ${inc}/conf.d/*.conf\n${vm8}`);
-    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
+    expect(entry).toMatchObject({ login_user: me, login_method: "key-only", address: "10.1.2.3:22" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  test("a glob Include with a bracket set and ? follows the files it matches, as ssh does", async () => {
+    await files({
+      "conf.d/host-a1.conf": `Host vm8\n  User ${me}\n`,
+      "conf.d/host-b2.conf": "Host vm8\n  IdentityFile ~/.ssh/id_vm8\n",
+      "conf.d/host-c1.conf": "Host vm8\n  Port 2222\n",
+      "conf.d/host-a12.conf": "Host vm8\n  Port 2223\n",
+    });
+    const entry = await listVm8(`Include ${inc}/conf.d/host-[ab]?.conf\n${vm8}`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "key-only", address: "10.1.2.3:22" });
     expect(entry).not.toHaveProperty("problem");
   });
 
@@ -308,13 +322,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
   test.each([
     ["* skips dotfiles", "conf.d/*.conf", ["conf.d/.hidden.conf"]],
     ["? skips dotfiles", "conf.d/?a.conf", ["conf.d/.a.conf"]],
-    ["a set skips dotfiles", "conf.d/[.]a.conf", ["conf.d/.a.conf"]],
     ["braces are literal", "conf.d/{a,b}.conf", ["conf.d/a.conf"]],
-    ["[^a] is the set of ^ and a", "conf.d/[^a].conf", ["conf.d/b.conf"]],
-    ["a folder matches", "conf.d/*", ["conf.d/sub/x.conf"]],
-    [".* matches . and ..", "conf.d/.*", ["conf.d/.a.conf"]],
-    ["a trailing / matches folders only", "conf.d/*/", ["conf.d/a.conf", "conf.d/sub/x.conf"]],
-    ["** is *", "conf.d/**.conf", ["conf.d/sub/x.conf"]],
   ])("an Include glob matches what ssh matches: %s", async (_, pattern, names) => {
     await files(Object.fromEntries(names.map((name) => [name, ""])));
     const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/${pattern}\n`);
@@ -431,9 +439,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     });
 
     test.each([
-      ["a dotfile, for a pattern starting with .", "conf.d/.h*", "conf.d/.h.conf", "conf.d/.h.conf"],
-      ["a folder", "conf.d/*", "conf.d/sub/x.conf", "conf.d/sub"],
-      ["a negated set", "conf.d/[!b].conf", "conf.d/a.conf", "conf.d/a.conf"],
+      ["a bracket set", "conf.d/host-[ab]?.conf", "conf.d/host-b1.conf", "conf.d/host-b1.conf"],
     ])("an Include glob matching %s is checked", async (_, pattern, file, matched) => {
       await files({ [file]: "" });
       const f = await start(vm8Including(`${inc}/${pattern}`));
@@ -493,10 +499,73 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       ["a .. path part", "conf.d/missing/../*.conf", "conf.d/a.conf"],
       // ssh's argument splitting turns the two backslashes of the config line into one, which it passes to its glob.
       ["a backslash", "conf.d/a\\\\b.conf", "conf.d/a\\b.conf", "conf.d/a\\b.conf"],
+      // Only globs that every platform's glob reads the same way are accepted.
+      ["a glob character outside the last path part", "*/config", "a/config"],
+      ["a glob character outside the last path part", "conf.d/*/x.conf", undefined],
+      ["a trailing /", "conf.d/*/", "conf.d/sub/x.conf"],
+      ["**", "conf.d/**.conf", "conf.d/a.conf"],
+      ["a last path part starting with .", "conf.d/.*", "conf.d/.a.conf"],
+      ["a negated bracket set", "conf.d/[!a].conf", "conf.d/b.conf"],
+      ["a negated bracket set", "conf.d/[^a].conf", "conf.d/b.conf"],
+      ["a range in a bracket set", "conf.d/[a-c].conf", "conf.d/b.conf"],
+      ["a bracket set listing a character other than an ASCII letter or digit", "conf.d/[.]a.conf", "conf.d/.a.conf"],
+      ["a bracket set listing a character other than an ASCII letter or digit", "conf.d/[a-].conf", "conf.d/-.conf"],
+      [`a character other than an ASCII letter, a digit, ., _, -, *, ? or / ('{')`, "conf.d/{a,b}*.conf", "conf.d/a.conf"],
+      [`a character other than an ASCII letter, a digit, ., _, -, *, ? or / ('é')`, "conf.d/café-*.conf", "conf.d/café-a.conf"],
+      [`a character other than an ASCII letter, a digit, ., _, -, *, ? or / ('é')`, "café/*.conf", undefined],
     ])("fails the check: %s (%s)", async (reason, pattern, file, arg = pattern) => {
       if (file !== undefined) await files({ [file]: "" });
       const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/${pattern}\n`);
       expect(entry?.problem).toBe(mayDiffer(`${inc}/${arg}`, reason, join(fixture!.dir, "ssh_config"), 4));
+    });
+
+    /** Runs `body` with HOME, which the check expands ~ and a relative path with, set to `home`. */
+    const withHome = async (home: string, body: () => Promise<void>) => {
+      const saved = process.env.HOME;
+      process.env.HOME = home;
+      try {
+        await body();
+      } finally {
+        process.env.HOME = saved;
+      }
+    };
+
+    test.each(["conf.d/*.conf", "~/conf.d/*.conf"])(
+      "a glob under a home folder holding a [ fails the check (%s)",
+      async (arg) => {
+        const home = join(inc, "home[x]");
+        await files({ "home[x]/.ssh/conf.d/a.conf": "", "home[x]/conf.d/a.conf": "" });
+        await withHome(home, async () => {
+          const entry = await listVm8(`${vm8}  User ${me}\n  Include ${arg}\n`);
+          const reason = `a glob expanded under the home folder ${home}, whose path holds *, ?, [, a backslash or a character outside ASCII`;
+          expect(entry?.problem).toBe(mayDiffer(arg, reason, join(fixture!.dir, "ssh_config"), 4));
+        });
+      },
+    );
+
+    test("a plain path, or an absolute glob, is checked as usual under a home folder holding a [", async () => {
+      await withHome(join(inc, "home[x]"), async () => {
+        const entry = await listVm8(`${vm8}  User ${me}\n  Include missing.conf ~/missing.conf ${inc}/*.conf\n`);
+        expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
+        expect(entry).not.toHaveProperty("problem");
+      });
+    });
+
+    test.each([
+      ["a folder", async () => files({ "conf.d/a.conf": "", "conf.d/sub/x.conf": "" })],
+      [
+        "a link to a folder",
+        async () => {
+          await files({ "conf.d/a.conf": "", "other/x.conf": "" });
+          await symlink(join(inc, "other"), join(inc, "conf.d/sub"));
+        },
+      ],
+    ])("an accepted glob matching %s fails the check", async (_, make) => {
+      await make();
+      const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/conf.d/*\n`);
+      expect(entry?.problem).toBe(
+        `Cannot tell which files ~/.ssh/config includes for 'vm8': the Include argument '${inc}/conf.d/*' matches the folder ${inc}/conf.d/sub, which ssh may read differently on another platform (Include at ${join(fixture!.dir, "ssh_config")} line 4).`,
+      );
     });
 
     test("an Include in a block that does not apply to the alias fails the check too", async () => {

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { resolve } from "node:path";
 import { Data, Effect } from "effect";
@@ -162,9 +162,14 @@ const skipped = (arg: string): boolean =>
 
 /**
  * Why ssh may expand an `Include` argument differently from the check, if it may: what the argument holds. A bracket
- * set runs from `[` (and `!`) to the first `]` after its first member, as in ssh's glob.
+ * set runs from `[` (and `!`) to the first `]` after its first member, as in ssh's glob. ssh's glob differs between
+ * platforms, so a glob (an argument holding `*`, `?` or `[`) passes only if every platform's glob reads it the same
+ * way: glob characters in its last part only, which does not start with `.`; only ASCII letters, digits, `.`, `_`, `-`,
+ * `*`, `?`, `/`, a leading `~` and bracket sets of letters and digits; no `**`, no trailing `/`; and, when it is
+ * expanded under the home folder `home`, a home folder with none of `*`, `?`, `[`, a backslash or a character
+ * outside ASCII.
  */
-const mayDiffer = (arg: string): string | undefined => {
+const mayDiffer = (arg: string, home: string): string | undefined => {
   if (arg.includes("\\")) return "a backslash";
   if (arg.split("/").includes("..")) return "a .. path part";
   for (let i = 0; i < arg.length; i++) {
@@ -177,84 +182,68 @@ const mayDiffer = (arg: string): string | undefined => {
     if (members.includes("/")) return "a / inside a bracket set";
     i = end;
   }
+  if (!/[*?[]/.test(arg)) return undefined;
+  if (arg.endsWith("/")) return "a trailing /";
+  const parts = arg.split("/");
+  if (parts.slice(0, -1).some((part) => /[*?[]/.test(part))) return "a glob character outside the last path part";
+  if (arg.includes("**")) return "**";
+  const last = parts.at(-1)!;
+  if (last.startsWith(".")) return "a last path part starting with .";
+  for (let i = 0; i < last.length; i++) {
+    if (last[i] !== "[") continue;
+    if (last[i + 1] === "!" || last[i + 1] === "^") return "a negated bracket set";
+    const end = last.indexOf("]", i + 2);
+    const members = last.slice(i + 1, end);
+    if (/.-./s.test(members)) return "a range in a bracket set";
+    if (!/^[A-Za-z0-9]+$/.test(members)) return "a bracket set listing a character other than an ASCII letter or digit";
+    i = end;
+  }
+  // A leading ~ is the home folder; the bracket sets have passed.
+  const other = /[^A-Za-z0-9._\-*?/]/u.exec(arg.replace(/^~(?=\/)/, "").replace(/\[[A-Za-z0-9]+\]/g, ""));
+  if (other) return `a character other than an ASCII letter, a digit, ., _, -, *, ? or / ('${other[0]}')`;
+  // A glob starting with ~/ or relative to ~/.ssh is expanded under the home folder.
+  if (!arg.startsWith("/") && /[*?[\\]|[^\x00-\x7f]/u.test(home)) {
+    return `a glob expanded under the home folder ${home}, whose path holds *, ?, [, a backslash or a character outside ASCII`;
+  }
   return undefined;
 };
 
-const regExpChar = (c: string) => `\\u{${c.codePointAt(0)!.toString(16)}}`;
-
 /**
- * One part of a glob (no `/`) as ssh's glob reads it: `*`, `?`, and a bracket set (`!` negates it, `a-z` is a range);
- * no braces, and `**` is `*`. Undefined for a part that is a plain name. The part has passed `mayDiffer`: no
- * backslash, no character class, and each `[` is closed.
+ * The last part of an accepted glob as ssh's glob reads it: `*`, `?`, and bracket sets of ASCII letters and digits.
+ * Undefined for a part that is a plain name. The argument has passed `mayDiffer`.
  */
-const globPattern = (part: string): RegExp | undefined => {
-  if (!/[*?[]/.test(part)) return undefined;
-  const chars = Array.from(part);
-  let source = "";
-  for (let i = 0; i < chars.length; i++) {
-    const c = chars[i]!;
-    if (c === "*") source += ".*";
-    else if (c === "?") source += ".";
-    else if (c !== "[") source += regExpChar(c);
-    else {
-      const negated = chars[i + 1] === "!";
-      const start = negated ? i + 2 : i + 1;
-      const end = chars.indexOf("]", start + 1);
-      const members: string[] = [];
-      for (let j = start; j < end; j++) {
-        const from = chars[j]!;
-        const to = chars[j + 1] === "-" && j + 2 < end ? chars[(j += 2)]! : from;
-        if (from.codePointAt(0)! <= to.codePointAt(0)!) members.push(`${regExpChar(from)}-${regExpChar(to)}`);
-      }
-      source += `[${negated ? "^" : ""}${members.join("")}]`;
-      i = end;
-    }
-  }
-  return new RegExp(`^${source}$`, "su");
-};
-
-/** A folder that a glob part is matched against, holding a name outside ASCII, which ssh may match differently. */
-interface NonAsciiFolder {
-  readonly nonAscii: string;
-}
+const globPattern = (part: string): RegExp | undefined =>
+  /[*?[]/.test(part)
+    ? new RegExp(`^${part.replaceAll(".", "\\.").replaceAll("*", ".*").replaceAll("?", ".")}$`, "s")
+    : undefined;
 
 /**
  * The paths that exist and that an `Include` argument names, as ssh expands it: `~` is `$HOME`, a relative path is in
- * `~/.ssh`, and a glob gives the paths it matches, as ssh's glob does: a name starting with `.` only for a pattern
- * starting with `.` (and `.` and `..` then too), a folder too, and only folders for a pattern ending in `/`. The
- * argument is not skipped and has passed `mayDiffer`. A glob part matched against a folder holding a name outside
- * ASCII gives that folder instead: ssh's glob compares bytes, this one code points.
+ * `~/.ssh`, and a glob, which has passed `mayDiffer` and so is a glob in its last part only, gives the names it matches
+ * in its folder, none starting with `.`. Instead of paths: the folder, if it holds a name outside ASCII (ssh's glob
+ * compares bytes, this one code points), or a folder the glob matches (following links), which ssh may read differently
+ * on another platform.
  */
-const includePaths = async (arg: string): Promise<string[] | NonAsciiFolder> => {
-  const home = process.env.HOME ?? userInfo().homedir;
-  const [base, rest] =
-    arg === "~" || arg.startsWith("~/")
-      ? [home, arg.slice(1).replace(/^\/+/, "")]
-      : arg.startsWith("/")
-        ? ["", arg.slice(1)]
-        : [`${home}/.ssh`, arg];
-  let paths = [base];
-  for (const part of rest.split("/")) {
-    const pattern = globPattern(part);
-    if (pattern === undefined) {
-      paths = paths.map((parent) => `${parent}/${part}`);
-      continue;
-    }
-    const matches: string[] = [];
-    for (const parent of paths) {
-      const folder = parent || "/";
-      const names = await readdir(folder, { encoding: "buffer" }).catch(() => []);
-      if (names.some((name) => name.some((byte) => byte >= 0x80))) return { nonAscii: folder };
-      const hidden = part.startsWith(".");
-      const matched = [".", "..", ...names.map((name) => name.toString("latin1"))].filter(
-        (name) => (hidden || !name.startsWith(".")) && pattern.test(name),
-      );
-      matches.push(...matched.map((name) => `${parent}/${name}`));
-    }
-    paths = matches;
+const includePaths = async (
+  arg: string,
+  home: string,
+): Promise<{ readonly paths: string[] } | { readonly nonAscii: string } | { readonly folder: string }> => {
+  const path =
+    arg === "~" || arg.startsWith("~/") ? `${home}${arg.slice(1)}` : arg.startsWith("/") ? arg : `${home}/.ssh/${arg}`;
+  const slash = path.lastIndexOf("/");
+  const pattern = globPattern(path.slice(slash + 1));
+  if (pattern === undefined) return { paths: (await lstat(path).then(() => true, () => false)) ? [path] : [] };
+  const folder = path.slice(0, slash);
+  const names = await readdir(folder || "/", { encoding: "buffer" }).catch(() => []);
+  if (names.some((name) => name.some((byte) => byte >= 0x80))) return { nonAscii: folder || "/" };
+  const paths = names
+    .map((name) => name.toString("ascii"))
+    .filter((name) => !name.startsWith(".") && pattern.test(name))
+    .map((name) => `${folder}/${name}`);
+  for (const matched of paths) {
+    if (await stat(matched).then((s) => s.isDirectory(), () => false)) return { folder: matched };
   }
-  const exist = await Promise.all(paths.map((p) => lstat(p).then(() => true, () => false)));
-  return paths.filter((_, index) => exist[index]);
+  return { paths };
 };
 
 /**
@@ -265,9 +254,9 @@ const includePaths = async (arg: string): Promise<string[] | NonAsciiFolder> => 
  * `Include`, a `Host`/`Match` line in it starts a block that ends with that file, and nothing counts in a file that ssh
  * included from a block that does not apply to the alias. Fails if an `Include` names an existing path, or a glob
  * matching one, that ssh did not report including, if an `Include` argument is one ssh may expand differently from
- * the check (`mayDiffer`, or a glob part matched against a folder holding a name outside ASCII), or if the scanned file
- * has an `Include` and ssh's debug output does not name it as read (`scannedFileRead`): then the scan cannot know what
- * ssh read.
+ * the check (`mayDiffer`, a glob matched in a folder holding a name outside ASCII, or a glob matching a folder), or if
+ * the scanned file has an `Include` and ssh's debug output does not name it as read (`scannedFileRead`): then the scan
+ * cannot know what ssh read.
  */
 const blockSets = (
   scannedFile: string,
@@ -278,6 +267,7 @@ const blockSets = (
   includeWildcard: boolean,
 ): Effect.Effect<boolean, SshResolveError> => {
   const setting = new RegExp(`^${keyword}(?:\\s*=\\s*|\\s+)\\S`, "i");
+  const home = process.env.HOME ?? userInfo().homedir;
   let next = 0;
   // Every line is scanned, even after the keyword is found, so that every Include is checked.
   const scan = (
@@ -306,7 +296,7 @@ const blockSets = (
           const at = `(Include at ${file} line ${index + 1})`;
           const args = include.filter((arg) => !skipped(arg));
           for (const arg of args) {
-            const reason = mayDiffer(arg);
+            const reason = mayDiffer(arg, home);
             if (reason !== undefined) {
               return yield* new SshResolveError({
                 message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' holds ${reason}, which ssh may expand differently ${at}.`,
@@ -323,13 +313,18 @@ const blockSets = (
             if (yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly)) found = true;
           }
           for (const arg of args) {
-            const paths = yield* Effect.promise(() => includePaths(arg));
-            if ("nonAscii" in paths) {
+            const named = yield* Effect.promise(() => includePaths(arg, home));
+            if ("nonAscii" in named) {
               return yield* new SshResolveError({
-                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh may match the Include argument '${arg}' differently against ${paths.nonAscii}, which holds a name outside ASCII ${at}.`,
+                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh may match the Include argument '${arg}' differently against ${named.nonAscii}, which holds a name outside ASCII ${at}.`,
               });
             }
-            const missed = paths.map((named) => resolve(named)).find((path) => !reported.has(path));
+            if ("folder" in named) {
+              return yield* new SshResolveError({
+                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' matches the folder ${named.folder}, which ssh may read differently on another platform ${at}.`,
+              });
+            }
+            const missed = named.paths.map((path) => resolve(path)).find((path) => !reported.has(path));
             if (missed !== undefined) {
               return yield* new SshResolveError({
                 message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh did not report ${missed}, which exists ${at}.`,
