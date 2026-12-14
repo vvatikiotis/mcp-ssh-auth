@@ -432,6 +432,46 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
   });
 });
 
+describe("ssh_hosts reads Keyword=value lines in ~/.ssh/config", () => {
+  const me = userInfo().username;
+  /** vm8 has a pass entry, so its login method is key-only only when its own block sets IdentityFile. */
+  const listVm8 = async (sshConfig: string) => {
+    fixture = await startFixture({ config: "hosts:\n  vm8: { sudo: false }\n", sshConfig, passEntries: [`vm8/${me}`] });
+    const [entry] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
+    return entry;
+  };
+
+  test("Host=vm8 followed by IdentityFile=… makes vm8 key-only", async () => {
+    const entry = await listVm8(`Host=vm8\n  HostName 10.1.2.3\n  User ${me}\n  IdentityFile=~/.ssh/id_vm8\n`);
+    expect(entry).toMatchObject({ login_user: me, address: "10.1.2.3:22", login_method: "key-only" });
+  });
+
+  test("Host=vm8 followed by User=… is an explicit User", async () => {
+    const entry = await listVm8(`Host=vm8\n  HostName 10.1.2.3\n  User=${me}\n`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  test("spaces before, after or around the = are read too", async () => {
+    const entry = await listVm8(`Host =vm8\n  HostName 10.1.2.3\n  User = ${me}\n  IdentityFile= ~/.ssh/id_vm8\n`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  test("a Host=other line ends vm8's block: an IdentityFile after it does not make vm8 key-only", async () => {
+    const entry = await listVm8(`Host vm8\n  HostName 10.1.2.3\n  User ${me}\nHost=other\n  IdentityFile ~/.ssh/id_other\n`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
+  });
+
+  test("a Match=… line naming vm8 starts a block of vm8", async () => {
+    const entry = await listVm8(
+      `Host other\n  HostName 10.9.9.9\nMatch=host vm8\n  HostName 10.1.2.3\n  User ${me}\n  IdentityFile ~/.ssh/id_vm8\n`,
+    );
+    expect(entry).toMatchObject({ login_user: me, address: "10.1.2.3:22", login_method: "key-only" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+});
+
 describe("control socket folder", () => {
   test("a folder that cannot be used fails every tool call", async () => {
     fixture = await startFixture({
