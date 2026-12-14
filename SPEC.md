@@ -348,9 +348,10 @@ Approved by the Operator on 2026-12-15. Changes the `Include` rule in "Config fi
   - holds no `**`, does not start its last part with `.`, and does not end with `/`;
   - is not under a home folder whose path holds `*`, `?`, `[`, a backslash, or a character outside ASCII.
   Example: `Include conf.d/*.conf` and `Include conf.d/host-[ab]?.conf` are accepted; `Include */config`, `Include conf.d/[a-c].conf`, `Include conf.d/[!a].conf` and `Include conf.d/.*` fail the check.
-- **Given** an accepted glob matches a folder **Then** the check fails the same way: ssh may read a folder differently on another platform.
+- **Given** an accepted glob matches a folder, or a plain path names one **Then** the check fails the same way: ssh may read a folder differently on another platform.
+- OpenSSH 10.2 expands `~`, and a path relative to `~/.ssh`, under `$HOME`; other ssh builds use the home folder of the Operator's account instead. **Given** `$HOME` differs from that home folder, and an `Include` argument starts with `~` or is relative **Then** the check fails the same way, naming both folders.
 - An `Include` argument with `%` tokens, environment variables (`${…}`) or `~user` is still not expanded by the check; the rules above do not apply to it.
-- Unchanged: a plain path, or an accepted glob matching only files, is checked as today.
+- Unchanged: a plain path naming a file, or an accepted glob matching only files, is checked as today.
 
 ### Release check: harness setup
 
