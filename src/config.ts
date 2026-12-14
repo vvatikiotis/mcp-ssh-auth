@@ -78,7 +78,10 @@ export const checkPassKeyPaths = (parsed: Record<string, unknown>): { readonly p
   return { problem: `${field}: ${message}` };
 };
 
-/** The parts of the file this module checks, in the order their problems are reported. `api:` is checked on its own. */
+/**
+ * The parts of the file this module checks, in the order their problems are reported. `api:` is checked on its own;
+ * any other key is an unknown field.
+ */
 const ConfigSchema = Schema.Struct({
   // A key that is not a HostAlias is an unexpected key of the Record.
   hosts: Schema.Record(HostAlias, AllowlistEntrySchema)
@@ -87,8 +90,7 @@ const ConfigSchema = Schema.Struct({
   pass_store: Schema.optionalKey(Folder),
   pass_path: Schema.optionalKey(Executable),
   gpg_path: Schema.optionalKey(Executable),
-});
-const CONFIG_KEYS = Object.keys(ConfigSchema.fields);
+}).annotate({ messageUnexpectedKey: "unknown field" });
 
 const fail = (file: string, problem: string) => new ConfigError({ message: configProblem(file, problem) });
 
@@ -111,7 +113,7 @@ const parseYaml = (file: string, text: string): Effect.Effect<unknown, ConfigErr
 const decodeConfig = (file: string, parsed: unknown): Effect.Effect<Omit<Config, "api">, ConfigError> => {
   const raw = parsed ?? {};
   if (typeof raw !== "object" || Array.isArray(raw)) return Effect.fail(fail(file, "the file must be a YAML mapping"));
-  const checked = Object.fromEntries(Object.entries(raw).filter(([key]) => CONFIG_KEYS.includes(key)));
+  const { api: _api, ...checked } = raw as Record<string, unknown>;
   const decoded = Schema.decodeUnknownExit(ConfigSchema)(checked, { onExcessProperty: "error" });
   if (Exit.isFailure(decoded)) {
     const issue = issueOf(decoded);
