@@ -4,7 +4,7 @@ A local **MCP server** that lets an agent run commands on remote **Hosts**, tran
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: implemented and tested on Linux; macOS checks are pending (#19, #20). No coverage gaps are open; two proposals are (see "Proposed").
+Status: implemented and tested on Linux; macOS checks are pending (#19, #20), and so are four approved changes (see "Cleanup and ssh config checks"). No coverage gaps are open; two proposals are (see "Proposed").
 
 ## Design rule: API-agnostic
 
@@ -312,8 +312,47 @@ Version 1 runs on macOS, but the tests ran on Linux. These parts of the behavior
 
 - Reading Credentials: gpg-agent asking through `pinentry-mac` and the read then succeeding; the search folders `/opt/homebrew/bin` and `/usr/local/bin` (tested with substitute folders); with Homebrew's GnuPG, `pass` running the chosen `gpg` through the private `gpg` and `gpg2` links.
 - Control socket folder: the 104-byte path limit (path lengths are tested, the limit itself only exists on macOS); `/tmp` being `/private/tmp`; a listening socket still answering after its subfolder is renamed into place.
-- Connecting, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, the error lines kept under `LogLevel=ERROR`, and the `Including file` lines of `ssh -vvv -G`.
+- Connecting, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, the error lines kept under `LogLevel=ERROR`, and the `Including file` and `Reading configuration data` lines of `ssh -vvv -G`.
+- A busy process not taken for ended: a full listen queue refusing the check (see "A busy process is not taken for ended"; the retries are tested on Linux).
 - Harness setup: whether Claude Code (Seatbelt) and pi enforce the shipped settings; see the release check below (#19).
+
+### Cleanup and ssh config checks
+
+The Operator approved these four changes on 2026-12-14. Until each is implemented, the sections they name describe the current behavior.
+
+#### A subfolder left half-built
+
+Changes "Process and lifetime" and "Control socket folder". Each MCP server process builds its subfolder under a name starting with `.`, then renames it into place. Today a process that ends between the two (it crashed, or was killed) leaves that `.` folder behind for good: no process removes it.
+
+- **Given** a folder in the control socket folder whose name starts with `.`, last changed more than 1 minute ago, and whose process counts as ended (see "A busy process is not taken for ended") **When** an MCP server process starts **Then** it removes the folder. Such a folder never holds the sockets of a Connection, because a process opens Connections only after its subfolder is renamed into place, so nothing is closed.
+- **Given** such a folder last changed 1 minute ago or less **Then** it is left alone, whatever its process does: another process may still be building it.
+- **Given** its process counts as running **Then** it is left alone.
+
+#### A busy process is not taken for ended
+
+Changes "Process and lifetime". While it runs, each MCP server process listens on a socket in its subfolder; a process that starts checks that socket to tell a running process from an ended one. Today one refused check counts as ended. On macOS a running process refuses the check when that socket's listen queue is full, so its Connections would be closed.
+
+- **Given** the check of another process's subfolder is refused **Then** the MCP server process checks again 100 ms later, 3 checks in all. The subfolder counts as ended only when all 3 are refused. **Given** one of them is answered **Then** it counts as running.
+- **Given** the socket is gone **Then** the subfolder counts as ended at once, without checking again.
+- **Given** any other result (no answer in time, another error) **Then** the subfolder counts as running and is left alone, as today.
+
+#### Include globs and ssh's debug output
+
+Changes the `Include` rule in "Config file". Today only an `Include` path without wildcards is checked against ssh's report of the files it included; a glob is not, nor a path with `%` tokens, environment variables (`${…}`) or `~user`.
+
+- **Given** an `Include` names a glob, and a file it matches exists that ssh reports no file for **Then** the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes, as for a path without wildcards. The glob is expanded as ssh does: `~` is `$HOME`, and a relative path is in `~/.ssh`.
+  Example: `Include conf.d/*.conf`, with `~/.ssh/conf.d/a.conf` present but not in ssh's report: the check fails.
+- `ssh -vvv -G` names the config file it reads (OpenSSH 10.2 prints `debug1: Reading configuration data <file>`). **Given** `~/.ssh/config` has an `Include` line, and ssh's debug output does not name `~/.ssh/config` as read **Then** the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes: ssh's debug output has changed, so the MCP server cannot know what ssh read.
+- **Given** `~/.ssh/config` has no `Include` line **Then** a missing `Reading configuration data` line changes nothing.
+- An `Include` path with `%` tokens, environment variables or `~user` gets no check of its own: ssh's report covers it while its debug output keeps its format, and the rule above covers a change of format.
+
+#### `Keyword=value` lines
+
+Changes the `User` and `IdentityFile` checks in "Config file" and "Connecting". ssh accepts `=` between a keyword and its value, with or without spaces around it (`Host=vm8`, `User = egov`, `IdentityFile= ~/.ssh/id_vm8`). Today the check misses such lines: a missed `IdentityFile=` leaves password login on for a Host the Operator meant to be key-only, and a missed `Host=` puts that block's lines under the block before it.
+
+- **Given** a `Host`, `Match`, `User` or `IdentityFile` line with `=` between the keyword and its value, with or without spaces around the `=` **Then** the check reads it as the same line written with spaces only.
+  Example: `Host=vm8` followed by `IdentityFile=~/.ssh/id_vm8`: `ssh_hosts` reports vm8 as key-only, and `ssh_connect` does not offer a password.
+  Example: `Host=vm8` followed by `User=egov`: vm8 has an explicit `User`.
 
 ### Release check: harness setup
 
