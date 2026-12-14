@@ -2,10 +2,10 @@
  * What reading a Credential with `pass` needs: where `pass` and `gpg` are, the fixed `PATH` and environment
  * `pass` runs with, and whether gpg-agent could ask for the gpg passphrase at all.
  */
-import { constants } from "node:fs";
-import { access, readFile, realpath, stat } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Data, Effect, Redacted } from "effect";
+import { isExecutableFile } from "./files.ts";
 import { runProcess } from "./run-process.ts";
 
 /** Searched for `pass` and `gpg`, in this order, unless `pass_path` or `gpg_path` is set. */
@@ -34,15 +34,9 @@ export interface PassCommand {
   readonly env: { readonly HOME: string; readonly PATH: string; readonly PASSWORD_STORE_DIR: string };
 }
 
-const isExecutableFile = (file: string) =>
-  stat(file).then(
-    (info) => info.isFile() && access(file, constants.X_OK).then(() => true, () => false),
-    () => false,
-  );
-
-const find = async (name: "pass" | "gpg", configured: string | undefined, folders: ReadonlyArray<string>) => {
+const find = (name: "pass" | "gpg", configured: string | undefined, folders: ReadonlyArray<string>) => {
   if (configured !== undefined) return configured;
-  for (const folder of folders) if (await isExecutableFile(join(folder, name))) return join(folder, name);
+  for (const folder of folders) if (isExecutableFile(join(folder, name))) return join(folder, name);
   return undefined;
 };
 
@@ -72,7 +66,7 @@ const terminalPinentry = async (home: string, gpg: string) => {
   const conf = join(home, ".gnupg", "gpg-agent.conf");
   const configured = await configuredPinentry(conf);
   const program = configured ?? join(dirname(gpg), "pinentry");
-  if (configured === undefined && !(await isExecutableFile(program))) return undefined;
+  if (configured === undefined && !isExecutableFile(program)) return undefined;
   const resolved = await realpath(program).catch(() => program);
   if (!TERMINAL_PINENTRIES.some((name) => basename(resolved).startsWith(name))) return undefined;
   const where = configured === undefined ? "gpg-agent's default" : `set in ${conf}`;
@@ -89,9 +83,9 @@ const terminalPinentry = async (home: string, gpg: string) => {
  */
 export const passCommand = (options: CredentialsOptions): Effect.Effect<PassCommand, CredentialError> =>
   Effect.gen(function* () {
-    const pass = yield* Effect.promise(() => find("pass", options.passPath, options.searchFolders));
+    const pass = yield* Effect.sync(() => find("pass", options.passPath, options.searchFolders));
     if (pass === undefined) return yield* new CredentialError({ message: notFound("pass", "pass_path", options.searchFolders) });
-    const gpg = yield* Effect.promise(() => find("gpg", options.gpgPath, options.searchFolders));
+    const gpg = yield* Effect.sync(() => find("gpg", options.gpgPath, options.searchFolders));
     if (gpg === undefined) return yield* new CredentialError({ message: notFound("gpg", "gpg_path", options.searchFolders) });
     const pinentry = yield* Effect.promise(() => terminalPinentry(options.home, gpg));
     if (pinentry !== undefined) return yield* new CredentialError({ message: pinentry });

@@ -4,8 +4,11 @@
  */
 import { X509Certificate } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { Exit, Schema } from "effect";
 import type { AllowlistEntry } from "./config.ts";
+import { configProblem, firstProblem, issueOf } from "./config-problem.ts";
+import { isInside } from "./files.ts";
 
 /** How the Credential is sent: one `auth.type` per way. */
 export type ApiAuth =
@@ -41,32 +44,18 @@ export interface ApiProfiles {
 
 export const NO_API_PROFILES: ApiProfiles = { byName: new Map() };
 
-const FIX = "Fix the file and restart the MCP server.";
+const MISSING = { messageMissingKey: "missing" };
 
-/** A problem with one field of a profile; `field` is relative to the profile (`auth.type`), or "" for the profile. */
-class Problem {
-  readonly field: string;
-  readonly message: string;
-  constructor(field: string, message: string) {
-    this.field = field;
-    this.message = message;
-  }
-}
+/** A field that must be a non-empty string. */
+const Text = Schema.String.annotate({ message: "must be a non-empty string" })
+  .check(Schema.isMinLength(1, { message: "must be a non-empty string" }))
+  .annotateKey(MISSING);
 
-const isMapping = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const requiredString = (raw: Record<string, unknown>, key: string, prefix = ""): string => {
-  if (!Object.hasOwn(raw, key)) throw new Problem(prefix + key, "missing");
-  const value = raw[key];
-  if (typeof value !== "string" || value === "") throw new Problem(prefix + key, "must be a non-empty string");
-  return value;
-};
-
-const onlyKeys = (raw: Record<string, unknown>, allowed: ReadonlyArray<string>, prefix: string, what = "unknown field") => {
-  const extra = Object.keys(raw).find((key) => !allowed.includes(key));
-  if (extra !== undefined) throw new Problem(prefix + extra, what);
-};
+/** A field of `Text` with one more rule, worded from the value: `why` returns the problem, or `undefined` if none. */
+const TextWhere = (why: (value: string) => string | undefined) =>
+  Schema.String.annotate({ message: "must be a non-empty string" })
+    .check(Schema.isMinLength(1, { message: "must be a non-empty string" }), Schema.makeFilter((value: string) => why(value) ?? true))
+    .annotateKey(MISSING);
 
 /** Headers a `header` profile may not name, in any letter case. */
 const RESERVED_HEADERS = ["authorization", "cookie", "host"];
@@ -74,139 +63,166 @@ const RESERVED_HEADERS = ["authorization", "cookie", "host"];
 /** An HTTP header name: a `token` of RFC 9110 section 5.6.2. */
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
-const headerName = (raw: Record<string, unknown>): string => {
-  const name = requiredString(raw, "name", "auth.");
-  if (!HTTP_TOKEN.test(name)) throw new Problem("auth.name", `'${name}' is not an HTTP header name`);
-  if (RESERVED_HEADERS.includes(name.toLowerCase())) throw new Problem("auth.name", `'${name}' is not allowed for type header`);
-  return name;
-};
+/** Each `auth.type`: the fields it takes besides `type`. Another field is refused, naming the type. */
+const authFields = <F extends Schema.Struct.Fields>(type: string, fields: F) =>
+  Schema.Struct({ type: Schema.String, ...fields }).annotate({ messageUnexpectedKey: `not a field of type ${type}` });
 
-/** A `basic` user name: it cannot hold the colon that ends it (RFC 7617 section 2). */
-const basicUser = (raw: Record<string, unknown>): string => {
-  const user = requiredString(raw, "user", "auth.");
-  if (user.includes(":")) throw new Problem("auth.user", "must not contain ':'");
-  return user;
-};
+const AUTH_TYPES = {
+  bearer: authFields("bearer", { entry: Text }),
+  header: authFields("header", {
+    name: TextWhere((name) =>
+      !HTTP_TOKEN.test(name)
+        ? `'${name}' is not an HTTP header name`
+        : RESERVED_HEADERS.includes(name.toLowerCase())
+          ? `'${name}' is not allowed for type header`
+          : undefined,
+    ),
+    entry: Text,
+  }),
+  // A `basic` user name cannot hold the colon that ends it (RFC 7617 section 2).
+  basic: authFields("basic", { user: TextWhere((user) => (user.includes(":") ? "must not contain ':'" : undefined)), entry: Text }),
+  client_credentials: authFields("client_credentials", {
+    // A path on `base_url`, starting with `/`, without spaces or control characters.
+    token_path: TextWhere((path) =>
+      !path.startsWith("/")
+        ? "must start with '/'"
+        : /[\x00-\x20\x7f]/.test(path)
+          ? "must not contain a space or control character"
+          : undefined,
+    ),
+    client_id: Text,
+    entry: Text,
+  }),
+} as const;
 
-/** A `token_path`: a path on `base_url`, starting with `/`, without spaces or control characters. */
-const tokenPath = (raw: Record<string, unknown>): string => {
-  const path = requiredString(raw, "token_path", "auth.");
-  if (!path.startsWith("/")) throw new Problem("auth.token_path", "must start with '/'");
-  if (/[\x00-\x20\x7f]/.test(path)) throw new Problem("auth.token_path", "must not contain a space or control character");
-  return path;
-};
+type AuthType = keyof typeof AUTH_TYPES;
+const isAuthType = (type: string): type is AuthType => Object.hasOwn(AUTH_TYPES, type);
 
-/** Each `auth.type`: its fields besides `type`, and how to read them. */
-const AUTH_TYPES: Readonly<Record<string, { readonly fields: ReadonlyArray<string>; readonly read: (raw: Record<string, unknown>) => ApiAuth }>> = {
-  bearer: { fields: ["entry"], read: (raw) => ({ type: "bearer", entry: requiredString(raw, "entry", "auth.") }) },
-  header: {
-    fields: ["name", "entry"],
-    read: (raw) => ({ type: "header", name: headerName(raw), entry: requiredString(raw, "entry", "auth.") }),
-  },
-  basic: {
-    fields: ["user", "entry"],
-    read: (raw) => ({ type: "basic", user: basicUser(raw), entry: requiredString(raw, "entry", "auth.") }),
-  },
-  client_credentials: {
-    fields: ["token_path", "client_id", "entry"],
-    read: (raw) => ({
-      type: "client_credentials",
-      tokenPath: tokenPath(raw),
-      clientId: requiredString(raw, "client_id", "auth."),
-      entry: requiredString(raw, "entry", "auth."),
-    }),
-  },
-};
+/** `auth`: a mapping whose `type` is one of AUTH_TYPES. The type's own Struct checks the other fields (see profileSchema). */
+const Auth = Schema.StructWithRest(
+  Schema.Struct({
+    type: TextWhere((type) =>
+      isAuthType(type) ? undefined : `unknown type '${type}'; supported: ${Object.keys(AUTH_TYPES).join(", ")}`,
+    ),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+  .annotate({ message: "must be a mapping" })
+  .annotateKey(MISSING);
 
-const parseAuth = (raw: Record<string, unknown>): ApiAuth => {
-  if (!Object.hasOwn(raw, "auth")) throw new Problem("auth", "missing");
-  const auth = raw.auth;
-  if (!isMapping(auth)) throw new Problem("auth", "must be a mapping");
-  const type = requiredString(auth, "type", "auth.");
-  const spec = Object.hasOwn(AUTH_TYPES, type) ? AUTH_TYPES[type] : undefined;
-  if (!spec) throw new Problem("auth.type", `unknown type '${type}'; supported: ${Object.keys(AUTH_TYPES).join(", ")}`);
-  onlyKeys(auth, ["type", ...spec.fields], "auth.", `not a field of type ${type}`);
-  return spec.read(auth);
-};
-
-const parseBaseUrl = (raw: Record<string, unknown>): URL => {
-  const text = requiredString(raw, "base_url");
-  let url: URL;
-  try {
-    url = new URL(text);
-  } catch {
-    throw new Problem("base_url", `'${text}' is not a valid URL`);
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Problem("base_url", "must be an http or https URL");
-  if (url.username !== "" || url.password !== "") throw new Problem("base_url", "must not hold a user name or password");
+/** `base_url`: an http or https URL without a user name, password, query string or fragment. */
+const BaseUrl = TextWhere((text) => {
+  if (!URL.canParse(text)) return `'${text}' is not a valid URL`;
+  const url = new URL(text);
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "must be an http or https URL";
+  if (url.username !== "" || url.password !== "") return "must not hold a user name or password";
   if (url.search !== "" || url.hash !== "" || text.includes("?") || text.includes("#")) {
-    throw new Problem("base_url", "must not have a query string or fragment");
+    return "must not have a query string or fragment";
   }
-  return url;
-};
-
-const parseDenyPaths = (raw: Record<string, unknown>): ReadonlyArray<string> => {
-  if (!Object.hasOwn(raw, "deny_paths")) throw new Problem("deny_paths", "missing (use [] when nothing is blocked)");
-  const value = raw.deny_paths;
-  if (!Array.isArray(value) || !value.every((p) => typeof p === "string")) {
-    throw new Problem("deny_paths", "must be a list of strings");
-  }
-  return value;
-};
-
-/** True if `path` is `folder` or inside it. */
-const isInside = (folder: string, path: string) => {
-  const rel = relative(folder, path);
-  return !rel.startsWith("..") && !isAbsolute(rel);
-};
+  return undefined;
+});
 
 /** Every PEM block of a file. */
 const PEM_BLOCK = /-----BEGIN ([A-Z0-9 ]+)-----[\s\S]*?-----END \1-----/g;
 
-/**
- * Read `ca_file`: a path inside the config file's folder (`configDir`), absolute or relative to that folder, holding
- * one or more PEM certificates and nothing but certificates.
- */
-const readCaFile = (raw: Record<string, unknown>, configDir: string): string => {
-  const path = resolve(configDir, requiredString(raw, "ca_file"));
-  const outside = new Problem("ca_file", `'${path}' is outside the folder ${configDir}`);
-  if (!isInside(configDir, path)) throw outside;
-  let text: string;
+const isCertificate = (block: string) => {
   try {
-    if (!isInside(realpathSync(configDir), realpathSync(path))) throw outside;
-    text = readFileSync(path, "utf8");
-  } catch (e) {
-    if (e instanceof Problem) throw e;
-    const code = (e as NodeJS.ErrnoException).code;
-    throw new Problem("ca_file", code === "ENOENT" ? `'${path}' does not exist` : `'${path}' cannot be read (${code})`);
+    new X509Certificate(block);
+    return true;
+  } catch {
+    return false;
   }
-  const blocks = [...text.matchAll(PEM_BLOCK)];
-  const valid =
-    blocks.length > 0 &&
-    blocks.every(([block]) => {
-      try {
-        new X509Certificate(block);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-  if (!valid) throw new Problem("ca_file", `'${path}' is not a valid PEM certificate`);
-  return text;
 };
 
-const parseProfile = (name: string, raw: unknown, allowlist: ReadonlyArray<AllowlistEntry>, configDir: string): ApiProfile => {
-  if (!isMapping(raw)) throw new Problem("", "must be a mapping");
-  const host = requiredString(raw, "host");
-  if (!allowlist.some((h) => h.alias === host)) throw new Problem("host", `'${host}' is not in the Allowlist`);
-  const baseUrl = parseBaseUrl(raw);
-  const auth = parseAuth(raw);
-  const denyPaths = parseDenyPaths(raw);
-  const hasCa = Object.hasOwn(raw, "ca_file");
-  if (hasCa && baseUrl.protocol === "http:") throw new Problem("ca_file", "is only for an https base_url");
-  onlyKeys(raw, ["host", "base_url", "auth", "deny_paths", "ca_file"], "");
-  const ca = hasCa ? readCaFile(raw, configDir) : undefined;
-  return { name, host, baseUrl, auth, denyPaths, ...(ca === undefined ? {} : { ca }) };
+/**
+ * Read `ca_file`: a path inside the config file's folder (`configDir`), absolute or relative to that folder, holding
+ * one or more PEM certificates and nothing but certificates. Returns the file's contents, or the problem.
+ */
+const readCaFile = (value: string, configDir: string): { readonly ca: string } | { readonly problem: string } => {
+  const path = resolve(configDir, value);
+  const outside = { problem: `'${path}' is outside the folder ${configDir}` };
+  if (!isInside(path, configDir)) return outside;
+  let text: string;
+  try {
+    if (!isInside(realpathSync(path), realpathSync(configDir))) return outside;
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return { problem: code === "ENOENT" ? `'${path}' does not exist` : `'${path}' cannot be read (${code})` };
+  }
+  const blocks = [...text.matchAll(PEM_BLOCK)];
+  if (blocks.length === 0 || !blocks.every(([block]) => isCertificate(block))) {
+    return { problem: `'${path}' is not a valid PEM certificate` };
+  }
+  return { ca: text };
+};
+
+/** A profile as written in the config file. */
+const profileSchema = (allowlist: ReadonlyArray<AllowlistEntry>) =>
+  Schema.Struct({
+    host: TextWhere((host) => (allowlist.some((h) => h.alias === host) ? undefined : `'${host}' is not in the Allowlist`)),
+    base_url: BaseUrl,
+    auth: Auth,
+    deny_paths: Schema.Array(Schema.String)
+      .annotate({ message: "must be a list of strings" })
+      .annotateKey({ messageMissingKey: "missing (use [] when nothing is blocked)" }),
+    ca_file: Schema.optionalKey(Text),
+  })
+    .annotate({ message: "must be a mapping", messageUnexpectedKey: "unknown field" })
+    .check(
+      // `auth` has a known type here; that type's Struct checks its other fields, and reports under `auth`.
+      Schema.makeFilter((raw) => {
+        const type = (raw.auth as { type: AuthType }).type;
+        const issue = issueOf(Schema.decodeUnknownExit(AUTH_TYPES[type])(raw.auth, { onExcessProperty: "error" }));
+        return issue === undefined ? true : { path: ["auth"], issue };
+      }),
+      Schema.makeFilter((raw) =>
+        raw.ca_file !== undefined && new URL(raw.base_url).protocol === "http:"
+          ? { path: ["ca_file"], issue: "is only for an https base_url" }
+          : true,
+      ),
+    );
+
+/** One profile: usable, or the problem as "<field>: <message>", the field relative to the profile ("" for itself). */
+const parseProfile = (
+  name: string,
+  raw: unknown,
+  allowlist: ReadonlyArray<AllowlistEntry>,
+  configDir: string,
+): { readonly profile: ApiProfile } | { readonly field: string; readonly message: string } => {
+  const decoded = Schema.decodeUnknownExit(profileSchema(allowlist))(raw, { onExcessProperty: "error" });
+  if (Exit.isFailure(decoded)) {
+    const issue = issueOf(decoded);
+    return issue === undefined ? { field: "", message: "not valid" } : firstProblem(issue);
+  }
+  const p = decoded.value;
+  const auth = p.auth as { type: AuthType } & Record<string, string>;
+  const read = p.ca_file === undefined ? undefined : readCaFile(p.ca_file, configDir);
+  if (read !== undefined && "problem" in read) return { field: "ca_file", message: read.problem };
+  return {
+    profile: {
+      name,
+      host: p.host,
+      baseUrl: new URL(p.base_url),
+      auth: toAuth(auth),
+      denyPaths: p.deny_paths,
+      ...(read === undefined ? {} : { ca: read.ca }),
+    },
+  };
+};
+
+/** The checked `auth` mapping as an ApiAuth. */
+const toAuth = (auth: { type: AuthType } & Record<string, string>): ApiAuth => {
+  switch (auth.type) {
+    case "bearer":
+      return { type: "bearer", entry: auth.entry! };
+    case "header":
+      return { type: "header", name: auth.name!, entry: auth.entry! };
+    case "basic":
+      return { type: "basic", user: auth.user!, entry: auth.entry! };
+    case "client_credentials":
+      return { type: "client_credentials", tokenPath: auth.token_path!, clientId: auth.client_id!, entry: auth.entry! };
+  }
 };
 
 /**
@@ -216,15 +232,15 @@ const parseProfile = (name: string, raw: unknown, allowlist: ReadonlyArray<Allow
  */
 export const parseApiProfiles = (file: string, raw: unknown, allowlist: ReadonlyArray<AllowlistEntry>): ApiProfiles => {
   if (raw === undefined || raw === null) return NO_API_PROFILES;
-  if (!isMapping(raw)) return { sectionError: `${file}: api: must be a mapping. ${FIX}`, byName: new Map() };
+  if (typeof raw !== "object" || Array.isArray(raw)) return { sectionError: configProblem(file, "api: must be a mapping"), byName: new Map() };
   const byName = new Map<string, ApiProfileEntry>();
   for (const [name, value] of Object.entries(raw)) {
-    try {
-      byName.set(name, { _tag: "Usable", profile: parseProfile(name, value, allowlist, dirname(file)) });
-    } catch (e) {
-      if (!(e instanceof Problem)) throw e;
-      const field = e.field === "" ? `api.${name}` : `api.${name}.${e.field}`;
-      byName.set(name, { _tag: "Bad", message: `API profile '${name}' is not usable: ${file}: ${field}: ${e.message}. ${FIX}` });
+    const parsed = parseProfile(name, value, allowlist, dirname(file));
+    if ("profile" in parsed) {
+      byName.set(name, { _tag: "Usable", profile: parsed.profile });
+    } else {
+      const field = parsed.field === "" ? `api.${name}` : `api.${name}.${parsed.field}`;
+      byName.set(name, { _tag: "Bad", message: `API profile '${name}' is not usable: ${configProblem(file, `${field}: ${parsed.message}`)}` });
     }
   }
   return { byName };

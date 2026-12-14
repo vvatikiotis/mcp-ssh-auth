@@ -1,9 +1,11 @@
-import { constants } from "node:fs";
-import { access, readFile, stat } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { Data, Effect, Exit, Schema, SchemaIssue } from "effect";
+import { Data, Effect, Exit, Schema } from "effect";
 import { parseDocument } from "yaml";
 import { type ApiProfiles, parseApiProfiles } from "./api-profiles.ts";
+import { configProblem, firstProblem, issueOf } from "./config-problem.ts";
+import { isExecutableFile } from "./files.ts";
 
 /** The config file is not usable. Every tool call fails with `message`. */
 export class ConfigError extends Data.TaggedError("ConfigError")<{ readonly message: string }> {}
@@ -29,25 +31,44 @@ export interface Config {
 
 const missing = { messageMissingKey: "missing" };
 
-const AllowlistEntrySchema = Schema.Struct({
-  sudo: Schema.Boolean.annotate({ message: "must be true or false" }).annotateKey(missing),
-}).annotate({ message: "must be a mapping", messageUnexpectedKey: "unknown field" });
-
-/** The parts of the file this version checks. Other top-level keys belong to other sections. */
-const ConfigSchema = Schema.Struct({
-  hosts: Schema.Record(Schema.String, AllowlistEntrySchema)
-    .annotate({ message: "must be a mapping" })
-    .annotateKey(missing),
-});
-
 /**
  * A Host alias: letters, digits, `.`, `_` and `-`, not starting with `-` or `.`. Rules out ssh
  * options (`-oProxyCommand=…`), patterns (`*`, `?`, `!`, `,`) and `user@host`.
  */
-const isHostAlias = (alias: string) => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(alias);
+const HostAlias = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9._-]*$/));
 
-const fail = (file: string, problem: string) =>
-  new ConfigError({ message: `${file}: ${problem}. Fix the file and restart the MCP server.` });
+const AllowlistEntrySchema = Schema.Struct({
+  sudo: Schema.Boolean.annotate({ message: "must be true or false" }).annotateKey(missing),
+}).annotate({ message: "must be a mapping", messageUnexpectedKey: "unknown field" });
+
+const ABSOLUTE = "must be an absolute path";
+const AbsolutePath = Schema.String.annotate({ message: ABSOLUTE }).check(Schema.makeFilter(isAbsolute, { message: ABSOLUTE }));
+
+/** `pass_store`: an absolute path to a folder. */
+const Folder = AbsolutePath.check(
+  Schema.makeFilter((path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() || `'${path}' does not exist or is not a folder`),
+);
+
+/** `pass_path` and `gpg_path`: an absolute path to a file this process may run. */
+const Executable = AbsolutePath.check(
+  Schema.makeFilter((path: string) =>
+    !existsSync(path) ? `'${path}' does not exist` : isExecutableFile(path) || `'${path}' is not an executable file`,
+  ),
+);
+
+/** The parts of the file this module checks, in the order their problems are reported. `api:` is checked on its own. */
+const ConfigSchema = Schema.Struct({
+  // A key that is not a HostAlias is an unexpected key of the Record.
+  hosts: Schema.Record(HostAlias, AllowlistEntrySchema)
+    .annotate({ message: "must be a mapping", messageUnexpectedKey: "not a valid Host alias" })
+    .annotateKey(missing),
+  pass_store: Schema.optionalKey(Folder),
+  pass_path: Schema.optionalKey(Executable),
+  gpg_path: Schema.optionalKey(Executable),
+});
+const CONFIG_KEYS = Object.keys(ConfigSchema.fields);
+
+const fail = (file: string, problem: string) => new ConfigError({ message: configProblem(file, problem) });
 
 /** The first line of a `yaml` error message, without the code frame that follows it. */
 const firstLine = (message: string) => (message.split("\n")[0] ?? "").replace(/:$/, "");
@@ -64,44 +85,25 @@ const parseYaml = (file: string, text: string): Effect.Effect<unknown, ConfigErr
     catch: (e) => fail(file, `not valid YAML: ${firstLine(e instanceof Error ? e.message : String(e))}`),
   });
 
-const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1();
-
-/** Check the parsed file; the first problem found is reported. */
+/** Check the parsed file, except `api:`; the first problem found is reported. */
 const decodeConfig = (file: string, parsed: unknown): Effect.Effect<Omit<Config, "api">, ConfigError> => {
   const raw = parsed ?? {};
   if (typeof raw !== "object" || Array.isArray(raw)) return Effect.fail(fail(file, "the file must be a YAML mapping"));
-  const section = Object.hasOwn(raw, "hosts") ? { hosts: (raw as { hosts: unknown }).hosts } : {};
-  const decoded = Schema.decodeUnknownExit(ConfigSchema)(section, { onExcessProperty: "error" });
+  const checked = Object.fromEntries(Object.entries(raw).filter(([key]) => CONFIG_KEYS.includes(key)));
+  const decoded = Schema.decodeUnknownExit(ConfigSchema)(checked, { onExcessProperty: "error" });
   if (Exit.isFailure(decoded)) {
-    const error = Exit.findErrorOption(decoded);
-    const [issue] = error._tag === "Some" ? formatIssue(error.value.issue).issues : [];
-    const field = issue?.path?.map(String).join(".") ?? "hosts";
-    return Effect.fail(fail(file, `${field}: ${issue?.message ?? "not valid"}`));
+    const issue = issueOf(decoded);
+    const { field, message } = issue === undefined ? { field: "", message: "not valid" } : firstProblem(issue);
+    return Effect.fail(fail(file, field === "" ? message : `${field}: ${message}`));
   }
-  const entries = Object.entries(decoded.value.hosts).map(([alias, { sudo }]) => ({ alias, sudo }));
-  const badAlias = entries.find((e) => !isHostAlias(e.alias));
-  if (badAlias) return Effect.fail(fail(file, `hosts.${badAlias.alias}: not a valid Host alias`));
-  return Effect.succeed({ hosts: entries });
-};
-
-type PathKey = "pass_store" | "pass_path" | "gpg_path";
-
-/** Check one of the optional path keys: an absolute path to a folder (`pass_store`) or an executable file. */
-const checkPath = (file: string, raw: object, key: PathKey): Effect.Effect<string | undefined, ConfigError> =>
-  Effect.gen(function* () {
-    if (!Object.hasOwn(raw, key)) return undefined;
-    const value = (raw as Record<string, unknown>)[key];
-    if (typeof value !== "string" || !isAbsolute(value)) return yield* fail(file, `${key}: must be an absolute path`);
-    const info = yield* Effect.promise(() => stat(value).catch(() => undefined));
-    if (key === "pass_store") {
-      if (!info?.isDirectory()) return yield* fail(file, `${key}: '${value}' does not exist or is not a folder`);
-      return value;
-    }
-    if (!info) return yield* fail(file, `${key}: '${value}' does not exist`);
-    const executable = info.isFile() && (yield* Effect.promise(() => access(value, constants.X_OK).then(() => true, () => false)));
-    if (!executable) return yield* fail(file, `${key}: '${value}' is not an executable file`);
-    return value;
+  const { hosts, pass_store, pass_path, gpg_path } = decoded.value;
+  return Effect.succeed({
+    hosts: Object.entries(hosts).map(([alias, { sudo }]) => ({ alias, sudo })),
+    ...(pass_store === undefined ? {} : { passStore: pass_store }),
+    ...(pass_path === undefined ? {} : { passPath: pass_path }),
+    ...(gpg_path === undefined ? {} : { gpgPath: gpg_path }),
   });
+};
 
 /** Read and check the config file. */
 export const loadConfig = (file: string): Effect.Effect<Config, ConfigError> =>
@@ -115,16 +117,5 @@ export const loadConfig = (file: string): Effect.Effect<Config, ConfigError> =>
     });
     const raw = yield* parseYaml(file, text);
     const config = yield* decodeConfig(file, raw);
-    const paths = raw as object;
-    const passStore = yield* checkPath(file, paths, "pass_store");
-    const passPath = yield* checkPath(file, paths, "pass_path");
-    const gpgPath = yield* checkPath(file, paths, "gpg_path");
-    const api = parseApiProfiles(file, (raw as { api?: unknown }).api, config.hosts);
-    return {
-      ...config,
-      api,
-      ...(passStore === undefined ? {} : { passStore }),
-      ...(passPath === undefined ? {} : { passPath }),
-      ...(gpgPath === undefined ? {} : { gpgPath }),
-    };
+    return { ...config, api: parseApiProfiles(file, (raw as { api?: unknown }).api, config.hosts) };
   });
