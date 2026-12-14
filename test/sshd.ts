@@ -61,7 +61,12 @@ const listening = (port: number) =>
 
 const keygen = (file: string) => execFileSync("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", file]);
 
-export async function startSshd(): Promise<TestSshd> {
+export interface SshdOptions {
+  /** Environment variables sshd sets in every session (`SetEnv`), overriding HOME, PATH and the rest. */
+  readonly setEnv?: Readonly<Record<string, string>>;
+}
+
+export async function startSshd(sshdOptions: SshdOptions = {}): Promise<TestSshd> {
   const dir = await mkdtemp("/tmp/sst-sshd.");
   await chmod(dir, 0o700);
   const p = (name: string) => join(dir, name);
@@ -86,6 +91,9 @@ export async function startSshd(): Promise<TestSshd> {
       "AllowAgentForwarding yes",
       "PerSourcePenalties no",
       "LogLevel VERBOSE",
+      ...(sshdOptions.setEnv
+        ? [`SetEnv ${Object.entries(sshdOptions.setEnv).map(([k, v]) => `${k}=${v}`).join(" ")}`]
+        : []),
       "",
     ].join("\n"),
   );

@@ -1,0 +1,646 @@
+/**
+ * ssh_put and ssh_get as the Login user. The local test sshd stands in for the Host: its sessions get their own
+ * HOME (so backups never reach the real home folder) and a PATH that starts with a folder of fake programs, which a
+ * test can switch to slow mode to make a transfer time out.
+ */
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
+import { startSshd, type TestSshd } from "./sshd.ts";
+
+let sshd: TestSshd;
+/** The Host's files: its HOME, a folder of fake programs, and a folder the tests write to. */
+let hostDir: string;
+let hostHome: string;
+let fakeBin: string;
+/** The Host's TMPDIR, where ssh_put keeps its private folder. */
+let hostTmp: string;
+let remote: string;
+
+/**
+ * While this file exists, a fake program sleeps before running the real one when a line names it alone, or names it
+ * with the file on its stdin (`sha256sum /path`).
+ */
+const slowFlag = () => join(fakeBin, "slow");
+
+beforeAll(async () => {
+  hostDir = await mkdtemp("/tmp/sst-host.");
+  hostHome = join(hostDir, "home");
+  fakeBin = join(hostDir, "bin");
+  hostTmp = join(hostDir, "tmp");
+  await mkdir(hostHome);
+  await mkdir(fakeBin);
+  await mkdir(hostTmp);
+  // sha256sum and cat sleep while the flag file names them, so a test can stop a transfer half way.
+  for (const name of ["sha256sum", "cat"]) {
+    await writeFile(
+      join(fakeBin, name),
+      [
+        "#!/bin/sh",
+        `if [ -f ${slowFlag()} ]; then`,
+        "  in=$(readlink /proc/$$/fd/0 2>/dev/null)",
+        `  if grep -qxF "${name}" ${slowFlag()} || grep -qxF "${name} $in" ${slowFlag()}; then sleep 10; fi`,
+        "fi",
+        `exec /usr/bin/${name} "$@"`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+  }
+  sshd = await startSshd({ setEnv: { HOME: hostHome, PATH: `${fakeBin}:/usr/bin:/bin`, TMPDIR: hostTmp } });
+});
+afterAll(async () => {
+  await sshd?.stop();
+  await rm(hostDir, { recursive: true, force: true });
+});
+
+let fixture: Fixture | undefined;
+afterEach(async () => {
+  await fixture?.close();
+  fixture = undefined;
+  await rm(slowFlag(), { force: true });
+  await rm(join(hostHome, ".ssh-secrets-mcp-backups"), { recursive: true, force: true });
+  for (const name of await readdir(hostTmp)) await rm(join(hostTmp, name), { recursive: true, force: true });
+  if (remote) await rm(remote, { recursive: true, force: true });
+});
+
+/** The current user's primary group: the group of files the local test sshd's Login user creates. */
+const group = execFileSync("id", ["-gn"], { encoding: "utf8" }).trim();
+
+const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+
+/** An MCP server with an open Connection to `vm1`, and a fresh, empty remote folder. */
+const connected = async (options: Partial<FixtureOptions> = {}) => {
+  remote = await mkdtemp(join(hostDir, "files-"));
+  fixture = await startFixture({
+    config: "hosts:\n  vm1: { sudo: false }\n",
+    sshConfig: sshd.hostBlock("vm1"),
+    ...options,
+  });
+  const result = await fixture.callTool("ssh_connect", { host: "vm1", address: sshd.address });
+  expect(textOf(result)).toMatch(/^Connected/);
+  return fixture;
+};
+
+describe("ssh_put", () => {
+  test("uploads a new file with mode 0644, showing paths, size and SHA-256 but not the contents", async () => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "app.conf"), "secret-looking contents\n");
+    const target = join(remote, "app.conf");
+
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "app.conf", remote_path: target });
+
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe(
+      `Uploaded ${join(f.workDir, "app.conf")} to vm1:${target} as ${sshd.user}.\n` +
+        `Size: 24 bytes. SHA-256: ${sha256("secret-looking contents\n")} (checked on the Host).\n` +
+        "New file, mode 0644.",
+    );
+    expect(await readFile(target, "utf8")).toBe("secret-looking contents\n");
+    expect((await stat(target)).mode & 0o7777).toBe(0o644);
+  });
+});
+
+/** The only backup the Host has: its path below `~/.ssh-secrets-mcp-backups/<timestamp>/`, and that timestamp. */
+const onlyBackup = async () => {
+  const root = join(hostHome, ".ssh-secrets-mcp-backups");
+  const stamps = await readdir(root);
+  expect(stamps).toHaveLength(1);
+  return { stamp: stamps[0]!, dir: join(root, stamps[0]!) };
+};
+
+describe("ssh_put over an existing file", () => {
+  test("backs it up, overwrites it in place keeping inode and mode, and checks the SHA-256", async () => {
+    const f = await connected();
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await chmod(target, 0o640);
+    const before = await stat(target);
+    await writeFile(join(f.workDir, "app.conf"), "new contents\n");
+
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "app.conf", remote_path: target });
+
+    expect(result.isError).toBeFalsy();
+    const { stamp, dir } = await onlyBackup();
+    expect(stamp).toMatch(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z$/);
+    const backup = join(dir, target);
+    expect(textOf(result)).toBe(
+      `Uploaded ${join(f.workDir, "app.conf")} to vm1:${target} as ${sshd.user}.\n` +
+        `Size: 13 bytes. SHA-256: ${sha256("new contents\n")} (checked on the Host).\n` +
+        `Backup of the old file: ${backup}. The file kept its owner ${sshd.user}, group ${group}, mode 0640.`,
+    );
+    const after = await stat(target);
+    expect(await readFile(target, "utf8")).toBe("new contents\n");
+    expect(after.ino).toBe(before.ino);
+    expect(after.mode & 0o7777).toBe(0o640);
+    expect(await readFile(backup, "utf8")).toBe("old\n");
+    expect((await stat(backup)).mode & 0o7777).toBe(0o640);
+  });
+
+  test("with mode fails without writing, naming the file's owner, group and mode", async () => {
+    const f = await connected();
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await chmod(target, 0o600);
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "app.conf", remote_path: target, mode: "0644" });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `ssh_put to vm1:${target} failed: REFUSED: ${target} exists (owner ${sshd.user}, group ${group}, mode 0600). ` +
+        "mode is only for a new file: an existing file keeps its owner, group and mode. Nothing was written; leave out mode to overwrite it.",
+    );
+    expect(await readFile(target, "utf8")).toBe("old\n");
+    expect(existsSync(join(hostHome, ".ssh-secrets-mcp-backups"))).toBe(false);
+  });
+});
+
+describe("ssh_put refuses on the Host", () => {
+  test("a remote symlink, naming the real path", async () => {
+    const f = await connected();
+    await writeFile(join(remote, "real.conf"), "old\n");
+    await symlink(join(remote, "real.conf"), join(remote, "link.conf"));
+    await writeFile(join(f.workDir, "a"), "new\n");
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "a", remote_path: join(remote, "link.conf") });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `ssh_put to vm1:${join(remote, "link.conf")} failed: REFUSED: ${join(remote, "link.conf")} is a symlink to ${join(remote, "real.conf")}. Give the real path.`,
+    );
+    expect(await readFile(join(remote, "real.conf"), "utf8")).toBe("old\n");
+  });
+
+  test("a missing remote folder, which it does not create", async () => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "a"), "new\n");
+    const target = join(remote, "missing", "a");
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "a", remote_path: target });
+    expect(textOf(result)).toBe(
+      `ssh_put to vm1:${target} failed: The remote folder ${join(remote, "missing")} does not exist; ssh_put does not create folders.`,
+    );
+    expect(existsSync(join(remote, "missing"))).toBe(false);
+  });
+
+  test("a remote directory, suggesting ssh_run with tar", async () => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "a"), "new\n");
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "a", remote_path: remote });
+    expect(textOf(result)).toBe(
+      `ssh_put to vm1:${remote} failed: ${remote} is a directory. File transfers copy single files only: pack a folder into an archive with ssh_run and tar.`,
+    );
+  });
+
+  test("a remote FIFO", async () => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "a"), "new\n");
+    const fifo = join(remote, "fifo");
+    execFileSync("mkfifo", [fifo]);
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "a", remote_path: fifo });
+    expect(textOf(result)).toBe(`ssh_put to vm1:${fifo} failed: REFUSED: ${fifo} is not a regular file (a FIFO, device or socket).`);
+  });
+
+  test("a relative remote path, without touching the Host", async () => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "a"), "new\n");
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "a", remote_path: "etc/a" });
+    expect(textOf(result)).toBe("The remote path 'etc/a' must be absolute.");
+  });
+});
+
+describe("ssh_put refuses local files that are not regular files", () => {
+  test("a local directory, suggesting ssh_run with tar", async () => {
+    const f = await connected();
+    await mkdir(join(f.workDir, "dir"));
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "dir", remote_path: join(remote, "a") });
+    expect(textOf(result)).toBe(
+      `${join(f.workDir, "dir")} is a directory. File transfers copy single files only: pack a folder into an archive with ssh_run and tar.`,
+    );
+  });
+
+  test("a local symlink, even to a file inside the working directory", async () => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "real"), "x");
+    await symlink(join(f.workDir, "real"), join(f.workDir, "link"));
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "link", remote_path: join(remote, "a") });
+    expect(textOf(result)).toBe(
+      `REFUSED: ${join(f.workDir, "link")} is a symlink; file transfers do not follow it. Give the real path.`,
+    );
+    expect(await readdir(remote)).toEqual([]);
+  });
+
+  test("a local FIFO", async () => {
+    const f = await connected();
+    execFileSync("mkfifo", [join(f.workDir, "fifo")]);
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "fifo", remote_path: join(remote, "a") });
+    expect(textOf(result)).toBe(`REFUSED: ${join(f.workDir, "fifo")} is not a regular file (a FIFO, device or socket).`);
+  });
+
+  test("a file over 100 MB, before anything reaches the Host", async () => {
+    const f = await connected();
+    const big = join(f.workDir, "big");
+    await writeFile(big, "");
+    await truncate(big, 100 * 1024 * 1024 + 1);
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "big", remote_path: join(remote, "big") });
+    expect(textOf(result)).toBe(
+      `${big} is 104857601 bytes, over the 100 MB limit of ssh_put. Split or compress it and upload the parts.`,
+    );
+    expect(await readdir(remote)).toEqual([]);
+  });
+
+  test("a file of exactly 100 MB is uploaded", async () => {
+    const f = await connected();
+    const big = join(f.workDir, "big");
+    await writeFile(big, "");
+    await truncate(big, 100 * 1024 * 1024);
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "big", remote_path: join(remote, "big") });
+    expect(result.isError).toBeFalsy();
+    expect((await stat(join(remote, "big"))).size).toBe(100 * 1024 * 1024);
+  }, 60_000);
+});
+
+/** Each tool, called with a local path; the remote side is valid, so only the local path can be refused. */
+const transferWith = async (f: Fixture, tool: "ssh_put" | "ssh_get", localPath: string) => {
+  const remoteFile = join(remote, "remote.txt");
+  await writeFile(remoteFile, "remote\n");
+  return tool === "ssh_put"
+    ? f.callTool("ssh_put", { host: "vm1", local_path: localPath, remote_path: join(remote, "uploaded") })
+    : f.callTool("ssh_get", { host: "vm1", remote_path: remoteFile, local_path: localPath });
+};
+
+describe.each(["ssh_put", "ssh_get"] as const)("%s local path rules", (tool) => {
+  /** Creates the file for ssh_put to read; ssh_get gets a path with no file yet. */
+  const prepare = async (file: string) => {
+    if (tool === "ssh_put") await writeFile(file, "local\n");
+  };
+
+  test("a path that leaves the working directory", async () => {
+    const f = await connected();
+    await prepare(join(f.dir, "outside"));
+    const result = await transferWith(f, tool, "../outside");
+    expect(textOf(result)).toBe(
+      `REFUSED: local path '../outside': it resolves to ${join(f.dir, "outside")}, outside the working directory ${f.workDir}.`,
+    );
+    expect(existsSync(join(remote, "uploaded"))).toBe(false);
+  });
+
+  test("a path through a symlinked folder that points outside the working directory", async () => {
+    const f = await connected();
+    await mkdir(join(f.dir, "elsewhere"));
+    await prepare(join(f.dir, "elsewhere", "file"));
+    await symlink(join(f.dir, "elsewhere"), join(f.workDir, "linked"));
+    const result = await transferWith(f, tool, "linked/file");
+    expect(textOf(result)).toBe(
+      `REFUSED: local path 'linked/file': it resolves to ${join(f.dir, "elsewhere", "file")}, outside the working directory ${f.workDir}.`,
+    );
+  });
+
+  test("a path through a symlinked folder inside the working directory is followed", async () => {
+    const f = await connected();
+    await mkdir(join(f.workDir, "real"));
+    await prepare(join(f.workDir, "real", "file"));
+    await symlink(join(f.workDir, "real"), join(f.workDir, "linked"));
+    const result = await transferWith(f, tool, "linked/file");
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toContain(join(f.workDir, "real", "file"));
+  });
+
+  test.each([".claude", ".pi", ".Claude"])("a path through a %s folder", async (folder) => {
+    const f = await connected();
+    await mkdir(join(f.workDir, folder));
+    await prepare(join(f.workDir, folder, "settings.json"));
+    const result = await transferWith(f, tool, `${folder}/settings.json`);
+    expect(textOf(result)).toBe(
+      `REFUSED: local path '${folder}/settings.json': ${join(f.workDir, folder, "settings.json")} goes through a ${folder} folder; a file there could change the harness's approvals or add an MCP server.`,
+    );
+  });
+
+  test("a file named .mcp.json", async () => {
+    const f = await connected();
+    await prepare(join(f.workDir, ".mcp.json"));
+    const result = await transferWith(f, tool, ".mcp.json");
+    expect(textOf(result)).toBe(
+      `REFUSED: local path '.mcp.json': ${join(f.workDir, ".mcp.json")} is a .mcp.json file; it could add an MCP server to the harness.`,
+    );
+  });
+
+  test("a symlinked folder that leads into a .claude folder", async () => {
+    const f = await connected();
+    await mkdir(join(f.workDir, ".claude"));
+    await prepare(join(f.workDir, ".claude", "settings.json"));
+    await symlink(join(f.workDir, ".claude"), join(f.workDir, "innocent"));
+    const result = await transferWith(f, tool, "innocent/settings.json");
+    expect(textOf(result)).toBe(
+      `REFUSED: local path 'innocent/settings.json': ${join(f.workDir, ".claude", "settings.json")} goes through a .claude folder; a file there could change the harness's approvals or add an MCP server.`,
+    );
+  });
+
+  // The working directory is the fixture's folder, so the home folder, the pass store, the control socket folder
+  // and the config folder are all inside it.
+  const wide = { workDir: (dir: string) => dir };
+
+  test("~/.claude.json", async () => {
+    const f = await connected(wide);
+    await prepare(join(f.home, ".claude.json"));
+    const result = await transferWith(f, tool, "home/.claude.json");
+    expect(textOf(result)).toBe(
+      `REFUSED: local path 'home/.claude.json': ${join(f.home, ".claude.json")} is ~/.claude.json; it could change the harness's approvals or add an MCP server.`,
+    );
+  });
+
+  test.each([
+    ["~/.ssh", (f: Fixture) => join(f.home, ".ssh")],
+    ["~/.gnupg", (f: Fixture) => join(f.home, ".gnupg")],
+    ["~/.config/ssh-secrets-mcp", (f: Fixture) => join(f.home, ".config", "ssh-secrets-mcp")],
+    ["the pass store", (f: Fixture) => join(f.dir, "password-store")],
+    ["the control socket folder", (f: Fixture) => f.controlDir],
+    ["the config file's folder", (f: Fixture) => join(f.dir, "config")],
+  ])("a path inside %s", async (_name, folderOf) => {
+    const f = await connected(wide);
+    const folder = folderOf(f);
+    await mkdir(folder, { recursive: true });
+    await prepare(join(folder, "file"));
+    const result = await transferWith(f, tool, join(folder, "file").slice(f.dir.length + 1));
+    expect(textOf(result)).toBe(
+      `REFUSED: local path '${join(folder, "file").slice(f.dir.length + 1)}': ${join(folder, "file")} is inside ${folder}, which file transfers never touch.`,
+    );
+  });
+
+  test("the folders of pass_path and gpg_path", async () => {
+    const f = await connected({
+      ...wide,
+      // The config file needs absolute paths, known only once the fixture's folder exists.
+      beforeStart: async ({ controlDir }) => {
+        const dir = dirname(controlDir);
+        await mkdir(join(dir, "passbin"));
+        await mkdir(join(dir, "gpgbin"));
+        await writeFile(join(dir, "passbin", "pass"), "#!/bin/sh\n", { mode: 0o755 });
+        await writeFile(join(dir, "gpgbin", "gpg"), "#!/bin/sh\n", { mode: 0o755 });
+        await writeFile(
+          join(dir, "config", "config.yaml"),
+          `hosts:\n  vm1: { sudo: false }\npass_path: ${join(dir, "passbin", "pass")}\ngpg_path: ${join(dir, "gpgbin", "gpg")}\n`,
+        );
+      },
+    });
+    for (const name of ["passbin", "gpgbin"]) {
+      await prepare(join(f.dir, name, "file"));
+      const result = await transferWith(f, tool, `${name}/file`);
+      expect(textOf(result)).toBe(
+        `REFUSED: local path '${name}/file': ${join(f.dir, name, "file")} is inside ${join(f.dir, name)}, which file transfers never touch.`,
+      );
+    }
+  });
+});
+
+describe("ssh_get", () => {
+  test("downloads a file, showing paths, size and SHA-256 but not the contents", async () => {
+    const f = await connected();
+    const source = join(remote, "app.log");
+    await writeFile(source, "line one\nline two\n");
+    const result = await f.callTool("ssh_get", { host: "vm1", remote_path: source, local_path: "app.log" });
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe(
+      `Downloaded vm1:${source} as ${sshd.user} to ${join(f.workDir, "app.log")}.\n` +
+        `Size: 18 bytes. SHA-256: ${sha256("line one\nline two\n")}.`,
+    );
+    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("line one\nline two\n");
+    expect(await readdir(f.workDir)).toEqual(["app.log"]);
+  });
+
+  test("refuses an existing local file without overwrite: true, and replaces it with it", async () => {
+    const f = await connected();
+    const source = join(remote, "app.log");
+    await writeFile(source, "new\n");
+    await writeFile(join(f.workDir, "app.log"), "old\n");
+
+    const refused = await f.callTool("ssh_get", { host: "vm1", remote_path: source, local_path: "app.log" });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toBe(
+      `The local file ${join(f.workDir, "app.log")} exists. Set overwrite: true to replace it. Nothing was downloaded.`,
+    );
+    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("old\n");
+
+    const replaced = await f.callTool("ssh_get", { host: "vm1", remote_path: source, local_path: "app.log", overwrite: true });
+    expect(replaced.isError).toBeFalsy();
+    expect(textOf(replaced)).toBe(
+      `Downloaded vm1:${source} as ${sshd.user} to ${join(f.workDir, "app.log")}, replacing the local file.\n` +
+        `Size: 4 bytes. SHA-256: ${sha256("new\n")}.`,
+    );
+    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("new\n");
+  });
+
+  test("refuses a local symlink or directory in the way, even with overwrite: true", async () => {
+    const f = await connected();
+    await writeFile(join(remote, "a"), "x");
+    await writeFile(join(f.workDir, "real"), "keep\n");
+    await symlink(join(f.workDir, "real"), join(f.workDir, "link"));
+    await mkdir(join(f.workDir, "dir"));
+    const viaLink = await f.callTool("ssh_get", { host: "vm1", remote_path: join(remote, "a"), local_path: "link", overwrite: true });
+    expect(textOf(viaLink)).toBe(`REFUSED: ${join(f.workDir, "link")} is a symlink; file transfers do not follow it. Give the real path.`);
+    const intoDir = await f.callTool("ssh_get", { host: "vm1", remote_path: join(remote, "a"), local_path: "dir", overwrite: true });
+    expect(textOf(intoDir)).toMatch(/is a directory\. File transfers copy single files only/);
+    expect(await readFile(join(f.workDir, "real"), "utf8")).toBe("keep\n");
+  });
+
+  test("does not create a missing local folder", async () => {
+    const f = await connected();
+    await writeFile(join(remote, "a"), "x");
+    const result = await f.callTool("ssh_get", { host: "vm1", remote_path: join(remote, "a"), local_path: "missing/a" });
+    expect(textOf(result)).toBe(
+      `The local folder ${join(f.workDir, "missing")} does not exist. File transfers do not create local folders.`,
+    );
+    expect(existsSync(join(f.workDir, "missing"))).toBe(false);
+  });
+
+  test.each([
+    ["a remote directory, suggesting ssh_run with tar", () => remote, (p: string) => `${p} is a directory. File transfers copy single files only: pack a folder into an archive with ssh_run and tar, then ssh_get the archive.`],
+    ["a remote file that does not exist", () => join(remote, "nope"), (p: string) => `${p} does not exist.`],
+  ])("refuses %s, leaving the local file unchanged", async (_name, pathOf, message) => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "out"), "keep\n");
+    const path = pathOf();
+    const result = await f.callTool("ssh_get", { host: "vm1", remote_path: path, local_path: "out", overwrite: true });
+    expect(textOf(result)).toBe(`ssh_get from vm1:${path} failed: ${message(path)} The local file was not changed.`);
+    expect(await readFile(join(f.workDir, "out"), "utf8")).toBe("keep\n");
+  });
+
+  test("refuses a remote symlink, naming the real path, and a remote FIFO", async () => {
+    const f = await connected();
+    await writeFile(join(remote, "real"), "x");
+    await symlink(join(remote, "real"), join(remote, "link"));
+    execFileSync("mkfifo", [join(remote, "fifo")]);
+    const viaLink = await f.callTool("ssh_get", { host: "vm1", remote_path: join(remote, "link"), local_path: "a" });
+    expect(textOf(viaLink)).toBe(
+      `ssh_get from vm1:${join(remote, "link")} failed: REFUSED: ${join(remote, "link")} is a symlink to ${join(remote, "real")}. Give the real path. The local file was not changed.`,
+    );
+    const fifo = await f.callTool("ssh_get", { host: "vm1", remote_path: join(remote, "fifo"), local_path: "a" });
+    expect(textOf(fifo)).toBe(
+      `ssh_get from vm1:${join(remote, "fifo")} failed: REFUSED: ${join(remote, "fifo")} is not a regular file (a FIFO, device or socket). The local file was not changed.`,
+    );
+    expect(existsSync(join(f.workDir, "a"))).toBe(false);
+  });
+
+  test("refuses a remote file over 100 MB", async () => {
+    const f = await connected();
+    const big = join(remote, "big");
+    await writeFile(big, "");
+    await truncate(big, 100 * 1024 * 1024 + 1);
+    const result = await f.callTool("ssh_get", { host: "vm1", remote_path: big, local_path: "big" });
+    expect(textOf(result)).toBe(
+      `ssh_get from vm1:${big} failed: ${big} is 104857601 bytes, over the 100 MB limit of ssh_get. Split it with ssh_run (split) and get the parts. The local file was not changed.`,
+    );
+    expect(existsSync(join(f.workDir, "big"))).toBe(false);
+  });
+
+  test("a relative remote path, without touching the Host", async () => {
+    const f = await connected();
+    const result = await f.callTool("ssh_get", { host: "vm1", remote_path: "var/log/x", local_path: "x" });
+    expect(textOf(result)).toBe("The remote path 'var/log/x' must be absolute.");
+  });
+});
+
+describe.each(["ssh_put", "ssh_get"] as const)("%s without an open Connection", (tool) => {
+  test("fails and tells the agent to call ssh_connect first", async () => {
+    remote = await mkdtemp(join(hostDir, "files-"));
+    fixture = await startFixture({ config: "hosts:\n  vm1: { sudo: false }\n", sshConfig: sshd.hostBlock("vm1") });
+    if (tool === "ssh_put") await writeFile(join(fixture.workDir, "file"), "x");
+    const result = await transferWith(fixture, tool, "file");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      "No Connection to 'vm1' is open. Call ssh_connect (or ssh_connect_root for a root Login user) first.",
+    );
+  });
+});
+
+/** Make `program` sleep on the Host, for every call or only when `stdinFile` is its stdin. */
+const slow = (program: string, stdinFile?: string) =>
+  writeFile(slowFlag(), stdinFile === undefined ? `${program}\n` : `${program} ${stdinFile}\n`);
+
+/** Wait until `check` passes, for at most 10 s. */
+const eventually = async (check: () => Promise<void>) => {
+  for (let i = 0; ; i++) {
+    try {
+      return await check();
+    } catch (error) {
+      if (i >= 100) throw error;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+};
+
+const fast = { transferTimeoutMs: 1500 };
+
+/** No stopped ssh_put script is still running on the Host: the slowed fake program would still be waiting. */
+const noScriptLeft = () => expect(spawnSync("pgrep", ["-f", "-a", fakeBin], { encoding: "utf8" }).stdout.trim()).toBe("");
+
+describe("ssh_put stopped half way", () => {
+  test("on timeout, restores the backup of an existing file, in place", async () => {
+    const f = await connected(fast);
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    const inode = (await stat(target)).ino;
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    // The SHA-256 check of the written file hangs: the file has been overwritten by then.
+    await slow("sha256sum", target);
+
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "app.conf", remote_path: target });
+
+    expect(result.isError).toBe(true);
+    const backup = join((await onlyBackup()).dir, target);
+    expect(textOf(result)).toBe(`ssh_put to vm1:${target} timed out after 1.5 s. Restored ${target} from the backup ${backup}.`);
+    expect(await readFile(target, "utf8")).toBe("old\n");
+    expect((await stat(target)).ino).toBe(inode);
+    expect(await readdir(hostTmp)).toEqual([]);
+    noScriptLeft();
+  });
+
+  test("on timeout, removes a new file", async () => {
+    const f = await connected(fast);
+    const target = join(remote, "new.conf");
+    await writeFile(join(f.workDir, "new.conf"), "new\n");
+    await slow("sha256sum", target);
+
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "new.conf", remote_path: target });
+
+    expect(textOf(result)).toBe(`ssh_put to vm1:${target} timed out after 1.5 s. Removed the new file ${target}.`);
+    expect(existsSync(target)).toBe(false);
+    expect(await readdir(hostTmp)).toEqual([]);
+    noScriptLeft();
+  });
+
+  test("on timeout during the upload, leaves the remote file unchanged", async () => {
+    const f = await connected(fast);
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    await slow("cat");
+
+    const result = await f.callTool("ssh_put", { host: "vm1", local_path: "app.conf", remote_path: target });
+
+    expect(textOf(result)).toBe(`ssh_put to vm1:${target} timed out after 1.5 s. ${target} was not changed.`);
+    expect(await readFile(target, "utf8")).toBe("old\n");
+    expect(existsSync(join(hostHome, ".ssh-secrets-mcp-backups"))).toBe(false);
+  });
+
+  test("when the tool call is aborted, restores the backup of an existing file", async () => {
+    const f = await connected();
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    await slow("sha256sum", target);
+
+    const abort = new AbortController();
+    const call = f.callTool("ssh_put", { host: "vm1", local_path: "app.conf", remote_path: target }, abort.signal);
+    await eventually(async () => expect(await readFile(target, "utf8")).toBe("new\n"));
+    abort.abort();
+    await expect(call).rejects.toThrow();
+
+    await eventually(async () => {
+      expect(await readFile(target, "utf8")).toBe("old\n");
+      expect(await readdir(hostTmp)).toEqual([]);
+    });
+    noScriptLeft();
+  });
+});
+
+describe("ssh_get stopped half way", () => {
+  test("on timeout, leaves the local file unchanged", async () => {
+    const f = await connected(fast);
+    await writeFile(join(remote, "app.log"), "new\n");
+    await writeFile(join(f.workDir, "app.log"), "old\n");
+    await slow("cat");
+
+    const result = await f.callTool("ssh_get", {
+      host: "vm1",
+      remote_path: join(remote, "app.log"),
+      local_path: "app.log",
+      overwrite: true,
+    });
+
+    expect(textOf(result)).toBe(`ssh_get from vm1:${join(remote, "app.log")} timed out after 1.5 s. The local file was not changed.`);
+    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("old\n");
+    expect(await readdir(f.workDir)).toEqual(["app.log"]);
+  });
+
+  test("when the tool call is aborted, leaves the local file unchanged", async () => {
+    const f = await connected();
+    await writeFile(join(remote, "app.log"), "new\n");
+    await writeFile(join(f.workDir, "app.log"), "old\n");
+    await slow("cat");
+
+    const abort = new AbortController();
+    const call = f.callTool(
+      "ssh_get",
+      { host: "vm1", remote_path: join(remote, "app.log"), local_path: "app.log", overwrite: true },
+      abort.signal,
+    );
+    setTimeout(() => abort.abort(), 500);
+    await expect(call).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 500));
+    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("old\n");
+    expect(await readdir(f.workDir)).toEqual(["app.log"]);
+  });
+});
