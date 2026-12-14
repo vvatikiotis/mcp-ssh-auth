@@ -342,8 +342,15 @@ Approved by the Operator on 2026-12-15. Changes the `Include` rule in "Config fi
   Example: `Include ../shared/config` fails the check.
 - **Given** a glob part (one holding `*`, `?` or a bracket set) is matched against a folder that holds a name with a byte outside ASCII (an accented letter, or a name that is not valid UTF-8) **Then** the check fails the same way: ssh may match such names differently.
   Example: `Include conf.d/*.conf` with `~/.ssh/conf.d/café.conf` present fails the check.
+- ssh's glob differs between platforms: on Linux OpenSSH uses its own copy of OpenBSD's, and on macOS it may use the system's. The check therefore accepts only globs that every glob reads the same way. **Given** a glob that is not one of these **Then** the check fails the same way. An accepted glob:
+  - has its glob characters (`*`, `?`, `[`) in the last part of the path only;
+  - holds only ASCII letters, digits, `.`, `_`, `-`, `*`, `?`, and bracket sets listing ASCII letters and digits only (no ranges such as `[a-z]`, no `!` or `^` negation);
+  - holds no `**`, does not start its last part with `.`, and does not end with `/`;
+  - is not under a home folder whose path holds `*`, `?`, `[`, a backslash, or a character outside ASCII.
+  Example: `Include conf.d/*.conf` and `Include conf.d/host-[ab]?.conf` are accepted; `Include */config`, `Include conf.d/[a-c].conf`, `Include conf.d/[!a].conf` and `Include conf.d/.*` fail the check.
+- **Given** an accepted glob matches a folder **Then** the check fails the same way: ssh may read a folder differently on another platform.
 - An `Include` argument with `%` tokens, environment variables (`${…}`) or `~user` is still not expanded by the check; the rules above do not apply to it.
-- Unchanged: a plain path, or a glob of `*`, `?` and simple bracket sets over ASCII names, is checked as today.
+- Unchanged: a plain path, or an accepted glob matching only files, is checked as today.
 
 ### Release check: harness setup
 
