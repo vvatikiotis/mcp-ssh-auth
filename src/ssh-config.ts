@@ -12,7 +12,7 @@ const SSH_G_TIMEOUT_MS = 10_000;
 export interface SshConfigOptions {
   /** An ssh config file passed with `-F`. Unset: ssh reads its usual files. */
   readonly file?: string;
-  /** The file scanned for `User` and `IdentityFile` lines: `file`, or `~/.ssh/config`. */
+  /** The file scanned for `User` and `IdentityFile` lines, with the files it includes: `file`, or `~/.ssh/config`. */
   readonly scannedFile: string;
   /** The local username, which ssh falls back to when no `User` is set. */
   readonly localUser: string;
@@ -60,55 +60,113 @@ const jumpHostsOf = (proxyJump: string | undefined): string[] =>
       return target.split(":").length === 2 ? target.slice(0, target.lastIndexOf(":")) : target;
     });
 
-/** Run `ssh -G` for one alias. */
+/** What `ssh -G` printed: the options on stdout, and on stderr its debug output, which names each file it included. */
+interface SshGOutput {
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/**
+ * Run `ssh -G` for one alias. With `-vvv` ssh names each file it includes (`debug3: … Including file …`), with the
+ * path as ssh expanded it: globs, `~`, paths relative to `~/.ssh`, tokens and environment variables.
+ */
 const sshG = (alias: string, options: SshConfigOptions) =>
-  Effect.callback<string, SshResolveError>((resume, signal) => {
-    const args = [...(options.file === undefined ? [] : ["-F", options.file]), "-G", "--", alias];
+  Effect.callback<SshGOutput, SshResolveError>((resume, signal) => {
+    const args = [...(options.file === undefined ? [] : ["-F", options.file]), "-vvv", "-G", "--", alias];
     execFile(
       SSH_BIN,
       args,
       { env: { ...process.env, PATH: SAFE_PATH }, timeout: SSH_G_TIMEOUT_MS, signal },
       (error, stdout, stderr) => {
-        if (!error) return resume(Effect.succeed(stdout));
+        if (!error) return resume(Effect.succeed({ stdout, stderr }));
         const reason = stderr
           .split("\n")
           .map((line) => line.trim())
-          .filter((line) => line !== "" && !line.startsWith("Pseudo-terminal will not be allocated"))
+          .filter((line) => line !== "" && !line.startsWith("debug"))
+          .filter((line) => !line.startsWith("Pseudo-terminal will not be allocated"))
           .join("; ");
         resume(Effect.fail(new SshResolveError({ message: `ssh -G cannot resolve '${alias}': ${reason || error.message}` })));
       },
     );
   });
 
-/**
- * True if a `Host`/`Match` block naming the alias sets the keyword (uncommented). With
- * `includeWildcard`, `Host *` blocks count too. Lines before the first block never count.
- */
-const blockSets = (configText: string, alias: string, keyword: string, includeWildcard: boolean): boolean => {
-  const setting = new RegExp(`^${keyword}\\s+\\S`, "i");
-  let inBlock = false;
-  for (const line of configText.split("\n")) {
-    const text = line.replace(/#.*/, "").trim();
-    const header = text.match(/^(Host|Match)\s+(.+)$/i);
-    if (header) {
-      const tokens = (header[2] ?? "").split(/\s+/);
-      const wildcard = includeWildcard && header[1]?.toLowerCase() === "host" && tokens.includes("*");
-      inBlock = tokens.includes(alias) || wildcard;
-    } else if (inBlock && setting.test(text)) {
-      return true;
-    }
-  }
-  return false;
-};
+/** One file that ssh included, from its debug output. */
+interface Inclusion {
+  /** The including file, as ssh names it (cut to 200 bytes). */
+  readonly parent: string;
+  /** The line of the `Include` in the including file. */
+  readonly line: number;
+  readonly file: string;
+  /** The depth of the including file: 0 for the config file itself. */
+  readonly depth: number;
+  /** The `Include` is in a block that does not apply to the alias, so nothing in the file applies to it. */
+  readonly parseOnly: boolean;
+}
 
-const readScanned = (file: string) =>
-  Effect.promise(() => readFile(file, "utf8").catch(() => ""));
+/** The files ssh included, in the order it read them: depth first, each glob's files in lexical order. */
+const inclusionsOf = (stderr: string): Inclusion[] =>
+  [...stderr.matchAll(/^debug3: (.+) line (\d+): Including file (.+) depth (\d+)( \(parse only\))?$/gm)].map((m) => ({
+    parent: m[1]!,
+    line: Number(m[2]),
+    file: m[3]!,
+    depth: Number(m[4]),
+    parseOnly: m[5] !== undefined,
+  }));
+
+/** Whether ssh's name of an including file is this file; ssh cuts the name to 200 bytes. */
+const namesFile = (parent: string, file: string): boolean =>
+  parent === file || (Buffer.byteLength(parent) >= 197 && file.startsWith(parent.replace(/\uFFFD$/, "")));
+
+const readConfigFile = (file: string) => Effect.promise(() => readFile(file, "utf8").catch(() => ""));
+
+/**
+ * True if a `Host`/`Match` block naming the alias sets the keyword (uncommented). With `includeWildcard`, `Host *`
+ * blocks count too. Lines before the first block never count. Each `Include` is followed as ssh followed it
+ * (`inclusions`): the lines of an included file before its first `Host`/`Match` belong to the block holding the
+ * `Include`, a `Host`/`Match` line in it starts a block that ends with that file, and nothing counts in a file that ssh
+ * included from a block that does not apply to the alias.
+ */
+const blockSets = (
+  scannedFile: string,
+  inclusions: ReadonlyArray<Inclusion>,
+  alias: string,
+  keyword: string,
+  includeWildcard: boolean,
+): Effect.Effect<boolean> => {
+  const setting = new RegExp(`^${keyword}\\s+\\S`, "i");
+  let next = 0;
+  const scan = (file: string, depth: number, inherited: boolean, parseOnly: boolean): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      let inBlock = inherited;
+      for (const [index, line] of (yield* readConfigFile(file)).split("\n").entries()) {
+        const text = line.replace(/#.*/, "").trim();
+        const header = text.match(/^(Host|Match)\s+(.+)$/i);
+        if (header) {
+          const tokens = (header[2] ?? "").split(/\s+/);
+          const wildcard = includeWildcard && header[1]?.toLowerCase() === "host" && tokens.includes("*");
+          inBlock = !parseOnly && (tokens.includes(alias) || wildcard);
+        } else if (/^Include\s/i.test(text)) {
+          // ssh's files for this Include come next; each is scanned, so that the next Include finds its own files.
+          const fromHere = (inc: Inclusion | undefined): inc is Inclusion =>
+            inc?.depth === depth && inc.line === index + 1 && namesFile(inc.parent, file);
+          for (let inc = inclusions[next]; fromHere(inc); inc = inclusions[next]) {
+            next++;
+            if (yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly)) return true;
+          }
+        } else if (inBlock && setting.test(text)) {
+          return true;
+        }
+      }
+      return false;
+    });
+  return scan(scannedFile, 0, false, false);
+};
 
 /** Resolve an alias with `ssh -G`, and read what its ssh config block sets. */
 export const resolveHost = (alias: string, options: SshConfigOptions): Effect.Effect<ResolvedHost, SshResolveError> =>
   Effect.gen(function* () {
-    const out = yield* sshG(alias, options);
-    const configText = yield* readScanned(options.scannedFile);
+    const { stdout: out, stderr } = yield* sshG(alias, options);
+    const inclusions = inclusionsOf(stderr);
     const loginUser = valueOf(out, "user") ?? "";
     const proxyJump = valueOf(out, "proxyjump");
     const via = proxyJump ?? valueOf(out, "proxycommand");
@@ -119,7 +177,8 @@ export const resolveHost = (alias: string, options: SshConfigOptions): Effect.Ef
       hostname,
       route: via === undefined ? { address } : { address, via },
       jumpHosts: jumpHostsOf(proxyJump),
-      explicitUser: loginUser !== options.localUser || blockSets(configText, alias, "User", true),
-      keyOnly: blockSets(configText, alias, "IdentityFile", false),
+      explicitUser:
+        loginUser !== options.localUser || (yield* blockSets(options.scannedFile, inclusions, alias, "User", true)),
+      keyOnly: yield* blockSets(options.scannedFile, inclusions, alias, "IdentityFile", false),
     };
   });

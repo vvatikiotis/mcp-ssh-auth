@@ -1,7 +1,8 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { homedir, tmpdir, userInfo } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type Fixture, startFixture, textOf } from "./fixture.ts";
 
 let fixture: Fixture | undefined;
@@ -234,6 +235,130 @@ describe("ssh_hosts", () => {
     });
     const [vm8] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
     expect(vm8).toMatchObject({ pass_entry: "ambiguous", pass_entries: ["vm8/egov", "work/vm8/egov"] });
+  });
+});
+
+describe("ssh_hosts follows Include in ~/.ssh/config", () => {
+  const me = userInfo().username;
+  let inc: string;
+  beforeEach(async () => {
+    inc = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-include-"));
+  });
+  afterEach(async () => {
+    await rm(inc, { recursive: true, force: true });
+  });
+  /** Writes the files into the include folder; names may have subfolders. */
+  const files = async (contents: Record<string, string>) => {
+    for (const [name, text] of Object.entries(contents)) {
+      await mkdir(dirname(join(inc, name)), { recursive: true });
+      await writeFile(join(inc, name), text);
+    }
+  };
+  const vm8 = "Host vm8\n  HostName 10.1.2.3\n";
+  /** vm8 has a pass entry, so its login method is key-only only when its own Host block sets IdentityFile. */
+  const listVm8 = async (sshConfig: string) => {
+    fixture = await startFixture({ config: "hosts:\n  vm8: { sudo: false }\n", sshConfig, passEntries: [`vm8/${me}`] });
+    const [entry] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
+    return entry;
+  };
+
+  test("a User set only in a file included in the alias's Host block is explicit", async () => {
+    await files({ "user.conf": `User ${me}\n` });
+    const entry = await listVm8(`${vm8}  Include ${inc}/user.conf\n`);
+    expect(entry).toMatchObject({ host: "vm8", login_user: me, login_method: "keys then password" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  test("a User in a Host * block of an included file is explicit", async () => {
+    await files({ "all.conf": `Host *\n  User ${me}\n` });
+    const entry = await listVm8(`Include ${inc}/all.conf\n${vm8}`);
+    expect(entry).toMatchObject({ login_user: me });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  test("an IdentityFile from an Include inside the alias's Host block makes it key-only", async () => {
+    await files({ "key.conf": "IdentityFile ~/.ssh/id_vm8\n" });
+    expect(await listVm8(`${vm8}  User ${me}\n  Include ${inc}/key.conf\n`)).toMatchObject({ login_method: "key-only" });
+  });
+
+  test("a Host block for the alias in a file included at the top level is its own block", async () => {
+    await files({ "hosts.conf": `${vm8}  User ${me}\n  IdentityFile ~/.ssh/id_vm8\n` });
+    const entry = await listVm8(`Include ${inc}/hosts.conf\n`);
+    expect(entry).toMatchObject({ login_user: me, address: "10.1.2.3:22", login_method: "key-only" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  test("lines before the first Host of a file included at the top level are not the alias's own block", async () => {
+    await files({ "global.conf": `User ${me}\nIdentityFile ~/.ssh/id_all\n` });
+    const entry = await listVm8(`Include ${inc}/global.conf\n${vm8}`);
+    expect(entry).toMatchObject({ problem: expect.stringMatching(/^~\/\.ssh\/config sets no User for 'vm8'\./) });
+  });
+
+  test("a glob Include follows every matching file", async () => {
+    await files({
+      "conf.d/10-user.conf": `Host vm8\n  User ${me}\n`,
+      "conf.d/20-key.conf": "Host vm8\n  IdentityFile ~/.ssh/id_vm8\n",
+    });
+    const entry = await listVm8(`Include ${inc}/conf.d/*.conf\n${vm8}`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  // ssh reads such a file but applies nothing in it, not even a Host block for the alias.
+  test("a User from an Include inside another Host's block does not count for the alias", async () => {
+    await files({ "other.conf": `User ${me}\nHost vm8\n  User ${me}\n` });
+    const entry = await listVm8(`Host other\n  Include ${inc}/other.conf\n${vm8}`);
+    expect(entry).toMatchObject({ problem: expect.stringMatching(/^~\/\.ssh\/config sets no User for 'vm8'\./) });
+  });
+
+  test("an IdentityFile from an Include inside another Host's block does not make the alias key-only", async () => {
+    await files({ "other.conf": "IdentityFile ~/.ssh/id_x\nHost vm8\n  IdentityFile ~/.ssh/id_vm8\n" });
+    const entry = await listVm8(`Host other\n  Include ${inc}/other.conf\n${vm8}  User ${me}\n`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
+  });
+
+  test("an Include inside a Host pattern block matching the alias: its Host block for the alias counts", async () => {
+    await files({ "vm.conf": `Host vm8\n  User ${me}\n  IdentityFile ~/.ssh/id_vm8\nHost other\n` });
+    const entry = await listVm8(`Host vm*\n  Include ${inc}/vm.conf\n${vm8}`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  test("a Host line in an included file ends the including block only inside that file", async () => {
+    await files({ "ends.conf": "Host other\n  Port 2222\n" });
+    const entry = await listVm8(`${vm8}  Include ${inc}/ends.conf\n  User ${me}\n  IdentityFile ~/.ssh/id_vm8\n`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  test("an Include in an included file with a path over 200 bytes is followed", async () => {
+    const long = `${"a".repeat(120)}/${"b".repeat(120)}.conf`;
+    await files({
+      [long]: `Host vm8\n  Include ${inc}/key.conf\n`,
+      "key.conf": `User ${me}\nIdentityFile ~/.ssh/id_vm8\n`,
+    });
+    const entry = await listVm8(`Include ${inc}/${long}\n${vm8}`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  // ssh reads a relative Include path from ~/.ssh (~ from HOME). The test cannot write there, so the path climbs out.
+  test.skipIf(!existsSync(join(homedir(), ".ssh")))("a relative Include path is read from ~/.ssh", async () => {
+    await files({ "rel.conf": `User ${me}\nIdentityFile ~/.ssh/id_vm8\n` });
+    const entry = await listVm8(`${vm8}  Include ${relative(join(homedir(), ".ssh"), join(inc, "rel.conf"))}\n`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
+  test("an Include loop is reported in the alias's entry, not followed forever", async () => {
+    await files({ "loop.conf": `Include ${inc}/loop.conf\n` });
+    const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/loop.conf\n`);
+    expect(entry).toEqual({
+      host: "vm8",
+      sudo_allowed: false,
+      connection_open: false,
+      problem: "ssh -G cannot resolve 'vm8': Too many recursive configuration includes",
+    });
   });
 });
 
