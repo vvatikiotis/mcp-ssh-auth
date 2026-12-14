@@ -4,7 +4,7 @@ A local **MCP server** that lets an agent run commands on remote **Hosts**, tran
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: implemented and tested on Linux; macOS checks are pending (#19, #20). No coverage gaps are open; two proposals are (see "Proposed").
+Status: implemented and tested on Linux; macOS checks are pending (#19, #20), and so is one approved change (see "Include arguments ssh may expand differently"). No coverage gaps are open; two proposals are (see "Proposed").
 
 ## Design rule: API-agnostic
 
@@ -327,6 +327,23 @@ Version 1 runs on macOS, but the tests ran on Linux. These parts of the behavior
 - Connecting, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, the error lines kept under `LogLevel=ERROR`, and the `Including file` and `Reading configuration data` lines of `ssh -vvv -G`.
 - A busy process not taken for ended: a full listen queue refusing the check (see "Process and lifetime"; the retries are tested on Linux).
 - Harness setup: whether Claude Code (Seatbelt) and pi enforce the shipped settings; see the release check below (#19).
+
+### Include arguments ssh may expand differently
+
+Approved by the Operator on 2026-12-15. Changes the `Include` rule in "Config file", which until then describes the current behavior. Today the check expands every `Include` argument itself, copying ssh's glob, including the cases where it can differ from ssh. A file the check misses is a file whose `User` or `IdentityFile` it does not see.
+
+- **Given** an `Include` argument that the check cannot be sure to expand as ssh does **Then** the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes, and naming the argument, the reason, and the file and line of the `Include`. It fails whether or not any file matches, and also for an `Include` in a block that does not apply to the alias. Such an argument holds any of:
+  - a character class in a bracket set (`[[:alpha:]]`): ssh's classes depend on the locale;
+  - a `/` inside a bracket set (`[a/b]`);
+  - a `[` with no closing `]`;
+  - a backslash;
+  - a `..` path part.
+  Example: `Include conf.d/[[:alpha:]]*.conf` fails the check, with or without a matching file.
+  Example: `Include ../shared/config` fails the check.
+- **Given** a glob part (one holding `*`, `?` or a bracket set) is matched against a folder that holds a name with a byte outside ASCII (an accented letter, or a name that is not valid UTF-8) **Then** the check fails the same way: ssh may match such names differently.
+  Example: `Include conf.d/*.conf` with `~/.ssh/conf.d/café.conf` present fails the check.
+- An `Include` argument with `%` tokens, environment variables (`${…}`) or `~user` is still not expanded by the check; the rules above do not apply to it.
+- Unchanged: a plain path, or a glob of `*`, `?` and simple bracket sets over ASCII names, is checked as today.
 
 ### Release check: harness setup
 
