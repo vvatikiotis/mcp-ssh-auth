@@ -1,44 +1,162 @@
 import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
+import { connect, createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { Data, Effect } from "effect";
+import { runProcess } from "./run-process.ts";
+import { SAFE_PATH, SSH_BIN } from "./ssh-config.ts";
 
 /** The control socket folder of the OS user `uid`. */
 export const controlDirPath = (uid: number) => `/tmp/ssh-secrets-mcp-${uid}`;
 
+/**
+ * The socket in each subfolder that its process listens on while it runs. The kernel stops it answering when the
+ * process ends, even on SIGKILL, so another process can tell a running one from an ended one, whatever became of
+ * the ended one's process ID.
+ */
+export const ALIVE_SOCKET = "alive";
+
 export interface ControlDir {
+  /** The control socket folder, shared by every MCP server process of this OS user. */
   readonly path: string;
-  /** A new socket path: random, so it cannot be predicted and differs on every start. */
-  readonly socketPath: () => string;
+  /** This process's own subfolder of it: every socket of this process is in here. */
+  readonly subfolder: string;
+  /** A new path for a master's control socket: random, so it cannot be predicted and differs on every start. */
+  readonly controlSocketPath: () => string;
+  /** A new path for an API forward's socket, likewise random. */
+  readonly forwardSocketPath: () => string;
+  /** The process is exiting, its Connections closed: stop answering on the alive socket and remove the subfolder. */
+  readonly remove: () => Effect.Effect<void>;
 }
 
 /** The control socket folder cannot be used. */
 export class ControlDirError extends Data.TaggedError("ControlDirError")<{ readonly message: string }> {}
 
 /**
- * 12 random bytes as 16 base64url characters. Short, so a socket path stays within the 104-byte
- * macOS limit even with `/private` in front and ssh's 17-character temporary suffix after it.
+ * 12 random bytes as 16 base64url characters. Short, so a socket path (subfolder, prefix and name) stays within the
+ * 104-byte macOS limit even with `/private` in front and ssh's 17-character temporary suffix after it.
  */
 const randomName = () => randomBytes(12).toString("base64url");
 
-/** Create the folder with mode 0700, or take over an existing folder of this user and set it to 0700. */
+/** Name prefixes, so a process cleaning up an ended one's subfolder sends `ssh -O exit` to control sockets only. */
+const CONTROL_PREFIX = "ctl-";
+const FORWARD_PREFIX = "fwd-";
+
+/**
+ * A subfolder is built under a name starting with this, then renamed into place once its alive socket listens.
+ * Other processes skip such names, so a subfolder is never taken for an ended process's while it is being made.
+ */
+export const BUILDING_PREFIX = ".";
+
+/** `ssh -O exit` talks to a local socket only; it should return at once. */
+const EXIT_TIMEOUT_MS = 10_000;
+/** A running process answers on its alive socket at once; one that does not answer in time is left alone. */
+const ALIVE_TIMEOUT_MS = 2_000;
+
+/**
+ * Whether the process of a subfolder has ended: nothing listens on its alive socket (refused), or the socket is
+ * gone. Anything else (it answers, a timeout, another error) counts as running, so that subfolder is left alone.
+ */
+const hasEnded = (subfolder: string) =>
+  new Promise<boolean>((resolve) => {
+    const socket = connect(join(subfolder, ALIVE_SOCKET));
+    const done = (ended: boolean) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(ended);
+    };
+    const timer = setTimeout(() => done(false), ALIVE_TIMEOUT_MS);
+    socket.on("connect", () => done(false));
+    socket.on("error", (e: NodeJS.ErrnoException) => done(e.code === "ECONNREFUSED" || e.code === "ENOENT"));
+  });
+
+/** Close the Connections of an ended process (each master ends its forwards with it), then remove its subfolder. */
+const cleanUp = (subfolder: string) =>
+  Effect.gen(function* () {
+    const entries = yield* Effect.promise(() => readdir(subfolder, { withFileTypes: true }).catch(() => []));
+    yield* Effect.forEach(
+      entries.filter((e) => e.isSocket() && e.name.startsWith(CONTROL_PREFIX)),
+      (e) =>
+        runProcess(
+          SSH_BIN,
+          ["-F", "/dev/null", "-o", `ControlPath=${join(subfolder, e.name)}`, "-O", "exit", "--", "ssh-secrets-mcp"],
+          { env: { ...process.env, PATH: SAFE_PATH }, timeoutMs: EXIT_TIMEOUT_MS },
+        ),
+      { concurrency: "unbounded", discard: true },
+    );
+    yield* Effect.promise(() => rm(subfolder, { recursive: true, force: true }).catch(() => {}));
+  });
+
+/** Clean up the subfolder of every other process that has ended. Never touches one being built. */
+const cleanUpEnded = (path: string, own: string) =>
+  Effect.gen(function* () {
+    const entries = yield* Effect.promise(() => readdir(path, { withFileTypes: true }));
+    const candidates = entries
+      .filter((e) => e.isDirectory() && !e.name.startsWith(BUILDING_PREFIX) && join(path, e.name) !== own)
+      .map((e) => join(path, e.name));
+    yield* Effect.forEach(
+      candidates,
+      (subfolder) =>
+        Effect.promise(() => hasEnded(subfolder)).pipe(Effect.flatMap((ended) => (ended ? cleanUp(subfolder) : Effect.void))),
+      { concurrency: "unbounded", discard: true },
+    );
+  });
+
+/** Build this process's subfolder under a temporary name, listen on its alive socket, then rename it into place. */
+const makeSubfolder = async (path: string) => {
+  const name = randomName();
+  const building = join(path, `${BUILDING_PREFIX}${name}`);
+  const subfolder = join(path, name);
+  await mkdir(building, { mode: 0o700 });
+  await chmod(building, 0o700);
+  const alive = createServer((socket) => socket.destroy());
+  await new Promise<void>((resolve, reject) => {
+    alive.once("error", reject);
+    alive.listen(join(building, ALIVE_SOCKET), () => resolve());
+  });
+  // The alive socket only shows that the process runs; it must not keep the process running.
+  alive.unref();
+  await rename(building, subfolder);
+  return { subfolder, alive };
+};
+
+const closeServer = (server: Server) => new Promise<void>((resolve) => server.close(() => resolve()));
+
+/**
+ * Create the control socket folder with mode 0700, or take over an existing folder of this user and set it to 0700.
+ * Then make this process's own subfolder, and clean up the subfolders of processes that ended without doing so.
+ */
 export const makeControlDir = (path: string): Effect.Effect<ControlDir, ControlDirError> =>
-  Effect.tryPromise({
-    try: async () => {
-      await mkdir(path, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
-        if (e.code !== "EEXIST") throw e;
-      });
-      const info = await lstat(path);
-      if (!info.isDirectory() || info.uid !== process.getuid?.()) {
-        throw new ControlDirError({
-          message: `Control socket folder ${path} is not a folder owned by this user; not using it.`,
+  Effect.gen(function* () {
+    const { subfolder, alive } = yield* Effect.tryPromise({
+      try: async () => {
+        await mkdir(path, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== "EEXIST") throw e;
         });
-      }
-      await chmod(path, 0o700);
-      return { path, socketPath: () => join(path, randomName()) };
-    },
-    catch: (e) =>
-      e instanceof ControlDirError
-        ? e
-        : new ControlDirError({ message: `Control socket folder ${path} cannot be created: ${String(e)}` }),
+        const info = await lstat(path);
+        if (!info.isDirectory() || info.uid !== process.getuid?.()) {
+          throw new ControlDirError({
+            message: `Control socket folder ${path} is not a folder owned by this user; not using it.`,
+          });
+        }
+        await chmod(path, 0o700);
+        return await makeSubfolder(path);
+      },
+      catch: (e) =>
+        e instanceof ControlDirError
+          ? e
+          : new ControlDirError({ message: `Control socket folder ${path} cannot be created: ${String(e)}` }),
+    });
+    yield* cleanUpEnded(path, subfolder).pipe(Effect.catchCause(() => Effect.void));
+    return {
+      path,
+      subfolder,
+      controlSocketPath: () => join(subfolder, `${CONTROL_PREFIX}${randomName()}`),
+      forwardSocketPath: () => join(subfolder, `${FORWARD_PREFIX}${randomName()}`),
+      remove: () =>
+        Effect.promise(async () => {
+          await closeServer(alive);
+          await rm(subfolder, { recursive: true, force: true }).catch(() => {});
+        }),
+    };
   });

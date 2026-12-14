@@ -4,7 +4,6 @@
  * the local test sshd lets in only the current, non-root user.
  */
 import { spawnSync } from "node:child_process";
-import { readdir } from "node:fs/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { type DockerSshd, dockerImageAvailable, startDockerSshd } from "./docker-sshd.ts";
 import { type Fixture, startFixture, textOf } from "./fixture.ts";
@@ -18,7 +17,7 @@ afterEach(async () => {
 
 /** Nothing was left connected: no master socket in the control socket folder, and ssh_hosts shows none open. */
 const expectNoConnection = async (f: Fixture) => {
-  expect(await readdir(f.controlDir)).toEqual([]);
+  expect(await f.sockets()).toEqual([]);
   const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ connection_open: boolean }>;
   expect(hosts.every((h) => !h.connection_open)).toBe(true);
 };

@@ -504,7 +504,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         const { loginUser, route } = resolved;
         const handle: ConnectionHandle = {
           ...(options.ssh.file === undefined ? {} : { configFile: options.ssh.file }),
-          controlPath: options.controlDir.socketPath(),
+          controlPath: options.controlDir.controlSocketPath(),
           loginUser,
           alias: host,
         };
@@ -587,7 +587,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         Effect.gen(function* () {
           const existing = connection.forwards.get(key);
           if (existing !== undefined && existsSync(existing)) return existing;
-          const socket = options.controlDir.socketPath();
+          const socket = options.controlDir.forwardSocketPath();
           const result = yield* runProcess(SSH_BIN, forwardArgs(connection.handle, socket, remote.host, remote.port), {
             env: sshEnv(),
             timeoutMs: CONTROL_TIMEOUT_MS,

@@ -1,22 +1,30 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { controlDirPath } from "../src/control-dir.ts";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { ALIVE_SOCKET, controlDirPath } from "../src/control-dir.ts";
+import type { McpServerOptions } from "../src/server.ts";
+import { startSshd, type TestSshd } from "./sshd.ts";
 
 const main = join(import.meta.dirname, "..", "src", "main.ts");
+const testServer = join(import.meta.dirname, "stdio-server.ts");
 
 let home: string;
-let child: ChildProcessWithoutNullStreams | undefined;
+const children: ChildProcessWithoutNullStreams[] = [];
 
 /** Start the MCP server the way a harness does, with HOME pointing at a temporary folder. */
 async function startProcess(config: string) {
   await mkdir(join(home, ".config", "ssh-secrets-mcp"), { recursive: true });
   await writeFile(join(home, ".config", "ssh-secrets-mcp", "config.yaml"), config);
-  const proc = spawn(process.execPath, [main], { env: { ...process.env, HOME: home }, stdio: "pipe" });
-  child = proc;
+  return spawnServer([main], { ...process.env, HOME: home });
+}
+
+/** Run an MCP server process with these arguments, and initialize an MCP session with it over stdio. */
+async function spawnServer(args: ReadonlyArray<string>, env: NodeJS.ProcessEnv) {
+  const proc = spawn(process.execPath, args, { env, stdio: "pipe" });
+  children.push(proc);
   const exited = new Promise<number | null>((resolve) => proc.on("exit", (code) => resolve(code)));
   const responses = new Map<number, (message: Record<string, unknown>) => void>();
   createInterface({ input: proc.stdout }).on("line", (line) => {
@@ -65,9 +73,21 @@ async function socketInodesOf(pid: number): Promise<string[]> {
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-test-home-"));
 });
+
+/** SIGTERM, so each process closes its Connections and removes its subfolder; SIGKILL if it does not exit. */
+const stopChildren = () =>
+  Promise.all(
+    children.splice(0).map(async (proc) => {
+      if (proc.exitCode !== null || proc.signalCode !== null) return;
+      const exited = new Promise((resolve) => proc.on("exit", resolve));
+      proc.kill("SIGTERM");
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 3000))]);
+      proc.kill("SIGKILL");
+    }),
+  );
+
 afterEach(async () => {
-  child?.kill("SIGKILL");
-  child = undefined;
+  await stopChildren();
   await rm(home, { recursive: true, force: true });
 });
 
@@ -104,5 +124,102 @@ describe("MCP server over stdio", () => {
     proc.kill("SIGTERM");
     const code = await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve("still running"), 3000))]);
     expect(code).toBe(0);
+  });
+});
+
+describe("Connections of an MCP server process that was killed", () => {
+  let sshd: TestSshd;
+  let dir: string;
+  let options: McpServerOptions;
+  beforeAll(async () => {
+    sshd = await startSshd();
+  });
+  afterAll(async () => {
+    await sshd.stop();
+  });
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-test-"));
+    await mkdir(join(dir, "password-store"));
+    await writeFile(join(dir, "config.yaml"), "hosts:\n  vm1: { sudo: false }\n");
+    await writeFile(join(dir, "ssh_config"), sshd.hostBlock("vm1"));
+    options = {
+      configFile: join(dir, "config.yaml"),
+      sshConfigFile: join(dir, "ssh_config"),
+      passStore: join(dir, "password-store"),
+      // Short: socket paths must fit the Unix socket limit.
+      controlDir: await mkdtemp("/tmp/sst-ctl."),
+      home: dir,
+      idleTimeout: "2m",
+    };
+  });
+  afterEach(async () => {
+    await stopChildren();
+    // A failed test may leave a master running: each holds its control socket's path in its arguments.
+    spawnSync("pkill", ["-f", options.controlDir]);
+    await rm(options.controlDir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const startServer = () => spawnServer([testServer, JSON.stringify(options)], process.env);
+
+  /** Start an MCP server process and open a Connection to vm1; returns it with its subfolder and control socket. */
+  const startConnected = async () => {
+    const before = new Set(await readdir(options.controlDir));
+    const server = await startServer();
+    const connected = await server.request("tools/call", {
+      name: "ssh_connect",
+      arguments: { host: "vm1", address: sshd.address },
+    });
+    expect(connected.result).toMatchObject({ content: [{ type: "text", text: expect.stringMatching(/^Connected to 'vm1'/) }] });
+    const [name] = (await readdir(options.controlDir)).filter((n) => !before.has(n));
+    const subfolder = join(options.controlDir, name!);
+    const sockets = (await readdir(subfolder)).filter((n) => n !== ALIVE_SOCKET);
+    expect(sockets).toHaveLength(1);
+    return { ...server, subfolder, socket: join(subfolder, sockets[0]!) };
+  };
+
+  /** Whether a master answers on the socket, asked from outside the MCP server. */
+  const masterAnswers = (socket: string) =>
+    spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${socket}`, "x"]).status === 0;
+  /** Whether an ssh process with this control socket in its arguments (the master) runs. */
+  const masterRuns = (socket: string) => spawnSync("pgrep", ["-f", socket]).status === 0;
+
+  const waitFor = async (check: () => boolean, ms = 10_000) => {
+    for (const end = Date.now() + ms; Date.now() < end; ) {
+      if (check()) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error("timed out waiting");
+  };
+
+  test("the next MCP server process to start closes them and removes the killed process's subfolder", async () => {
+    const first = await startConnected();
+    first.proc.kill("SIGKILL");
+    await first.exited;
+    expect(masterAnswers(first.socket)).toBe(true);
+
+    await startServer();
+    await waitFor(() => !masterRuns(first.socket));
+    expect(masterAnswers(first.socket)).toBe(false);
+    const left = await readdir(options.controlDir);
+    expect(left).toHaveLength(1);
+    expect(join(options.controlDir, left[0]!)).not.toBe(first.subfolder);
+  });
+
+  test("an MCP server process that exits normally closes its Connections and removes its subfolder", async () => {
+    const first = await startConnected();
+    first.proc.kill("SIGTERM");
+    expect(await first.exited).toBe(0);
+    expect(await readdir(options.controlDir)).toEqual([]);
+    await waitFor(() => !masterRuns(first.socket));
+  });
+
+  test("an MCP server process that starts leaves the Connections of a running one working", async () => {
+    const first = await startConnected();
+    await startServer();
+    expect(masterAnswers(first.socket)).toBe(true);
+    const ran = await first.request("tools/call", { name: "ssh_run", arguments: { host: "vm1", command: "echo still here" } });
+    expect(ran.result).toEqual({ content: [{ type: "text", text: "still here\n[exit 0]" }] });
+    expect((await readdir(options.controlDir)).length).toBe(2);
   });
 });

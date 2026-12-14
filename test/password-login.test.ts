@@ -4,7 +4,7 @@
  * and how long it takes. One test reads a real entry with the real `pass` and a throwaway gpg keyring.
  */
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -78,7 +78,7 @@ const waitFor = async (check: () => Promise<boolean>, ms = 10_000) => {
 };
 
 const expectNoConnection = async (f: Fixture) => {
-  expect(await readdir(f.controlDir)).toEqual([]);
+  expect(await f.sockets()).toEqual([]);
 };
 
 describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docker sshd)", () => {
@@ -197,7 +197,7 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
     await expect(call).rejects.toThrow();
     const [pid] = await pass.pids();
     await waitFor(async () => !alive(pid!));
-    await waitFor(async () => (await readdir(f.controlDir)).length === 0);
+    await waitFor(async () => (await f.sockets()).length === 0);
   });
 
   test("an entry with an empty first line fails, naming the entry; nothing is sent", async () => {

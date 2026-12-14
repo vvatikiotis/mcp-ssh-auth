@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -55,7 +55,7 @@ describe("key-only Connection", () => {
 
 /** Nothing was connected: no master socket in the control socket folder, and ssh_hosts shows none open. */
 const expectNoConnection = async (f: Fixture) => {
-  expect(await readdir(f.controlDir)).toEqual([]);
+  expect(await f.sockets()).toEqual([]);
   const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ connection_open: boolean }>;
   expect(hosts.every((h) => !h.connection_open)).toBe(true);
 };
@@ -291,11 +291,11 @@ const hostsEntry = async (f: Fixture, host = "vm1") => {
   return hosts.find((h) => h.host === host);
 };
 
-/** The master's control socket: the only file in the control socket folder. */
+/** The master's control socket: the only socket in the MCP server's subfolder of the control socket folder. */
 const controlSocket = async (f: Fixture) => {
-  const names = await readdir(f.controlDir);
+  const names = await f.sockets();
   expect(names).toHaveLength(1);
-  return join(f.controlDir, names[0]!);
+  return join(f.socketDir, names[0]!);
 };
 
 /** Whether a master answers on the socket, asked from outside the MCP server. */
@@ -312,7 +312,7 @@ describe("Connection lifetime", () => {
     expect(textOf(again)).toBe(
       `A Connection to 'vm1' is already open (Login user ${sshd.user}, address ${sshd.address}). Nothing was opened.`,
     );
-    expect(await readdir(f.controlDir)).toEqual([basename(socket)]);
+    expect(await f.sockets()).toEqual([basename(socket)]);
   });
 
   test("a concurrent ssh_connect while one is being opened is refused", async () => {
@@ -348,7 +348,7 @@ describe("Connection lifetime", () => {
     expect(masterAnswers(socket)).toBe(true);
     await f.callTool("ssh_close", { host: "vm1" });
     expect(masterAnswers(socket)).toBe(false);
-    expect(await readdir(f.controlDir)).toEqual([]);
+    expect(await f.sockets()).toEqual([]);
   });
 
   test("a Connection closes after the idle time; ssh_hosts does not keep it alive", async () => {
