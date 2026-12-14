@@ -350,6 +350,76 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     expect(entry).not.toHaveProperty("problem");
   });
 
+  describe("when ssh does not report the files it includes", () => {
+    /** Runs ssh -G as the MCP server does, but drops ssh's "Including file" lines, as if a later ssh no longer wrote them. */
+    const silentSsh = async () => {
+      const script = join(inc, "ssh-no-includes");
+      await writeFile(
+        script,
+        '#!/bin/bash\nexec 3>&1\n/usr/bin/ssh "$@" 2>&1 1>&3 3>&- | grep -v " Including file " >&2\nexit "${PIPESTATUS[0]}"\n',
+        { mode: 0o755 },
+      );
+      return script;
+    };
+    const vm8Including = (include: string) => `${vm8}  User ${me}\n  Include ${include}\n`;
+    /** The problem for an alias whose ssh config, at `line`, includes `path` without ssh reporting it. */
+    const cannotTell = (f: Fixture, path: string, line: number) =>
+      `Cannot tell which files ~/.ssh/config includes for 'vm8': ssh did not report ${path}, which exists (Include at ${join(f.dir, "ssh_config")} line ${line}).`;
+    const start = async (sshConfig: string) => {
+      fixture = await startFixture({
+        config: "hosts:\n  vm8: { sudo: false }\n",
+        sshConfig,
+        passEntries: [`vm8/${me}`],
+        sshGBin: await silentSsh(),
+      });
+      return fixture;
+    };
+
+    test("ssh_hosts reports a problem for the Host rather than offering the password", async () => {
+      await files({ "key.conf": "IdentityFile ~/.ssh/id_vm8\n" });
+      const f = await start(vm8Including(`${inc}/key.conf`));
+      expect(await hostsOf(f)).toEqual([
+        { host: "vm8", sudo_allowed: false, connection_open: false, problem: cannotTell(f, `${inc}/key.conf`, 4) },
+      ]);
+    });
+
+    test("ssh_connect fails with the same message and does not log in", async () => {
+      await files({ "key.conf": "IdentityFile ~/.ssh/id_vm8\n" });
+      const f = await start(vm8Including(`${inc}/key.conf`));
+      const result = await f.callTool("ssh_connect", { host: "vm8", address: "10.1.2.3:22" });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(cannotTell(f, `${inc}/key.conf`, 4));
+      expect(await f.sockets()).toEqual([]);
+    });
+
+    test.each([
+      ["a quoted path", (path: string) => `  Include "${path}"`],
+      ["a path after an =", (path: string) => `  Include=${path}`],
+    ])("an Include of %s is checked too", async (_, include) => {
+      await files({ "key.conf": "IdentityFile ~/.ssh/id_vm8\n" });
+      const f = await start(`${vm8}  User ${me}\n${include(`${inc}/key.conf`)}\n`);
+      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
+      expect(entry?.problem).toBe(cannotTell(f, `${inc}/key.conf`, 4));
+    });
+
+    // As in the test above: the test cannot write to ~/.ssh, so the path climbs out.
+    test.skipIf(!existsSync(join(homedir(), ".ssh")))("a relative Include path is checked in ~/.ssh", async () => {
+      await files({ "rel.conf": "IdentityFile ~/.ssh/id_vm8\n" });
+      const path = relative(join(homedir(), ".ssh"), join(inc, "rel.conf"));
+      const f = await start(vm8Including(path));
+      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
+      expect(entry?.problem).toBe(cannotTell(f, join(homedir(), ".ssh", path), 4));
+    });
+
+    test("an Include of a glob, or of a path that does not exist, is no problem", async () => {
+      await files({ "glob.conf": "" });
+      const f = await start(vm8Including(`${inc}/missing.conf ${inc}/*.conf`));
+      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
+      expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
+      expect(entry).not.toHaveProperty("problem");
+    });
+  });
+
   test("an Include loop is reported in the alias's entry, not followed forever", async () => {
     await files({ "loop.conf": `Include ${inc}/loop.conf\n` });
     const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/loop.conf\n`);
