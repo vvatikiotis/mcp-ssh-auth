@@ -92,15 +92,18 @@ describe("pass_store, pass_path and gpg_path", () => {
   test("pass_store replaces the default pass store", async () => {
     const other = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-store-"));
     try {
-      await mkdir(join(other, "elsewhere", "vm8"), { recursive: true });
-      await writeFile(join(other, "elsewhere", "vm8", "egov.gpg"), "not really encrypted");
+      for (const folder of ["elsewhere", "other"]) {
+        await mkdir(join(other, folder, "vm8"), { recursive: true });
+        await writeFile(join(other, folder, "vm8", "egov.gpg"), "not really encrypted");
+      }
       fixture = await startFixture({
         config: `${hosts}pass_store: ${other}\n`,
         sshConfig,
         passEntries: ["default/vm8/egov"],
       });
+      // Two entries, so ssh_hosts lists them: both from pass_store, none from the default store.
       const [vm8] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
-      expect(vm8).toMatchObject({ pass_entry: "elsewhere/vm8/egov", login_method: "keys then password" });
+      expect(vm8).toMatchObject({ pass_entry: "ambiguous", pass_entries: ["elsewhere/vm8/egov", "other/vm8/egov"] });
     } finally {
       await rm(other, { recursive: true, force: true });
     }
@@ -147,7 +150,6 @@ describe("ssh_hosts", () => {
         address: "10.1.2.3:22",
         sudo_allowed: true,
         login_method: "keys then password",
-        pass_entry: "egov/vm8/egov",
         connection_open: false,
       },
       {
@@ -157,7 +159,6 @@ describe("ssh_hosts", () => {
         via: "bastion",
         sudo_allowed: false,
         login_method: "key-only",
-        pass_entry: null,
         connection_open: false,
       },
     ]);
@@ -205,6 +206,21 @@ describe("ssh_hosts", () => {
     expect(mine).not.toHaveProperty("problem");
     expect(wild).toMatchObject({ host: "wild", login_user: me });
     expect(wild).not.toHaveProperty("problem");
+  });
+
+  test("a single pass entry, or none, is not listed: only the login method says whether one exists", async () => {
+    fixture = await startFixture({
+      config: "hosts:\n  vm8: { sudo: true }\n  vm9: { sudo: true }\n",
+      sshConfig: `${sshConfig}\nHost vm9\n  HostName 10.1.2.4\n  User egov\n`,
+      passEntries: ["work/vm8/egov"],
+    });
+    const [vm8, vm9] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
+    expect(vm8).toMatchObject({ login_method: "keys then password" });
+    expect(vm9).toMatchObject({ login_method: "key-only" });
+    for (const entry of [vm8, vm9]) {
+      expect(entry).not.toHaveProperty("pass_entry");
+      expect(entry).not.toHaveProperty("pass_entries");
+    }
   });
 
   test("two or more matching pass entries show ambiguous with the list", async () => {
