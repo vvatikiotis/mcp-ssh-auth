@@ -17,14 +17,22 @@ export interface FixtureOptions {
   readonly beforeStart?: (paths: { readonly controlDir: string }) => Promise<void>;
   /** ssh's `ControlPersist` value for Connections, instead of 30 minutes. */
   readonly idleTimeout?: string;
+  /** Contents of `~/.gnupg/gpg-agent.conf` in the fixture's own home folder; unset: no such file. */
+  readonly gpgAgentConf?: string;
+  /** The folders searched for `pass` and `gpg`, instead of the real ones. */
+  readonly searchFolders?: ReadonlyArray<string>;
+  /** How long reading a pass entry may take, instead of 60 s. */
+  readonly readTimeoutMs?: number;
 }
 
 export interface Fixture {
   readonly dir: string;
+  /** The home folder the MCP server uses (HOME for pass, and ~/.gnupg). */
+  readonly home: string;
   readonly configFile: string;
   readonly controlDir: string;
   readonly client: Client;
-  readonly callTool: (name: string, args?: Record<string, unknown>) => Promise<CallToolResult>;
+  readonly callTool: (name: string, args?: Record<string, unknown>, signal?: AbortSignal) => Promise<CallToolResult>;
   readonly close: () => Promise<void>;
 }
 
@@ -45,6 +53,10 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     await writeFile(file, "not really encrypted", { mode: 0o000 });
   }
 
+  const home = join(dir, "home");
+  await mkdir(join(home, ".gnupg"), { recursive: true, mode: 0o700 });
+  if (options.gpgAgentConf !== undefined) await writeFile(join(home, ".gnupg", "gpg-agent.conf"), options.gpgAgentConf);
+
   const controlDir = join(dir, "control");
   await options.beforeStart?.({ controlDir });
   const server = await startMcpServer({
@@ -52,7 +64,10 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     sshConfigFile,
     passStore,
     controlDir,
+    home,
     ...(options.idleTimeout === undefined ? {} : { idleTimeout: options.idleTimeout }),
+    ...(options.searchFolders === undefined ? {} : { searchFolders: options.searchFolders }),
+    ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -61,10 +76,12 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
 
   return {
     dir,
+    home,
     configFile,
     controlDir,
     client,
-    callTool: async (name, args = {}) => (await client.callTool({ name, arguments: args })) as CallToolResult,
+    callTool: async (name, args = {}, signal) =>
+      (await client.callTool({ name, arguments: args }, undefined, signal ? { signal } : undefined)) as CallToolResult,
     close: async () => {
       await client.close();
       await server.close();

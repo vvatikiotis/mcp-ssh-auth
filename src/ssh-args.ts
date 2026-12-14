@@ -44,24 +44,33 @@ const NO_FALLBACK_LOGIN = options(
 );
 
 /**
+ * How a master logs in. `key-only`: the Host's own block sets `IdentityFile`, so password and
+ * keyboard-interactive login are off. `keys`: no `pass` entry, so nothing can answer a password prompt.
+ * `keys-then-password`: keys first, then one password attempt answered by the askpass helper.
+ */
+export type LoginMethod = "key-only" | "keys" | "keys-then-password";
+
+/**
  * The master connection. With `-f`, ssh returns once logged in and the master stays in the background; it
  * exits after `idleTimeout` (ssh's `ControlPersist`) with no client.
  *
- * `BatchMode=yes`: nothing is ever asked on a terminal (key passphrases, unknown host keys). Password login
- * through the `pass` store is not built yet, so every Host logs in with keys only for now; a key-only Host
- * also turns password and keyboard-interactive login off.
+ * `BatchMode=yes` (no password Host): nothing is ever asked. For a password Host, every prompt goes to the
+ * askpass helper (`SSH_ASKPASS_REQUIRE=force` in ssh's environment), which answers only the password prompt;
+ * unknown host keys are refused by `StrictHostKeyChecking=yes`, not asked about.
  */
-export const masterArgs = (target: SshTarget, keyOnly: boolean, idleTimeout: string): string[] => [
+export const masterArgs = (target: SshTarget, login: LoginMethod, idleTimeout: string): string[] => [
   ...configArgs(target),
   "-f",
   "-N",
   ...options(
     "ControlMaster=yes",
     `ControlPersist=${idleTimeout}`,
-    "BatchMode=yes",
     "StrictHostKeyChecking=yes",
     `ConnectTimeout=${CONNECT_TIMEOUT_S}`,
-    ...(keyOnly ? ["PasswordAuthentication=no", "KbdInteractiveAuthentication=no"] : []),
+    ...(login === "keys-then-password"
+      ? ["BatchMode=no", "NumberOfPasswordPrompts=1", "PreferredAuthentications=publickey,keyboard-interactive,password"]
+      : ["BatchMode=yes"]),
+    ...(login === "key-only" ? ["PasswordAuthentication=no", "KbdInteractiveAuthentication=no"] : []),
   ),
   ...NO_EXTRAS,
   "-x",

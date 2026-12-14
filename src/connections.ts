@@ -1,13 +1,17 @@
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { Data, Effect } from "effect";
+import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
+import { type CredentialsOptions, passCommand } from "./credentials.ts";
 import { outputForAgent } from "./output.ts";
 import { findPassEntries } from "./pass-store.ts";
 import { runProcess } from "./run-process.ts";
-import { CONNECT_TIMEOUT_S, exitArgs, masterArgs, remoteArgs, type SshTarget } from "./ssh-args.ts";
-import { type Route, resolveHost, SAFE_PATH, SSH_BIN, type SshConfigOptions } from "./ssh-config.ts";
+import { CONNECT_TIMEOUT_S, exitArgs, type LoginMethod, masterArgs, remoteArgs, type SshTarget } from "./ssh-args.ts";
+import { type ResolvedHost, type Route, resolveHost, SAFE_PATH, SSH_BIN, type SshConfigOptions } from "./ssh-config.ts";
 
 /** A tool call failed; the agent gets `message` as an error result. */
 export class ToolError extends Data.TaggedError("ToolError")<{ readonly message: string }> {}
@@ -25,7 +29,10 @@ const CONTROL_TIMEOUT_MS = 10_000;
 
 export interface ConnectionsOptions {
   readonly ssh: SshConfigOptions;
-  readonly passStore: string;
+  /** Where `pass`, `gpg` and the `pass` store are. */
+  readonly credentials: CredentialsOptions;
+  /** Reading the Login user's entry may take this long. */
+  readonly readTimeoutMs: number;
   readonly controlDir: ControlDir;
   /** ssh's `ControlPersist`: a Connection closes after this long idle. */
   readonly idleTimeout: string;
@@ -53,13 +60,63 @@ export interface Connections {
 
 const sshEnv = (): NodeJS.ProcessEnv => ({ ...process.env, PATH: SAFE_PATH });
 
-/** ssh's own diagnostics, one per line; drops the notice OpenSSH 10 prints when stdin is not a terminal. */
-const sshReason = (stderr: string) =>
+/**
+ * ssh's own diagnostics, one per line; drops the notice OpenSSH 10 prints when stdin is not a terminal, and the
+ * askpass helper's own lines (tagged).
+ */
+const sshReason = (stderr: string, tag?: string) =>
   stderr
     .split("\n")
     .map((line) => line.trim())
-    .filter((line) => line !== "" && !line.startsWith("Pseudo-terminal will not be allocated"))
+    .filter(
+      (line) =>
+        line !== "" &&
+        !line.startsWith("Pseudo-terminal will not be allocated") &&
+        (tag === undefined || !line.startsWith(`ssh-secrets-mcp ${tag} `)),
+    )
     .join("\n");
+
+/** What the askpass helper reported during one login. */
+interface AskpassEvents {
+  /** The entry was read (`read-end` seen) and no error followed. */
+  passwordSent: boolean;
+  /** Errors the helper reported, in order. */
+  readonly errors: string[];
+}
+
+/**
+ * The time limits of one login. ssh gets `capMs` in all, not counting the time the askpass helper spends
+ * reading the entry (between its `read-start` and `read-end` lines); one read may take `readMs`. When either
+ * runs out, `kill` aborts and `expired` says which.
+ */
+const makeLoginClock = (capMs: number, readMs: number) => {
+  const kill = new AbortController();
+  let expired: "connect" | "read" | undefined;
+  let left = capMs;
+  let since = Date.now();
+  let timer: NodeJS.Timeout | undefined;
+  const arm = (kind: "connect" | "read", ms: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      expired = kind;
+      kill.abort();
+    }, ms);
+  };
+  arm("connect", left);
+  return {
+    kill: kill.signal,
+    expired: () => expired,
+    readStarted: () => {
+      left -= Date.now() - since;
+      arm("read", readMs);
+    },
+    readEnded: () => {
+      since = Date.now();
+      arm("connect", Math.max(left, 0));
+    },
+    stop: () => clearTimeout(timer),
+  };
+};
 
 const routeText = (route: Route) => (route.via === undefined ? `address ${route.address}` : `address ${route.address}, via ${route.via}`);
 
@@ -103,29 +160,95 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   const loginFailure = (host: string, loginUser: string, why: string) =>
     new ToolError({ message: `Login to '${host}' as '${loginUser}' failed: ${why}` });
 
-  const openMaster = (host: string, target: SshTarget, keyOnly: boolean) =>
+  /** The environment of a keys-then-password login: ssh runs the askpass helper for every prompt. */
+  const askpassEnv = (askpass: { dir: string; file: string }, tag: string, resolved: ResolvedHost, entry: string) =>
     Effect.gen(function* () {
-      const result = yield* runProcess(SSH_BIN, masterArgs(target, keyOnly, options.idleTimeout), {
-        env: sshEnv(),
-        timeoutMs: CONNECT_CAP_MS,
+      const pass = yield* Effect.result(passCommand(options.credentials));
+      const reading =
+        pass._tag === "Success"
+          ? {
+              SSH_SECRETS_MCP_PASS: pass.success.pass,
+              SSH_SECRETS_MCP_PATH: pass.success.env.PATH,
+              SSH_SECRETS_MCP_HOME: pass.success.env.HOME,
+              SSH_SECRETS_MCP_STORE: pass.success.env.PASSWORD_STORE_DIR,
+            }
+          : { SSH_SECRETS_MCP_FAIL: pass.failure };
+      return {
+        SSH_ASKPASS: askpass.file,
+        SSH_ASKPASS_REQUIRE: "force",
+        SSH_SECRETS_MCP_EXPECT: `${resolved.loginUser}@${resolved.hostname}`,
+        SSH_SECRETS_MCP_PROXIED: resolved.route.via === undefined ? "" : "1",
+        SSH_SECRETS_MCP_ENTRY: entry,
+        SSH_SECRETS_MCP_TAG: tag,
+        SSH_SECRETS_MCP_ONCE: join(askpass.dir, "answered"),
+        ...reading,
+      };
+    });
+
+  /** Run the master login; with an entry, the askpass helper answers the password prompt from it. */
+  const runMaster = (target: SshTarget, resolved: ResolvedHost, login: LoginMethod, entry: string | undefined) =>
+    Effect.gen(function* () {
+      const tag = randomBytes(8).toString("hex");
+      const askpass =
+        entry === undefined
+          ? undefined
+          : yield* Effect.acquireRelease(Effect.promise(writeAskpassCopy), ({ dir }) =>
+              Effect.promise(() => rm(dir, { recursive: true, force: true })),
+            );
+      const env = askpass && entry !== undefined ? { ...sshEnv(), ...(yield* askpassEnv(askpass, tag, resolved, entry)) } : sshEnv();
+      const clock = yield* Effect.acquireRelease(
+        Effect.sync(() => makeLoginClock(CONNECT_CAP_MS, options.readTimeoutMs)),
+        (c) => Effect.sync(c.stop),
+      );
+      const events: AskpassEvents = { passwordSent: false, errors: [] };
+      const prefix = `ssh-secrets-mcp ${tag} `;
+      const result = yield* runProcess(SSH_BIN, masterArgs(target, login, options.idleTimeout), {
+        env,
+        kill: clock.kill,
+        onStderrLine: (line) => {
+          if (!line.startsWith(prefix)) return;
+          const message = line.slice(prefix.length);
+          if (message === "read-start") clock.readStarted();
+          else if (message === "read-end") {
+            clock.readEnded();
+            events.passwordSent = true;
+          } else if (message.startsWith("error ")) {
+            events.errors.push(message.slice("error ".length));
+            events.passwordSent = false;
+          }
+        },
       });
-      if (result.code === 0 && !result.timedOut && existsSync(target.controlPath)) return;
-      const reason = sshReason(result.stderr);
-      if (result.timedOut || /timed out/i.test(reason)) {
-        return yield* loginFailure(host, target.loginUser, `timed out after ${CONNECT_TIMEOUT_S} s.${reason ? `\n${reason}` : ""}`);
+      return { result, events, expired: clock.expired(), tag };
+    }).pipe(Effect.scoped);
+
+  /** Open the master; on success, says how it logged in. */
+  const openMaster = (host: string, target: SshTarget, resolved: ResolvedHost, login: LoginMethod, entry: string | undefined) =>
+    Effect.gen(function* () {
+      const { result, events, expired, tag } = yield* runMaster(target, resolved, login, entry);
+      if (result.code === 0 && expired === undefined && existsSync(target.controlPath)) {
+        return events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
       }
-      const denied = /Permission denied/.test(reason);
+      const reason = sshReason(result.stderr, tag);
+      const fail = (why: string) => loginFailure(host, target.loginUser, [...events.errors, why].filter(Boolean).join("\n"));
+      if (expired === "read") {
+        return yield* fail(`reading pass entry ${entry} timed out after ${options.readTimeoutMs / 1000} s.${reason ? `\n${reason}` : ""}`);
+      }
+      if (expired === "connect" || /timed out/i.test(reason)) {
+        return yield* fail(`timed out after ${CONNECT_TIMEOUT_S} s.${reason ? `\n${reason}` : ""}`);
+      }
       let why = reason || `ssh exited with ${result.code}`;
-      if (denied && keyOnly) {
-        why += `\n'${host}' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.`;
-      } else if (denied) {
-        const entries = yield* findPassEntries(options.passStore, host, target.loginUser);
-        why +=
-          entries.length === 0
-            ? `\nThe keys were refused, and no pass entry <…>/${host}/${target.loginUser} exists, so no password was offered.`
-            : `\nThe keys were refused. Password login from the pass store is not available yet, so no password was offered.`;
+      if (/Permission denied/.test(reason) && events.errors.length === 0) {
+        if (login === "key-only") {
+          why += `\n'${host}' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.`;
+        } else if (entry === undefined) {
+          why += `\nThe keys were refused, and no pass entry <…>/${host}/${target.loginUser} exists, so no password was offered.`;
+        } else if (events.passwordSent) {
+          why += `\nThe keys and the password from pass entry ${entry} were refused.`;
+        } else {
+          why += `\nThe keys were refused, and the Host did not ask for a password.`;
+        }
       }
-      return yield* loginFailure(host, target.loginUser, why);
+      return yield* fail(why);
     }).pipe(
       // A failed, timed-out or aborted login must not leave a master or a socket file behind.
       Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : exitMaster(target))),
@@ -171,16 +294,26 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
             message: `REFUSED: via ${describe(via)} differs from ~/.ssh/config, where ssh -G gives ${describe(route.via)} (ProxyJump or ProxyCommand) for '${host}'. Not connecting.`,
           });
         }
+        let login: LoginMethod = resolved.keyOnly ? "key-only" : "keys";
+        let entry: string | undefined;
+        if (!resolved.keyOnly) {
+          const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser);
+          if (entries.length > 1) {
+            return yield* new ToolError({
+              message: `The pass entry of '${host}' as '${loginUser}' is ambiguous: ${entries.join(", ")}. Not connecting: the Operator keeps one of them.`,
+            });
+          }
+          if (entries.length === 1) [login, entry] = ["keys-then-password", entries[0]];
+        }
         const target: SshTarget = {
           ...(options.ssh.file === undefined ? {} : { configFile: options.ssh.file }),
           controlPath: options.controlDir.socketPath(),
           loginUser,
           alias: host,
         };
-        yield* openMaster(host, target, resolved.keyOnly);
+        const how = yield* openMaster(host, target, resolved, login, entry);
         open.set(host, { target, route });
-        const login = resolved.keyOnly ? "key-only" : "keys";
-        return { text: `Connected to '${host}' as ${loginUser} (${routeText(route)}; login: ${login}).` };
+        return { text: `Connected to '${host}' as ${loginUser} (${routeText(route)}; login: ${how}).` };
       }).pipe(Effect.ensuring(Effect.sync(() => opening.delete(host))));
     });
 

@@ -1,0 +1,109 @@
+/**
+ * A throwaway sshd in Docker, for what the local test sshd cannot do: log in with a password. Uses the image
+ * `ssh-secrets-mcp-test-sshd` (Debian sshd; `pwuser` with password `Pw-Test-123`, `keyuser` key-only), started
+ * with `--rm` on a random 127.0.0.1 port. The image is not built here: tests that need it are skipped without it.
+ */
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { connect as tcpConnect } from "node:net";
+import { join } from "node:path";
+
+export const DOCKER_IMAGE = "ssh-secrets-mcp-test-sshd";
+export const PWUSER_PASSWORD = "Pw-Test-123";
+
+export const dockerImageAvailable = (): boolean => {
+  try {
+    execFileSync("docker", ["image", "inspect", DOCKER_IMAGE], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export interface DockerSshd {
+  readonly port: number;
+  readonly address: string;
+  /** A private key that `keyuser` accepts. */
+  readonly clientKey: string;
+  readonly knownHosts: string;
+  /** A `Host` block for this sshd, with no `IdentityFile`. */
+  readonly hostBlock: (alias: string, user: string, extra?: string) => string;
+  /** The sshd's log lines so far. */
+  readonly log: () => string;
+  readonly stop: () => Promise<void>;
+}
+
+const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
+
+/** True once the port answers with an SSH banner. */
+const banner = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = tcpConnect(port, "127.0.0.1");
+    const done = (ok: boolean) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(1000, () => done(false));
+    socket.on("data", (d) => done(d.toString().startsWith("SSH-")));
+    socket.on("error", () => done(false));
+    // docker-proxy accepts at once and closes the connection while sshd is not up yet.
+    socket.on("close", () => done(false));
+  });
+
+export async function startDockerSshd(): Promise<DockerSshd> {
+  const dir = await mkdtemp("/tmp/sst-docker.");
+  await chmod(dir, 0o700);
+  execFileSync("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "clientkey")]);
+  await chmod(join(dir, "clientkey.pub"), 0o644);
+  const id = docker(
+    "run",
+    "-d",
+    "--rm",
+    "-p",
+    "127.0.0.1::22",
+    "-v",
+    `${join(dir, "clientkey.pub")}:/home/keyuser/.ssh/authorized_keys:ro`,
+    DOCKER_IMAGE,
+  );
+  try {
+    const port = Number(/:(\d+)\s*$/m.exec(docker("port", id, "22/tcp"))?.[1]);
+    let ready = false;
+    for (let i = 0; i < 100 && !ready; i++) {
+      ready = await banner(port);
+      if (!ready) await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!ready) throw new Error(`the Docker sshd on port ${port} sent no SSH banner`);
+    const [type, key] = docker("exec", id, "cat", "/etc/ssh/ssh_host_ed25519_key.pub").split(" ");
+    const knownHosts = join(dir, "known_hosts");
+    await writeFile(knownHosts, `[127.0.0.1]:${port} ${type} ${key}\n`);
+    return {
+      port,
+      address: `127.0.0.1:${port}`,
+      clientKey: join(dir, "clientkey"),
+      knownHosts,
+      hostBlock: (alias, user, extra) =>
+        [
+          `Host ${alias}`,
+          "  HostName 127.0.0.1",
+          `  Port ${port}`,
+          `  User ${user}`,
+          `  UserKnownHostsFile ${knownHosts}`,
+          "  GlobalKnownHostsFile /dev/null",
+          ...(extra ? [extra] : []),
+          "",
+        ].join("\n"),
+      log: () => {
+        const r = spawnSync("docker", ["logs", id], { encoding: "utf8" });
+        return r.stdout + r.stderr;
+      },
+      stop: async () => {
+        execFileSync("docker", ["stop", "-t", "1", id], { stdio: "ignore" });
+        await rm(dir, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    execFileSync("docker", ["stop", "-t", "1", id], { stdio: "ignore" });
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
