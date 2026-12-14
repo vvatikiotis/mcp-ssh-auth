@@ -1,4 +1,5 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, type ChildProcessByStdio, spawn } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 import { Effect } from "effect";
 import { TailBuffer } from "./tail-buffer.ts";
 
@@ -19,6 +20,10 @@ export interface RunResult {
   /** The last KEPT_OUTPUT_BYTES of stderr alone. */
   readonly stderr: string;
   readonly timedOut: boolean;
+  /** With `stdoutLimit`: stdout alone, as bytes, cut at the limit; `out` then holds stderr only. */
+  readonly stdout?: Buffer;
+  /** With `stdoutLimit`: stdout passed the limit, so the process was ended. */
+  readonly stdoutOverLimit?: boolean;
 }
 
 export interface RunOptions {
@@ -28,6 +33,10 @@ export interface RunOptions {
   readonly onStderrLine?: (line: string) => void;
   /** Aborting it ends the process (and its process group), as a timeout does, but without setting `timedOut`. */
   readonly kill?: AbortSignal;
+  /** Written to the child's stdin, which is then closed. Unset: stdin is closed at once. */
+  readonly input?: Uint8Array;
+  /** Keep stdout apart, as bytes, up to this many; past it the process is ended. */
+  readonly stdoutLimit?: number;
 }
 
 /** Signal the child's whole process group (it runs detached, as its leader). ESRCH: already gone. */
@@ -45,8 +54,20 @@ const killGroup = (child: ChildProcess, signal: NodeJS.Signals) => {
  */
 export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: RunOptions): Effect.Effect<RunResult> =>
   Effect.callback<RunResult>((resume) => {
-    const child = spawn(cmd, args, { env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(cmd, args, {
+      env: options.env,
+      detached: true,
+      stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
+    if (options.input !== undefined && child.stdin) {
+      // The child may exit without reading all of it (a refused transfer): that is not an error here.
+      child.stdin.on("error", () => {});
+      child.stdin.end(options.input);
+    }
     const out = new TailBuffer(KEPT_OUTPUT_BYTES);
+    const stdoutChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stdoutOverLimit = false;
     const stderr = new TailBuffer(KEPT_OUTPUT_BYTES);
     let timedOut = false;
     let settled = false;
@@ -71,10 +92,24 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
       clearTimeout(graceTimer);
       child.stdout.destroy();
       child.stderr.destroy();
-      resume(Effect.succeed({ code, out: out.text(), outTruncated: out.truncated, stderr: stderr.text(), timedOut }));
+      const stdout = options.stdoutLimit === undefined ? {} : { stdout: Buffer.concat(stdoutChunks), stdoutOverLimit };
+      resume(
+        Effect.succeed({ code, out: out.text(), outTruncated: out.truncated, stderr: stderr.text(), timedOut, ...stdout }),
+      );
     };
     let partialLine = "";
-    child.stdout.on("data", (d: Buffer) => out.push(d));
+    child.stdout.on("data", (d: Buffer) => {
+      const limit = options.stdoutLimit;
+      if (limit === undefined) return out.push(d);
+      if (stdoutOverLimit) return;
+      if (stdoutBytes + d.length > limit) {
+        stdoutOverLimit = true;
+        terminate();
+        return;
+      }
+      stdoutChunks.push(d);
+      stdoutBytes += d.length;
+    });
     child.stderr.on("data", (d: Buffer) => {
       stderr.push(d);
       out.push(d);

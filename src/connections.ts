@@ -9,7 +9,7 @@ import type { ControlDir } from "./control-dir.ts";
 import { type CredentialsOptions, passCommand } from "./credentials.ts";
 import { outputForAgent } from "./output.ts";
 import { findPassEntries } from "./pass-store.ts";
-import { runProcess } from "./run-process.ts";
+import { type RunResult, runProcess } from "./run-process.ts";
 import { CONNECT_TIMEOUT_S, exitArgs, type LoginMethod, masterArgs, remoteArgs, type SshTarget } from "./ssh-args.ts";
 import { type ResolvedHost, type Route, resolveHost, SAFE_PATH, SSH_BIN, type SshConfigOptions } from "./ssh-config.ts";
 
@@ -64,18 +64,25 @@ export interface Connections {
   readonly isOpen: (alias: string) => boolean;
   readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError>;
   readonly run: (host: string, command: string, timeoutS: number) => Effect.Effect<ToolResult, ToolError>;
+  /** The open Connection to `host`, for a tool that runs its own ssh commands on it; fails if none is open. */
+  readonly use: (host: string) => Effect.Effect<SshTarget, ToolError>;
+  /**
+   * After an ssh command on `host` ended: whether the Connection vanished (ssh exits with 255 when the master is
+   * gone, after a direct login that the options refuse). If so, it is dropped from the record.
+   */
+  readonly vanished: (host: string, target: SshTarget, result: RunResult) => Effect.Effect<boolean>;
   readonly close: (host: string) => Effect.Effect<ToolResult>;
   /** Close every Connection: the MCP server is exiting. */
   readonly closeAll: () => Effect.Effect<void>;
 }
 
-const sshEnv = (): NodeJS.ProcessEnv => ({ ...process.env, PATH: SAFE_PATH });
+export const sshEnv = (): NodeJS.ProcessEnv => ({ ...process.env, PATH: SAFE_PATH });
 
 /**
  * ssh's own diagnostics, one per line; drops the notice OpenSSH 10 prints when stdin is not a terminal, and the
  * askpass helper's own lines (tagged).
  */
-const sshReason = (stderr: string, tag?: string) =>
+export const sshReason = (stderr: string, tag?: string) =>
   stderr
     .split("\n")
     .map((line) => line.trim())
@@ -373,21 +380,29 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       }).pipe(Effect.ensuring(Effect.sync(() => opening.delete(host))));
     });
 
+  const use: Connections["use"] = (host) =>
+    Effect.suspend(() => {
+      const connection = current(host);
+      return connection ? Effect.succeed(connection.target) : Effect.fail(notOpen(host));
+    });
+
+  const vanished: Connections["vanished"] = (host, target, result) =>
+    Effect.gen(function* () {
+      const gone =
+        result.code === 255 &&
+        (!existsSync(target.controlPath) || result.stderr.includes(`Control socket connect(${target.controlPath})`));
+      if (gone && open.get(host)?.target === target) yield* forget(host);
+      return gone;
+    });
+
   const run: Connections["run"] = (host, command, timeoutS) =>
     Effect.gen(function* () {
-      const connection = current(host);
-      if (!connection) return yield* notOpen(host);
-      const { target } = connection;
+      const target = yield* use(host);
       const result = yield* runProcess(SSH_BIN, remoteArgs(target, command), {
         env: sshEnv(),
         timeoutMs: timeoutS * 1000,
       });
-      // ssh exits with 255 when the master is gone: then it tried a direct login, which the options refuse.
-      const vanished =
-        result.code === 255 &&
-        (!existsSync(target.controlPath) || result.stderr.includes(`Control socket connect(${target.controlPath})`));
-      if (vanished) {
-        yield* forget(host);
+      if (yield* vanished(host, target, result)) {
         return yield* new ToolError({
           message: `The Connection to '${host}' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.`,
         });
@@ -419,5 +434,5 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       { concurrency: "unbounded", discard: true },
     );
 
-  return { isOpen: (alias) => current(alias) !== undefined, connect, run, close, closeAll };
+  return { isOpen: (alias) => current(alias) !== undefined, connect, run, use, vanished, close, closeAll };
 };

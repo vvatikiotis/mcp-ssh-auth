@@ -1,5 +1,5 @@
 import { userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
@@ -15,6 +15,7 @@ import { type Connections, makeConnections, ToolError, type ToolResult } from ".
 import { makeControlDir } from "./control-dir.ts";
 import { READ_TIMEOUT_MS, SEARCH_FOLDERS } from "./credentials.ts";
 import { type HostsDeps, listHosts } from "./hosts.ts";
+import { makeTransfers, TRANSFER_MAX_BYTES, TRANSFER_TIMEOUT_MS, type Transfers } from "./transfer.ts";
 
 export interface ServerOptions {
   /** The config file, read once at start. */
@@ -33,6 +34,10 @@ export interface ServerOptions {
   readonly searchFolders?: ReadonlyArray<string>;
   /** How long reading a `pass` entry may take, in milliseconds. Default 60 s. */
   readonly readTimeoutMs?: number;
+  /** The folder local transfer paths must be inside. Default: the folder the harness started the MCP server in. */
+  readonly workingDir?: string;
+  /** How long one file transfer may take, in milliseconds. Default 120 s. */
+  readonly transferTimeoutMs?: number;
 }
 
 const DEFAULT_IDLE_TIMEOUT = "30m";
@@ -47,6 +52,7 @@ interface ToolContext {
   readonly config: Config;
   readonly hosts: HostsDeps;
   readonly connections: Connections;
+  readonly transfers: Transfers;
 }
 
 /** One of the MCP server's tools: its MCP listing and a handler that checks its arguments and runs it. */
@@ -68,6 +74,22 @@ const decodeArgs = <S extends Schema.Top>(tool: string, schema: S, args: unknown
 const HostArgs = Schema.Struct({ host: Schema.String });
 const ConnectArgs = Schema.Struct({ host: Schema.String, address: Schema.String, via: Schema.optionalKey(Schema.String) });
 const RunArgs = Schema.Struct({ host: Schema.String, command: Schema.String, timeout: Schema.optionalKey(Schema.Unknown) });
+const PutArgs = Schema.Struct({
+  host: Schema.String,
+  local_path: Schema.String,
+  remote_path: Schema.String,
+  mode: Schema.optionalKey(Schema.String),
+});
+const GetArgs = Schema.Struct({
+  host: Schema.String,
+  remote_path: Schema.String,
+  local_path: Schema.String,
+  overwrite: Schema.optionalKey(Schema.Boolean),
+});
+
+const TRANSFER_RULES =
+  `Single regular files only, up to ${TRANSFER_MAX_BYTES / 1024 / 1024} MB; for a folder, pack an archive with ssh_run and tar. ` +
+  "The local path is relative to the working directory and must stay inside it. Returns paths, size and SHA-256, never the contents.";
 
 /** `ssh_run`'s timeout in seconds: a whole number from 1 to 120, 60 when not given. */
 const RUN_TIMEOUT = { default: 60, max: 120 };
@@ -167,6 +189,59 @@ const tools: ReadonlyArray<ToolSpec> = [
   },
   {
     listing: {
+      name: "ssh_put",
+      description:
+        "Upload one local file to an absolute path on a Host with an open Connection, as the Login user. An existing " +
+        "remote file is backed up to ~/.ssh-secrets-mcp-backups/<timestamp>/… on the Host and overwritten in place, " +
+        "keeping its owner, group and mode; a new file gets mode (default 0644). The SHA-256 is checked on the Host, and " +
+        `a failed write is undone. The remote folder must exist. ${TRANSFER_RULES}`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          host: hostProperty,
+          local_path: { type: "string", description: "The local file, relative to the working directory." },
+          remote_path: { type: "string", description: "The absolute path of the file on the Host." },
+          mode: {
+            type: "string",
+            description: "Octal mode of a new file, such as 0640; default 0644. Refused for an existing file.",
+          },
+        },
+        required: ["host", "local_path", "remote_path"],
+        additionalProperties: false,
+      },
+    },
+    run: ({ transfers }, args) =>
+      Effect.gen(function* () {
+        const { host, local_path, remote_path, mode } = yield* decodeArgs("ssh_put", PutArgs, args);
+        return yield* transfers.put({ host, localPath: local_path, remotePath: remote_path, mode });
+      }),
+  },
+  {
+    listing: {
+      name: "ssh_get",
+      description:
+        "Download one file from an absolute path on a Host with an open Connection, as the Login user, to a local path. " +
+        `An existing local file is replaced only with overwrite: true; a failed download leaves it unchanged. ${TRANSFER_RULES}`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          host: hostProperty,
+          remote_path: { type: "string", description: "The absolute path of the file on the Host." },
+          local_path: { type: "string", description: "The local file to write, relative to the working directory. Its folder must exist." },
+          overwrite: { type: "boolean", description: "Replace an existing local file. Default false." },
+        },
+        required: ["host", "remote_path", "local_path"],
+        additionalProperties: false,
+      },
+    },
+    run: ({ transfers }, args) =>
+      Effect.gen(function* () {
+        const { host, remote_path, local_path, overwrite } = yield* decodeArgs("ssh_get", GetArgs, args);
+        return yield* transfers.get({ host, remotePath: remote_path, localPath: local_path, overwrite: overwrite ?? false });
+      }),
+  },
+  {
+    listing: {
       name: "ssh_close",
       description: "Close the Connection to a Host.",
       inputSchema: { type: "object", properties: { host: hostProperty }, required: ["host"], additionalProperties: false },
@@ -211,7 +286,22 @@ export async function startMcpServer(options: ServerOptions): Promise<McpServerH
           idleTimeout: options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT,
         });
         const hosts: HostsDeps = { ssh, passStore, isConnectionOpen: connections.isOpen };
-        return { config, hosts, connections } satisfies ToolContext;
+        const home = options.home ?? userInfo().homedir;
+        const transfers = makeTransfers({
+          connections,
+          localPaths: {
+            workingDir: options.workingDir ?? process.cwd(),
+            home,
+            forbidden: [
+              passStore,
+              controlDir.path,
+              dirname(options.configFile),
+              ...[config.passPath, config.gpgPath].flatMap((file) => (file === undefined ? [] : [dirname(file)])),
+            ],
+          },
+          timeoutMs: options.transferTimeoutMs ?? TRANSFER_TIMEOUT_MS,
+        });
+        return { config, hosts, connections, transfers } satisfies ToolContext;
       }),
     ),
   );

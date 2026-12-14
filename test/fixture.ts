@@ -23,6 +23,10 @@ export interface FixtureOptions {
   readonly searchFolders?: ReadonlyArray<string>;
   /** How long reading a pass entry may take, instead of 60 s. */
   readonly readTimeoutMs?: number;
+  /** The working directory of the MCP server; default: a folder `work` in the fixture's folder. */
+  readonly workDir?: (dir: string) => string;
+  /** How long one file transfer may take, instead of 120 s. */
+  readonly transferTimeoutMs?: number;
 }
 
 export interface Fixture {
@@ -31,6 +35,8 @@ export interface Fixture {
   readonly home: string;
   readonly configFile: string;
   readonly controlDir: string;
+  /** The MCP server's working directory: local transfer paths must be inside it. */
+  readonly workDir: string;
   readonly client: Client;
   readonly callTool: (name: string, args?: Record<string, unknown>, signal?: AbortSignal) => Promise<CallToolResult>;
   readonly close: () => Promise<void>;
@@ -58,6 +64,8 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
   if (options.gpgAgentConf !== undefined) await writeFile(join(home, ".gnupg", "gpg-agent.conf"), options.gpgAgentConf);
 
   const controlDir = join(dir, "control");
+  const workDir = options.workDir?.(dir) ?? join(dir, "work");
+  await mkdir(workDir, { recursive: true });
   await options.beforeStart?.({ controlDir });
   const server = await startMcpServer({
     configFile,
@@ -68,6 +76,8 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     ...(options.idleTimeout === undefined ? {} : { idleTimeout: options.idleTimeout }),
     ...(options.searchFolders === undefined ? {} : { searchFolders: options.searchFolders }),
     ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
+    workingDir: workDir,
+    ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -79,6 +89,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     home,
     configFile,
     controlDir,
+    workDir,
     client,
     callTool: async (name, args = {}, signal) =>
       (await client.callTool({ name, arguments: args }, undefined, signal ? { signal } : undefined)) as CallToolResult,
