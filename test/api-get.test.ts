@@ -296,7 +296,7 @@ describe("API profiles are checked at start", () => {
     {
       name: "an unknown auth.type",
       lines: () => good.host + good.url() + "    auth: { type: magic, entry: api/bad }\n" + good.deny,
-      problem: "api.bad.auth.type: unknown type 'magic'; supported: bearer, header, basic",
+      problem: "api.bad.auth.type: unknown type 'magic'; supported: bearer, header, basic, client_credentials",
     },
     {
       name: "a missing auth.entry",
@@ -327,6 +327,26 @@ describe("API profiles are checked at start", () => {
       name: "a basic profile whose user holds a colon",
       lines: () => good.host + good.url() + '    auth: { type: basic, user: "svc:reader", entry: api/bad }\n' + good.deny,
       problem: "api.bad.auth.user: must not contain ':'",
+    },
+    {
+      name: "a client_credentials profile without a token_path",
+      lines: () => good.host + good.url() + "    auth: { type: client_credentials, client_id: c, entry: api/bad }\n" + good.deny,
+      problem: "api.bad.auth.token_path: missing",
+    },
+    {
+      name: "a client_credentials profile without a client_id",
+      lines: () => good.host + good.url() + "    auth: { type: client_credentials, token_path: /token, entry: api/bad }\n" + good.deny,
+      problem: "api.bad.auth.client_id: missing",
+    },
+    {
+      name: "a client_credentials token_path that does not start with '/'",
+      lines: () => good.host + good.url() + "    auth: { type: client_credentials, token_path: token, client_id: c, entry: api/bad }\n" + good.deny,
+      problem: "api.bad.auth.token_path: must start with '/'",
+    },
+    {
+      name: "a client_credentials token_path with a space",
+      lines: () => good.host + good.url() + '    auth: { type: client_credentials, token_path: "/to ken", client_id: c, entry: api/bad }\n' + good.deny,
+      problem: "api.bad.auth.token_path: must not contain a space or control character",
     },
     {
       name: "a host that is not a string",

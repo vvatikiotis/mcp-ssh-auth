@@ -11,7 +11,9 @@ import type { AllowlistEntry } from "./config.ts";
 export type ApiAuth =
   | { readonly type: "bearer"; readonly entry: string }
   | { readonly type: "header"; readonly name: string; readonly entry: string }
-  | { readonly type: "basic"; readonly user: string; readonly entry: string };
+  | { readonly type: "basic"; readonly user: string; readonly entry: string }
+  /** OAuth2 `client_credentials`: the entry holds the client secret, traded at `tokenPath` for an Access token. */
+  | { readonly type: "client_credentials"; readonly tokenPath: string; readonly clientId: string; readonly entry: string };
 
 export interface ApiProfile {
   readonly name: string;
@@ -86,6 +88,14 @@ const basicUser = (raw: Record<string, unknown>): string => {
   return user;
 };
 
+/** A `token_path`: a path on `base_url`, starting with `/`, without spaces or control characters. */
+const tokenPath = (raw: Record<string, unknown>): string => {
+  const path = requiredString(raw, "token_path", "auth.");
+  if (!path.startsWith("/")) throw new Problem("auth.token_path", "must start with '/'");
+  if (/[\x00-\x20\x7f]/.test(path)) throw new Problem("auth.token_path", "must not contain a space or control character");
+  return path;
+};
+
 /** Each `auth.type`: its fields besides `type`, and how to read them. */
 const AUTH_TYPES: Readonly<Record<string, { readonly fields: ReadonlyArray<string>; readonly read: (raw: Record<string, unknown>) => ApiAuth }>> = {
   bearer: { fields: ["entry"], read: (raw) => ({ type: "bearer", entry: requiredString(raw, "entry", "auth.") }) },
@@ -96,6 +106,15 @@ const AUTH_TYPES: Readonly<Record<string, { readonly fields: ReadonlyArray<strin
   basic: {
     fields: ["user", "entry"],
     read: (raw) => ({ type: "basic", user: basicUser(raw), entry: requiredString(raw, "entry", "auth.") }),
+  },
+  client_credentials: {
+    fields: ["token_path", "client_id", "entry"],
+    read: (raw) => ({
+      type: "client_credentials",
+      tokenPath: tokenPath(raw),
+      clientId: requiredString(raw, "client_id", "auth."),
+      entry: requiredString(raw, "entry", "auth."),
+    }),
   },
 };
 
