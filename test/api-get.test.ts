@@ -283,6 +283,14 @@ describe("API profiles are checked at start", () => {
       lines: () => good.host + good.url() + `    auth: { type: header, name: ${header}, entry: api/bad }\n` + good.deny,
       problem: `api.bad.auth.name: '${header}' is not allowed for type header`,
     })),
+    // Headers that frame or carry the request.
+    ...["content-type", "Content-Length", "TRANSFER-ENCODING", "Connection", "keep-alive", "Upgrade", "TE", "trailer", "Expect"].map(
+      (header) => ({
+        name: `a header profile named '${header}'`,
+        lines: () => good.host + good.url() + `    auth: { type: header, name: ${header}, entry: api/bad }\n` + good.deny,
+        problem: `api.bad.auth.name: '${header}' is not allowed for type header`,
+      }),
+    ),
     {
       name: "a header profile whose name is not an HTTP header name",
       lines: () => good.host + good.url() + '    auth: { type: header, name: "X API Key", entry: api/bad }\n' + good.deny,
