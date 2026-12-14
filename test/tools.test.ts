@@ -1,9 +1,19 @@
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type Fixture, startFixture, textOf } from "./fixture.ts";
+
+/** The account's home folder (from the passwd entry) as `userInfo` reports it: the real one unless a test sets it. */
+const account = vi.hoisted(() => ({ homedir: undefined as string | undefined }));
+vi.mock("node:os", async (importOriginal) => {
+  const os = await importOriginal<typeof import("node:os")>();
+  const userInfo = () => {
+    const info = os.userInfo();
+    return account.homedir === undefined ? info : { ...info, homedir: account.homedir };
+  };
+  return { ...os, userInfo, default: { ...os, userInfo } };
+});
 
 let fixture: Fixture | undefined;
 afterEach(async () => {
@@ -255,6 +265,25 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     }
   };
   const vm8 = "Host vm8\n  HostName 10.1.2.3\n";
+  /** Runs `body` with HOME, which the check expands ~ and a relative path with, set to `home`. */
+  const withHome = async (home: string, body: () => Promise<void>) => {
+    const saved = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      await body();
+    } finally {
+      process.env.HOME = saved;
+    }
+  };
+  /** Runs `body` with both HOME and the account's home folder set to `home`, as when HOME is left as it is. */
+  const withAccountHome = async (home: string, body: () => Promise<void>) => {
+    account.homedir = home;
+    try {
+      await withHome(home, body);
+    } finally {
+      account.homedir = undefined;
+    }
+  };
   /** vm8 has a pass entry, so its login method is key-only only when its own Host block sets IdentityFile. */
   const listVm8 = async (sshConfig: string) => {
     fixture = await startFixture({ config: "hosts:\n  vm8: { sudo: false }\n", sshConfig, passEntries: [`vm8/${me}`] });
@@ -423,12 +452,14 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       expect(entry?.problem).toBe(cannotTell(f, `${inc}/key.conf`, 4));
     });
 
-    // ssh reads a relative Include path from ~/.ssh (~ from HOME). The test cannot write there, and a path climbing
-    // out with .. fails the check, so the path is ~/.ssh itself: a folder, which ssh includes without complaint.
-    test.skipIf(!existsSync(join(homedir(), ".ssh")))("a relative Include path is checked in ~/.ssh", async () => {
-      const f = await start(vm8Including("."));
-      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
-      expect(entry?.problem).toBe(cannotTell(f, join(homedir(), ".ssh"), 4));
+    test("a relative Include path is checked in ~/.ssh", async () => {
+      const home = join(inc, "home");
+      await files({ "home/.ssh/key.conf": "IdentityFile ~/.ssh/id_vm8\n" });
+      await withAccountHome(home, async () => {
+        const f = await start(vm8Including("key.conf"));
+        const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
+        expect(entry?.problem).toBe(cannotTell(f, join(home, ".ssh/key.conf"), 4));
+      });
     });
 
     test("an Include of a glob matching a file ssh did not report is checked too", async () => {
@@ -519,23 +550,36 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       expect(entry?.problem).toBe(mayDiffer(`${inc}/${arg}`, reason, join(fixture!.dir, "ssh_config"), 4));
     });
 
-    /** Runs `body` with HOME, which the check expands ~ and a relative path with, set to `home`. */
-    const withHome = async (home: string, body: () => Promise<void>) => {
-      const saved = process.env.HOME;
-      process.env.HOME = home;
-      try {
-        await body();
-      } finally {
-        process.env.HOME = saved;
-      }
-    };
+    // OpenSSH 10.2 expands ~ and a relative path under $HOME; other builds under the account's home folder.
+    test.each(["conf.d/a.conf", "~/a.conf", "~", "conf.d/*.conf"])(
+      "an Include argument expanded under the home folder fails the check when $HOME is not the account's (%s)",
+      async (arg) => {
+        const home = join(inc, "home");
+        await files({ "home/.ssh/conf.d/a.conf": "", "home/a.conf": "" });
+        await withHome(home, async () => {
+          const entry = await listVm8(`${vm8}  User ${me}\n  Include ${arg}\n`);
+          expect(entry?.problem).toBe(
+            `Cannot tell which files ~/.ssh/config includes for 'vm8': the Include argument '${arg}' is expanded under the home folder, and $HOME (${home}) is not the home folder of the Operator's account (${userInfo().homedir}), which ssh may use instead (Include at ${join(fixture!.dir, "ssh_config")} line 4).`,
+          );
+        });
+      },
+    );
+
+    test("an absolute Include argument is checked as usual when $HOME is not the account's home folder", async () => {
+      await files({ "conf.d/a.conf": `User ${me}\n` });
+      await withHome(join(inc, "home"), async () => {
+        const entry = await listVm8(`${vm8}  Include ${inc}/conf.d/a.conf ${inc}/missing.conf ${inc}/conf.d/*.conf\n`);
+        expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
+        expect(entry).not.toHaveProperty("problem");
+      });
+    });
 
     test.each(["conf.d/*.conf", "~/conf.d/*.conf"])(
       "a glob under a home folder holding a [ fails the check (%s)",
       async (arg) => {
         const home = join(inc, "home[x]");
         await files({ "home[x]/.ssh/conf.d/a.conf": "", "home[x]/conf.d/a.conf": "" });
-        await withHome(home, async () => {
+        await withAccountHome(home, async () => {
           const entry = await listVm8(`${vm8}  User ${me}\n  Include ${arg}\n`);
           const reason = `a glob expanded under the home folder ${home}, whose path holds *, ?, [, a backslash or a character outside ASCII`;
           expect(entry?.problem).toBe(mayDiffer(arg, reason, join(fixture!.dir, "ssh_config"), 4));
@@ -544,7 +588,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     );
 
     test("a plain path, or an absolute glob, is checked as usual under a home folder holding a [", async () => {
-      await withHome(join(inc, "home[x]"), async () => {
+      await withAccountHome(join(inc, "home[x]"), async () => {
         const entry = await listVm8(`${vm8}  User ${me}\n  Include missing.conf ~/missing.conf ${inc}/*.conf\n`);
         expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
         expect(entry).not.toHaveProperty("problem");
@@ -565,6 +609,23 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/conf.d/*\n`);
       expect(entry?.problem).toBe(
         `Cannot tell which files ~/.ssh/config includes for 'vm8': the Include argument '${inc}/conf.d/*' matches the folder ${inc}/conf.d/sub, which ssh may read differently on another platform (Include at ${join(fixture!.dir, "ssh_config")} line 4).`,
+      );
+    });
+
+    test.each([
+      ["a folder", async () => files({ "conf.d/a.conf": "" })],
+      [
+        "a link to a folder",
+        async () => {
+          await files({ "other/a.conf": "" });
+          await symlink(join(inc, "other"), join(inc, "conf.d"));
+        },
+      ],
+    ])("a plain path naming %s fails the check", async (_, make) => {
+      await make();
+      const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/conf.d\n`);
+      expect(entry?.problem).toBe(
+        `Cannot tell which files ~/.ssh/config includes for 'vm8': the Include argument '${inc}/conf.d' names the folder ${inc}/conf.d, which ssh may read differently on another platform (Include at ${join(fixture!.dir, "ssh_config")} line 4).`,
       );
     });
 
