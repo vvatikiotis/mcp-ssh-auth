@@ -61,6 +61,9 @@ describe("config file errors", () => {
     ["an alias starting with -", "hosts:\n  -oProxyCommand=x: { sudo: true }\n", "hosts.-oProxyCommand=x: not a valid Host alias"],
     ["an alias with a wildcard", "hosts:\n  'vm*': { sudo: true }\n", "hosts.vm*: not a valid Host alias"],
     ["an alias with a space", "hosts:\n  'vm 8': { sudo: true }\n", "hosts.vm 8: not a valid Host alias"],
+    ["an alias with an @", "hosts:\n  egov@vm8: { sudo: true }\n", "hosts.egov@vm8: not a valid Host alias"],
+    ["an unknown top-level key (a typo of pass_store)", "hosts: {}\npass_stor: /x\n", "pass_stor: unknown field"],
+    ["an unknown top-level key beside a good file", "hosts:\n  vm8: { sudo: true }\napi: {}\ntimeout: 30\n", "timeout: unknown field"],
   ])("%s fails every tool call, naming the field and the problem", async (_name, config, problem) => {
     fixture = await startFixture({ config });
     const result = await fixture.callTool("ssh_hosts");
