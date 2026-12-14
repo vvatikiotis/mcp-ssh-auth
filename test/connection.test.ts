@@ -339,12 +339,18 @@ describe("Connection lifetime", () => {
   });
 
   test("using a Connection restarts its idle time", async () => {
-    const f = await start({ idleTimeout: "2s" });
+    // ssh counts ControlPersist in whole seconds of a monotonic clock, so a 4 s idle time can end after just over 3 s.
+    // Uses 1 s apart keep it from running out, with 2 s to spare per gap for a slow, loaded machine.
+    const idleS = 4;
+    const f = await start({ idleTimeout: `${idleS}s` });
     await connect(f);
-    for (let i = 0; i < 4; i++) {
+    const started = Date.now();
+    for (let i = 0; i < 6; i++) {
       await new Promise((r) => setTimeout(r, 1000));
       expect(textOf(await f.callTool("ssh_run", { host: "vm1", command: "true" }))).toBe("[exit 0]");
     }
+    // The Connection outlived its idle time, so the uses restarted it.
+    expect(Date.now() - started).toBeGreaterThan(idleS * 1000);
   });
 
   test("Connections close when the MCP server exits", async () => {
