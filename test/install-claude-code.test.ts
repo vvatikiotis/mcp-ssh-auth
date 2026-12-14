@@ -109,6 +109,28 @@ test("refuses a pass_store, pass_path or gpg_path that is not an absolute path, 
 });
 
 test.each([
+  ["a top-level key", "hosts: {}\npass_stor: /x\n", "config.yaml: pass_stor: unknown field. Fix the file and run this again."],
+  ["a field in a Host entry", "hosts:\n  vm8: { sudo: true, sudo_user: x }\n", "config.yaml: hosts.vm8.sudo_user: unknown field."],
+])("refuses a config file with %s the MCP server does not know, naming it, and leaves the settings as they were", async (_, yaml, named) => {
+  const before = { theme: "dark" };
+  await writeSettings(before);
+  await writeConfig(yaml);
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(named);
+  expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual(before);
+  await expect(readFile(`${settingsFile()}.bak`, "utf8")).rejects.toThrow();
+});
+
+test("a config file with only keys the MCP server knows installs", async () => {
+  await writeConfig("hosts:\n  vm8: { sudo: true }\napi: {}\npass_store: /x\npass_path: /y/pass\ngpg_path: /z/gpg\n");
+  const result = install();
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  expect((await installed()).sandbox.filesystem.denyRead).toContain("/x");
+});
+
+test.each([
   ["allowAllUnixSockets", { sandbox: { network: { allowAllUnixSockets: true } } }, "sandbox.network.allowAllUnixSockets"],
   ["allowUnixSockets", { sandbox: { network: { allowUnixSockets: ["/tmp/x.sock"] } } }, "sandbox.network.allowUnixSockets"],
   ["an allowRead that re-opens ~/.gnupg", { sandbox: { filesystem: { allowRead: ["~/.gnupg/pubring.kbx"] } } }, "~/.gnupg/pubring.kbx"],

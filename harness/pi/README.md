@@ -34,7 +34,7 @@ Requires Node 22.18 or later (Node runs the TypeScript sources directly) and the
    - keeps the previous `guardrails.json` as `guardrails.json.bak`;
    - gives a `pass_store` from the config file no access, like `~/.password-store`, and makes the folders of `pass_path` and `gpg_path` read-only, like `/opt/homebrew`.
 
-   It writes nothing, and says why, if the config file or `guardrails.json` cannot be parsed, if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if `guardrails.json` has `permissionGate.allowedPatterns`. guardrails lets a command that matches an allowed pattern through before it checks the auto-deny patterns, and a pattern matches as a substring, so an allowed `git` would let `git status; pass show x` run.
+   It writes nothing, and says why, if the config file or `guardrails.json` cannot be parsed, if the config file has a key the MCP server does not know (a typo such as `pass_stor`, at the top level or in a Host entry), if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if `guardrails.json` has `permissionGate.allowedPatterns`. guardrails lets a command that matches an allowed pattern through before it checks the auto-deny patterns, and a pattern matches as a substring, so an allowed `git` would let `git status; pass show x` run.
 
    With `PI_CODING_AGENT_DIR` set, it installs in `$PI_CODING_AGENT_DIR/extensions/` instead, where pi and guardrails then read it, and makes that `extensions/` folder, `settings.json` and `mcp.json` in `$PI_CODING_AGENT_DIR` read-only too.
 4. Register the MCP server at user level, under the name `ssh-secrets-mcp`. The installer prints the exact command, for example:

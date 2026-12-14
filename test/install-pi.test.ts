@@ -173,6 +173,24 @@ test("refuses, writing nothing, when pass_store, pass_path or gpg_path is not an
   await expectRefusal("gpg_path: must be an absolute path");
 });
 
+test.each([
+  ["a top-level key", "hosts: {}\npass_stor: /x\n", "config.yaml: pass_stor: unknown field. Fix the file and run this again."],
+  ["a field in a Host entry", "hosts:\n  vm8: { sudo: true, sudo_user: x }\n", "config.yaml: hosts.vm8.sudo_user: unknown field."],
+])("refuses, writing nothing, when the config file has %s the MCP server does not know", async (_, yaml, named) => {
+  await writeGuardrails({ enabled: false });
+  await writeConfig(yaml);
+  await expectRefusal(named);
+  await expect(readFile(`${guardrailsFile()}.bak`, "utf8")).rejects.toThrow();
+});
+
+test("a config file with only keys the MCP server knows installs", async () => {
+  await writeConfig("hosts:\n  vm8: { sudo: true }\napi: {}\npass_store: /x\npass_path: /y/pass\ngpg_path: /z/gpg\n");
+  const result = install();
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  expect(refusedBy(await installed(), "read", "/x/a.gpg", home)).toBeDefined();
+});
+
 test("refuses, writing nothing, when guardrails.json is not valid JSON", async () => {
   await mkdir(extensions(), { recursive: true });
   await writeFile(guardrailsFile(), "{ not json");

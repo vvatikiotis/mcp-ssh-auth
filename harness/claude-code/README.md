@@ -22,7 +22,7 @@ Requires Node 22.18 or later (Node runs the TypeScript sources directly) and the
    - the previous file is kept as `~/.claude/settings.json.bak`;
    - a `pass_store` from the config file is denied like `~/.password-store`, and the folders of `pass_path` and `gpg_path` are made read-only like `/opt/homebrew`.
 
-   It writes nothing, and says why, if the config file or `~/.claude/settings.json` cannot be parsed, if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if your user settings set `sandbox.allowUnsandboxedCommands` to anything but `false` or `sandbox.failIfUnavailable` to anything but `true`, set `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`, or have an `allowRead` entry that re-opens a denied read place.
+   It writes nothing, and says why, if the config file or `~/.claude/settings.json` cannot be parsed, if the config file has a key the MCP server does not know (a typo such as `pass_stor`, at the top level or in a Host entry), if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if your user settings set `sandbox.allowUnsandboxedCommands` to anything but `false` or `sandbox.failIfUnavailable` to anything but `true`, set `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`, or have an `allowRead` entry that re-opens a denied read place.
 3. Register the MCP server at user level, under the name `ssh-secrets-mcp`. The installer prints the exact command, for example:
 
    ```sh

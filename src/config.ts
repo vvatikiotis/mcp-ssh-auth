@@ -92,6 +92,23 @@ const ConfigSchema = Schema.Struct({
   gpg_path: Schema.optionalKey(Executable),
 }).annotate({ messageUnexpectedKey: "unknown field" });
 
+const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * The first key of a parsed config file that the MCP server does not know, as "<key>" or "hosts.<alias>.<key>":
+ * the keys ConfigSchema and AllowlistEntrySchema reject as unknown fields. What the harness installers check, so that
+ * the two never disagree.
+ */
+export const unknownConfigKey = (parsed: Record<string, unknown>): string | undefined => {
+  const unknown = Object.keys(parsed).find((key) => key !== "api" && !Object.hasOwn(ConfigSchema.fields, key));
+  if (unknown !== undefined) return unknown;
+  for (const [alias, entry] of Object.entries(isMapping(parsed["hosts"]) ? parsed["hosts"] : {})) {
+    const field = Object.keys(isMapping(entry) ? entry : {}).find((key) => !Object.hasOwn(AllowlistEntrySchema.fields, key));
+    if (field !== undefined) return `hosts.${alias}.${field}`;
+  }
+  return undefined;
+};
+
 const fail = (file: string, problem: string) => new ConfigError({ message: configProblem(file, problem) });
 
 /** The first line of a `yaml` error message, without the code frame that follows it. */
