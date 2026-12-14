@@ -31,6 +31,8 @@ export interface DockerSshd {
   readonly hostBlock: (alias: string, user: string, extra?: string) => string;
   /** The sshd's log lines so far. */
   readonly log: () => string;
+  /** Run a shell command in the container as root, outside any Connection; returns its stdout. Throws on a non-zero exit. */
+  readonly exec: (command: string) => string;
   readonly stop: () => Promise<void>;
 }
 
@@ -99,6 +101,7 @@ export async function startDockerSshd(): Promise<DockerSshd> {
         const r = spawnSync("docker", ["logs", id], { encoding: "utf8" });
         return r.stdout + r.stderr;
       },
+      exec: (command) => execFileSync("docker", ["exec", "-u", "root", id, "sh", "-c", command], { encoding: "utf8" }),
       stop: async () => {
         execFileSync("docker", ["stop", "-t", "1", id], { stdio: "ignore" });
         await rm(dir, { recursive: true, force: true });

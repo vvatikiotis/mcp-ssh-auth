@@ -1,0 +1,469 @@
+/**
+ * ssh_put_sudo and ssh_get_sudo, on the Docker sshd: `pwuser` logs in with its password and has `ALL=(ALL) ALL`,
+ * so sudo needs the password. The MCP server gets it from a fake `pass` (`pass_path`). Tests check and prepare the
+ * Host's files as root with `docker exec`, outside any Connection.
+ */
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
+import { type Fixture, startFixture, textOf } from "./fixture.ts";
+
+/** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
+const GUI_PINENTRY = "pinentry-program /opt/homebrew/bin/pinentry-mac\n";
+
+const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+
+let scratch: string;
+beforeAll(async () => {
+  scratch = await mkdtemp(join(tmpdir(), "sst-sudo-transfer-"));
+});
+afterAll(async () => {
+  await rm(scratch, { recursive: true, force: true });
+});
+
+let fixture: Fixture | undefined;
+afterEach(async () => {
+  await fixture?.close();
+  fixture = undefined;
+});
+
+/** A fake `pass` that records its arguments and prints `output` exactly. */
+const fakePass = async (output: string) => {
+  const folder = await mkdtemp(join(scratch, "bin-"));
+  const path = join(folder, "pass");
+  await writeFile(join(folder, "output"), output);
+  await writeFile(path, `#!/bin/sh\necho "$*" >> '${folder}/runs'\ncat '${folder}/output'\n`);
+  await chmod(path, 0o755);
+  const runs = async () => (await readFile(join(folder, "runs"), "utf8").catch(() => "")).split("\n").filter(Boolean);
+  return { path, runs };
+};
+
+describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", () => {
+  let sshd: DockerSshd;
+  beforeAll(async () => {
+    sshd = await startDockerSshd();
+  }, 60_000);
+  afterAll(async () => {
+    await sshd?.stop();
+  });
+
+  /** A root-only folder on the Host for each test. */
+  let remote: string;
+  afterEach(() => {
+    if (remote) sshd.exec(`rm -rf ${remote} /var/backups/ssh-secrets-mcp /home/pwuser/.ssh`);
+  });
+
+  interface StartOptions {
+    readonly entry?: string;
+    /** pwuser logs in with the test key, so the entry is read only for sudo. */
+    readonly keyLogin?: boolean;
+    readonly transferTimeoutMs?: number;
+    readonly hosts?: string;
+    readonly passEntries?: ReadonlyArray<string>;
+  }
+
+  /** An MCP server with an open Connection to dpw (pwuser, password login), and a fresh root-only remote folder. */
+  const connected = async (options: StartOptions = {}) => {
+    remote = sshd.exec("mktemp -d /srv/sst.XXXXXX").trim();
+    sshd.exec(`chmod 0700 ${remote}`);
+    const pass = await fakePass(options.entry ?? `${PWUSER_PASSWORD}\nsecond line\n`);
+    if (options.keyLogin) sshd.exec(`install -d -o pwuser -m 0700 /home/pwuser/.ssh && cp /root/.ssh/authorized_keys /home/pwuser/.ssh/`);
+    fixture = await startFixture({
+      config: `hosts:\n${options.hosts ?? "  dpw: { sudo: true }\n"}pass_path: ${pass.path}\n`,
+      sshConfig: sshd.hostBlock("dpw", "pwuser") + `Host *\n  IdentityFile ${sshd.clientKey}\n  IdentitiesOnly yes\n`,
+      passEntries: options.passEntries ?? ["egov/dpw/pwuser"],
+      gpgAgentConf: GUI_PINENTRY,
+      ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
+    });
+    const result = await fixture.callTool("ssh_connect", { host: "dpw", address: sshd.address });
+    expect(textOf(result)).toMatch(/^Connected to 'dpw'/);
+    return { f: fixture, pass };
+  };
+
+  /** Owner, group, mode and contents of a Host file, read as root. */
+  const remoteFile = (path: string) => {
+    const [owner, group, mode] = sshd.exec(`stat -c '%U %G %a' ${path}`).trim().split(" ");
+    return { owner, group, mode, contents: sshd.exec(`cat ${path}`) };
+  };
+
+  const WITHHELD =
+    "Output withheld: it contained a Credential or Access token used in this call. The Connection to 'dpw' was closed; call ssh_connect to open a new one.";
+
+  /** The Connection to dpw is closed: ssh_run needs ssh_connect first. */
+  const expectClosed = async (f: Fixture) => {
+    expect(textOf(await f.callTool("ssh_run", { host: "dpw", command: "true" }))).toMatch(/^No Connection to 'dpw' is open/);
+  };
+
+  /** pwuser's private upload folders left in /tmp: none after any ssh_put_sudo. */
+  const uploadsLeft = () => sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-' || true").trim();
+
+  /** Each tool with valid arguments: a new file for ssh_put_sudo, an existing root-only file for ssh_get_sudo. */
+  const transfer = async (f: Fixture, tool: "ssh_put_sudo" | "ssh_get_sudo") => {
+    if (tool === "ssh_put_sudo") {
+      await writeFile(join(f.workDir, "up"), "up\n");
+      return f.callTool(tool, { host: "dpw", local_path: "up", remote_path: join(remote, "up") });
+    }
+    sshd.exec(`echo down > ${remote}/down`);
+    return f.callTool(tool, { host: "dpw", remote_path: join(remote, "down"), local_path: "down" });
+  };
+
+  describe.each(["ssh_put_sudo", "ssh_get_sudo"] as const)("%s refuses as ssh_run_sudo does", (tool) => {
+    test("sudo: false in the Allowlist entry fails without reading the entry or running", async () => {
+      const { f, pass } = await connected({ hosts: "  dpw: { sudo: false }\n" });
+      const readsAfterLogin = (await pass.runs()).length;
+      const result = await transfer(f, tool);
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe("sudo is not allowed on 'dpw': its Allowlist entry has sudo: false. Nothing was run.");
+      expect((await pass.runs()).length).toBe(readsAfterLogin);
+      expect(sshd.exec(`ls -A ${remote}`).trim()).toBe(tool === "ssh_get_sudo" ? "down" : "");
+      expect(existsSync(join(f.workDir, "down"))).toBe(false);
+      expect(uploadsLeft()).toBe("");
+    });
+
+    test("no pass entry for the Login user fails with 'no pass entry', without running", async () => {
+      // pwuser has a key here, so it logs in without the entry.
+      const { f, pass } = await connected({ passEntries: [], keyLogin: true });
+      const result = await transfer(f, tool);
+      expect(textOf(result)).toBe(
+        "sudo is unavailable on 'dpw': no pass entry <…>/dpw/pwuser holds the sudo password of 'pwuser'. Nothing was run.",
+      );
+      expect(await pass.runs()).toEqual([]);
+      expect(sshd.exec(`ls -A ${remote}`).trim()).toBe(tool === "ssh_get_sudo" ? "down" : "");
+      expect(uploadsLeft()).toBe("");
+    });
+
+    test("a wrong password: sudo's own error, as an error result; nothing changes", async () => {
+      const { f } = await connected({ entry: "not-the-password\n", keyLogin: true });
+      const result = await transfer(f, tool);
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toMatch(/incorrect password attempt/);
+      expect(sshd.exec(`ls -A ${remote}`).trim()).toBe(tool === "ssh_get_sudo" ? "down" : "");
+      expect(existsSync(join(f.workDir, "down"))).toBe(false);
+      expect(uploadsLeft()).toBe("");
+    });
+
+    test("without an open Connection it fails and says to call ssh_connect first", async () => {
+      const { f } = await connected();
+      await f.callTool("ssh_close", { host: "dpw" });
+      expect(textOf(await transfer(f, tool))).toMatch(/^No Connection to 'dpw' is open\. Call ssh_connect/);
+    });
+  });
+
+  describe("ssh_put_sudo", () => {
+    test("uploads a new file into a root-only folder, owned by root:root with mode 0644", async () => {
+      const { f } = await connected();
+      await writeFile(join(f.workDir, "app.conf"), "root contents\n");
+      const target = join(remote, "app.conf");
+
+      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target });
+
+      expect(result.isError).toBeFalsy();
+      expect(textOf(result)).toBe(
+        `Uploaded ${join(f.workDir, "app.conf")} to dpw:${target} as root through sudo.\n` +
+          `Size: 14 bytes. SHA-256: ${sha256("root contents\n")} (checked on the Host).\n` +
+          "New file: owner root, group root, mode 0644.",
+      );
+      expect(remoteFile(target)).toEqual({ owner: "root", group: "root", mode: "644", contents: "root contents\n" });
+    });
+
+    test("backs up an existing file to /var/backups/ssh-secrets-mcp/<timestamp>/…, overwriting it in place", async () => {
+      const { f } = await connected();
+      const target = join(remote, "app.conf");
+      sshd.exec(`printf 'old\\n' > ${target} && chown pwuser:daemon ${target} && chmod 0640 ${target}`);
+      const inode = sshd.exec(`stat -c %i ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new contents\n");
+
+      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target });
+
+      expect(result.isError).toBeFalsy();
+      const stamps = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim().split("\n");
+      expect(stamps).toHaveLength(1);
+      expect(stamps[0]).toMatch(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z$/);
+      const backup = `/var/backups/ssh-secrets-mcp/${stamps[0]}${target}`;
+      expect(textOf(result)).toBe(
+        `Uploaded ${join(f.workDir, "app.conf")} to dpw:${target} as root through sudo.\n` +
+          `Size: 13 bytes. SHA-256: ${sha256("new contents\n")} (checked on the Host).\n` +
+          `Backup of the old file: ${backup}. The file kept its owner pwuser, group daemon, mode 0640.`,
+      );
+      expect(remoteFile(target)).toEqual({ owner: "pwuser", group: "daemon", mode: "640", contents: "new contents\n" });
+      expect(sshd.exec(`stat -c %i ${target}`)).toBe(inode);
+      expect(remoteFile(backup)).toEqual({ owner: "pwuser", group: "daemon", mode: "640", contents: "old\n" });
+    });
+
+    test("a new file belongs to owner, given as user:group or user", async () => {
+      const { f } = await connected();
+      await writeFile(join(f.workDir, "a"), "a\n");
+      const both = await f.callTool("ssh_put_sudo", {
+        host: "dpw",
+        local_path: "a",
+        remote_path: join(remote, "both"),
+        mode: "0600",
+        owner: "pwuser:daemon",
+      });
+      expect(textOf(both)).toMatch(/\nNew file: owner pwuser, group daemon, mode 0600\.$/);
+      expect(remoteFile(join(remote, "both"))).toEqual({ owner: "pwuser", group: "daemon", mode: "600", contents: "a\n" });
+
+      // chown with a user alone leaves the group as created: root's.
+      const userOnly = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "a", remote_path: join(remote, "user"), owner: "pwuser" });
+      expect(textOf(userOnly)).toMatch(/\nNew file: owner pwuser, group root, mode 0644\.$/);
+    });
+
+    test("an owner that does not exist on the Host fails and removes the new file", async () => {
+      const { f } = await connected();
+      await writeFile(join(f.workDir, "a"), "a\n");
+      const target = join(remote, "a");
+      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "a", remote_path: target, owner: "nosuchuser" });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        `ssh_put_sudo to dpw:${target} failed: chown: invalid user: 'nosuchuser'\n` +
+          `Setting the owner of ${target} to nosuchuser failed; removed the new file.`,
+      );
+      expect(sshd.exec(`ls -A ${remote}`)).toBe("");
+    });
+
+    test.each([
+      [{ mode: "0644" }, "mode is"],
+      [{ owner: "root" }, "owner is"],
+      [{ mode: "0644", owner: "root" }, "mode and owner are"],
+    ])("%o for an existing file fails without writing, naming its owner, group and mode", async (extra, named) => {
+      const { f } = await connected();
+      const target = join(remote, "app.conf");
+      sshd.exec(`printf 'old\\n' > ${target} && chown pwuser:daemon ${target} && chmod 0604 ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+
+      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target, ...extra });
+
+      const args = named.replace(/ (is|are)$/, "");
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        `ssh_put_sudo to dpw:${target} failed: REFUSED: ${target} exists (owner pwuser, group daemon, mode 0604). ` +
+          `${named} only for a new file: an existing file keeps its owner, group and mode. Nothing was written; leave out ${args} to overwrite it.`,
+      );
+      expect(remoteFile(target).contents).toBe("old\n");
+      expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
+    });
+
+    test("an owner that is not user or user:group fails before anything reaches the Host", async () => {
+      const { f, pass } = await connected();
+      const readsAfterLogin = (await pass.runs()).length;
+      await writeFile(join(f.workDir, "a"), "a\n");
+      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "a", remote_path: join(remote, "a"), owner: "-R root" });
+      expect(textOf(result)).toBe("owner must be 'user' or 'user:group', such as www-data:www-data; got '-R root'. Nothing was written.");
+      expect((await pass.runs()).length).toBe(readsAfterLogin);
+    });
+  });
+
+  describe("ssh_get_sudo", () => {
+    test("downloads a root-only file, showing paths, size and SHA-256 but not the contents", async () => {
+      const { f } = await connected();
+      const source = join(remote, "shadow-like");
+      sshd.exec(`printf 'root only\\n' > ${source} && chmod 0600 ${source}`);
+      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: source, local_path: "copy" });
+      expect(result.isError).toBeFalsy();
+      expect(textOf(result)).toBe(
+        `Downloaded dpw:${source} as root through sudo to ${join(f.workDir, "copy")}.\n` +
+          `Size: 10 bytes. SHA-256: ${sha256("root only\n")}.`,
+      );
+      expect(await readFile(join(f.workDir, "copy"), "utf8")).toBe("root only\n");
+    });
+
+    test("refuses an existing local file without overwrite: true, and replaces it with it", async () => {
+      const { f } = await connected();
+      const source = join(remote, "a");
+      sshd.exec(`echo new > ${source}`);
+      await writeFile(join(f.workDir, "a"), "old\n");
+      const refused = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: source, local_path: "a" });
+      expect(textOf(refused)).toBe(`The local file ${join(f.workDir, "a")} exists. Set overwrite: true to replace it. Nothing was downloaded.`);
+      const replaced = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: source, local_path: "a", overwrite: true });
+      expect(textOf(replaced)).toMatch(/, replacing the local file\.\n/);
+      expect(await readFile(join(f.workDir, "a"), "utf8")).toBe("new\n");
+    });
+
+    test("refuses a remote symlink, naming the real path", async () => {
+      const { f } = await connected();
+      sshd.exec(`echo x > ${remote}/real && ln -s ${remote}/real ${remote}/link`);
+      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: join(remote, "link"), local_path: "a" });
+      expect(textOf(result)).toBe(
+        `ssh_get_sudo from dpw:${remote}/link failed: REFUSED: ${remote}/link is a symlink to ${remote}/real. Give the real path. The local file was not changed.`,
+      );
+    });
+
+    test("a local path outside the working directory, without touching the Host", async () => {
+      const { f, pass } = await connected();
+      const readsAfterLogin = (await pass.runs()).length;
+      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: "/etc/shadow", local_path: "../out" });
+      expect(textOf(result)).toBe(
+        `REFUSED: local path '../out': it resolves to ${join(f.dir, "out")}, outside the working directory ${f.workDir}.`,
+      );
+      expect((await pass.runs()).length).toBe(readsAfterLogin);
+    });
+  });
+
+  describe("Withheld output", () => {
+    test("ssh_put_sudo: error text containing the sudo password is withheld, and the Connection is closed", async () => {
+      const { f } = await connected();
+      await writeFile(join(f.workDir, "a"), "a\n");
+      // The missing folder's name is the password, so the Host's error names it.
+      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "a", remote_path: `${remote}/${PWUSER_PASSWORD}/a` });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(WITHHELD);
+      await expectClosed(f);
+      expect(uploadsLeft()).toBe("");
+    });
+
+    test("ssh_get_sudo: error text containing the sudo password is withheld", async () => {
+      const { f } = await connected();
+      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: `${remote}/${PWUSER_PASSWORD}`, local_path: "a" });
+      expect(textOf(result)).toBe(WITHHELD);
+      await expectClosed(f);
+    });
+
+    test("ssh_get_sudo: a file that contains the sudo password is withheld and not written", async () => {
+      const { f } = await connected();
+      sshd.exec(`printf 'user=pwuser\\npassword=${PWUSER_PASSWORD}\\n' > ${remote}/creds`);
+      await writeFile(join(f.workDir, "creds"), "keep\n");
+      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: `${remote}/creds`, local_path: "creds", overwrite: true });
+      expect(textOf(result)).toBe(WITHHELD);
+      expect(await readFile(join(f.workDir, "creds"), "utf8")).toBe("keep\n");
+      await expectClosed(f);
+    });
+  });
+
+  describe("stopped half way", () => {
+    /**
+     * While /run/sst-slow names a program alone, or with the file on its stdin (`sha256sum /path`), that program
+     * sleeps 10 s first: sudo's PATH is /usr/bin:/bin, so the real programs are wrapped in place.
+     */
+    const SLOW = "/run/sst-slow";
+    beforeAll(() => {
+      for (const name of ["sha256sum", "cat"]) {
+        sshd.exec(
+          `mv /usr/bin/${name} /usr/bin/${name}.real && printf '%s\\n' '#!/bin/sh' ` +
+            `'if [ -f ${SLOW} ]; then in=$(readlink /proc/$$/fd/0 2>/dev/null); ` +
+            `if grep -qxF "${name}" ${SLOW} || grep -qxF "${name} $in" ${SLOW}; then sleep 10; fi; fi' ` +
+            `'exec /usr/bin/${name}.real "$@"' > /usr/bin/${name} && chmod 0755 /usr/bin/${name}`,
+        );
+      }
+    });
+    afterAll(() => {
+      for (const name of ["sha256sum", "cat"]) sshd.exec(`mv /usr/bin/${name}.real /usr/bin/${name}`);
+    });
+    afterEach(() => {
+      sshd.exec(`rm -f ${SLOW}`);
+    });
+    const slow = (line: string) => sshd.exec(`echo '${line}' > ${SLOW}`);
+    const fast = { transferTimeoutMs: 1500 };
+    /** The private folders of ssh_put_sudo, its own and the Login user's upload, are gone. */
+    const noWorkLeft = () => expect(sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-' || true").trim()).toBe("");
+
+    test("on timeout, ssh_put_sudo restores the backup of an existing file, in place", async () => {
+      const { f } = await connected(fast);
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target} && chmod 0640 ${target}`);
+      const inode = sshd.exec(`stat -c %i ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      // The SHA-256 check of the written file hangs: the file has been overwritten by then.
+      slow(`sha256sum ${target}`);
+
+      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target });
+
+      expect(result.isError).toBe(true);
+      const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
+      const backup = `/var/backups/ssh-secrets-mcp/${stamp}${target}`;
+      expect(textOf(result)).toBe(`ssh_put_sudo to dpw:${target} timed out after 1.5 s. Restored ${target} from the backup ${backup}.`);
+      expect(remoteFile(target)).toEqual({ owner: "root", group: "root", mode: "640", contents: "old\n" });
+      expect(sshd.exec(`stat -c %i ${target}`)).toBe(inode);
+      noWorkLeft();
+    });
+
+    test("on timeout, ssh_put_sudo removes a new file", async () => {
+      const { f } = await connected(fast);
+      const target = join(remote, "new.conf");
+      await writeFile(join(f.workDir, "new.conf"), "new\n");
+      slow(`sha256sum ${target}`);
+
+      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "new.conf", remote_path: target });
+
+      expect(textOf(result)).toBe(`ssh_put_sudo to dpw:${target} timed out after 1.5 s. Removed the new file ${target}.`);
+      expect(sshd.exec(`ls -A ${remote}`)).toBe("");
+      noWorkLeft();
+    });
+
+    test("on timeout during the upload as the Login user, the remote file is unchanged", async () => {
+      const { f } = await connected(fast);
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      slow("cat");
+
+      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target });
+
+      expect(textOf(result)).toBe(`ssh_put_sudo to dpw:${target} timed out after 1.5 s. ${target} was not changed.`);
+      sshd.exec(`rm -f ${SLOW}`);
+      expect(remoteFile(target).contents).toBe("old\n");
+      expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
+      noWorkLeft();
+    });
+
+    test("when the tool call is aborted, ssh_put_sudo restores the backup of an existing file", async () => {
+      const { f } = await connected();
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      slow(`sha256sum ${target}`);
+
+      const abort = new AbortController();
+      const call = f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target }, abort.signal);
+      await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
+      abort.abort();
+      await expect(call).rejects.toThrow();
+
+      await eventually(() => {
+        expect(remoteFile(target).contents).toBe("old\n");
+        noWorkLeft();
+      });
+    });
+
+    test("on timeout, ssh_get_sudo leaves the local file unchanged", async () => {
+      const { f } = await connected(fast);
+      sshd.exec(`echo new > ${remote}/app.log`);
+      await writeFile(join(f.workDir, "app.log"), "old\n");
+      slow("cat");
+
+      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: `${remote}/app.log`, local_path: "app.log", overwrite: true });
+
+      expect(textOf(result)).toBe(`ssh_get_sudo from dpw:${remote}/app.log timed out after 1.5 s. The local file was not changed.`);
+      expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("old\n");
+    });
+  });
+});
+
+/** Wait until `check` passes, for at most 10 s. */
+const eventually = async (check: () => void | Promise<void>) => {
+  for (let i = 0; ; i++) {
+    try {
+      return await check();
+    } catch (error) {
+      if (i >= 100) throw error;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+};
+
+describe("sudo file transfer listings", () => {
+  test.each([
+    ["ssh_put_sudo", ["host", "local_path", "remote_path", "mode", "owner"], ["host", "local_path", "remote_path"]],
+    ["ssh_get_sudo", ["host", "remote_path", "local_path", "overwrite"], ["host", "remote_path", "local_path"]],
+  ])("%s is listed without readOnlyHint, with its arguments", async (name, properties, required) => {
+    fixture = await startFixture({ config: "hosts: {}\n" });
+    const { tools } = await fixture.client.listTools();
+    const tool = tools.find((t) => t.name === name);
+    expect(tool?.annotations?.readOnlyHint).toBeUndefined();
+    expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(properties);
+    expect(tool?.inputSchema.required).toEqual(required);
+  });
+});
