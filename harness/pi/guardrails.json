@@ -75,6 +75,27 @@
             "regex": true
           }
         ]
+      },
+      {
+        "id": "ssh-secrets-mcp-pi-settings",
+        "description": "ssh-secrets-mcp: pi's extensions, settings.json, mcp.json and every .pi folder under the working directory change only by hand",
+        "protection": "readOnly",
+        "onlyIfExists": false,
+        "respectCwd": false,
+        "patterns": [
+          {
+            "pattern": "(^|/)\\.pi/agent/extensions(/|$)",
+            "regex": true
+          },
+          {
+            "pattern": "(^|/)\\.pi/agent/(settings|mcp)\\.json$",
+            "regex": true
+          },
+          {
+            "pattern": "^(?![/~])(.*/)?\\.pi(/|$)",
+            "regex": true
+          }
+        ]
       }
     ]
   },
