@@ -11,6 +11,7 @@ import { Effect } from "effect";
 import { type Connections, sshEnv, sshReason, ToolError, type ToolResult } from "./connections.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
 import { runProcess } from "./run-process.ts";
+import { shQuote } from "./shell.ts";
 import { remoteArgs, type SshTarget } from "./ssh-args.ts";
 import { SSH_BIN } from "./ssh-config.ts";
 
@@ -47,8 +48,6 @@ export interface Transfers {
   readonly put: (request: PutRequest) => Effect.Effect<ToolResult, ToolError>;
   readonly get: (request: GetRequest) => Effect.Effect<ToolResult, ToolError>;
 }
-
-export const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 

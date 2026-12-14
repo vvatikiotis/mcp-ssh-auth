@@ -6,6 +6,7 @@ import { constants } from "node:fs";
 import { access, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Effect } from "effect";
+import { runProcess } from "./run-process.ts";
 
 /** Searched for `pass` and `gpg`, in this order, unless `pass_path` or `gpg_path` is set. */
 export const SEARCH_FOLDERS: ReadonlyArray<string> = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
@@ -95,4 +96,23 @@ export const passCommand = (options: CredentialsOptions): Effect.Effect<PassComm
     const configured = [options.gpgPath, options.passPath].flatMap((file) => (file === undefined ? [] : [dirname(file)]));
     const path = [...new Set([...configured, ...options.searchFolders])].join(":");
     return { pass, env: { HOME: options.home, PATH: path, PASSWORD_STORE_DIR: options.passStore } };
+  });
+
+/** `pass show` prints far less than this for a password entry; more is not read. */
+const ENTRY_MAX_BYTES = 64 * 1024;
+
+/**
+ * Read the first line of a `pass` entry, without one trailing `\r`: for a sudo password. Fails, naming the entry and
+ * never showing what `pass` printed, when `pass` cannot be run or fails, takes longer than `timeoutMs`, or the first
+ * line is empty. Interrupting the Effect (the tool call was aborted) ends `pass`.
+ */
+export const readEntry = (options: CredentialsOptions, entry: string, timeoutMs: number): Effect.Effect<string, string> =>
+  Effect.gen(function* () {
+    const { pass, env } = yield* passCommand(options);
+    const result = yield* runProcess(pass, ["show", "--", entry], { env, timeoutMs, stdoutLimit: ENTRY_MAX_BYTES });
+    if (result.timedOut) return yield* Effect.fail(`Reading pass entry ${entry} timed out after ${timeoutMs / 1000} s.`);
+    if (result.code !== 0) return yield* Effect.fail(`pass could not read entry ${entry} (exit ${result.code ?? "by a signal"}).`);
+    const line = (result.stdout ?? Buffer.alloc(0)).toString("utf8").split("\n")[0]!.replace(/\r$/, "");
+    if (line === "") return yield* Effect.fail(`pass entry ${entry} has an empty first line; nothing was sent.`);
+    return line;
   });

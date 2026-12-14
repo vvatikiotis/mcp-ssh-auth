@@ -22,17 +22,30 @@ const lastLines = (text: string, max: number): string => {
   return lines.slice(-max).join("\n") + (trailing ? "\n" : "");
 };
 
+/** What the agent gets of a command's output. */
+export interface AgentOutput {
+  /** The result text: `shown`, with a notice first when anything was cut. */
+  readonly text: string;
+  /** The part of the output the agent sees. */
+  readonly shown: string;
+  /** True if `shown` lost the beginning of the output, here or already in the MCP server's 1 MB. */
+  readonly cut: boolean;
+}
+
 /**
  * What the agent sees of a command's output: the last AGENT_MAX_LINES lines or AGENT_MAX_BYTES bytes,
  * whichever is less, with a notice first when anything was cut. `keptTruncated`: the output already
  * lost its beginning to the 1 MB the MCP server keeps in memory.
  */
-export const outputForAgent = (out: string, keptTruncated: boolean): string => {
+export const cutForAgent = (out: string, keptTruncated: boolean): AgentOutput => {
   const shown = lastBytes(lastLines(out, AGENT_MAX_LINES), AGENT_MAX_BYTES);
-  if (shown === out && !keptTruncated) return out;
+  if (shown === out && !keptTruncated) return { text: out, shown, cut: false };
   const showing = `showing the last ${lineCount(shown)} lines (${Buffer.byteLength(shown)} bytes)`;
   const of = keptTruncated
     ? "; the MCP server kept only the last 1 MB of the output"
     : ` of ${lineCount(out)} lines (${Buffer.byteLength(out)} bytes)`;
-  return `[Output truncated: ${showing}${of}]\n${shown}`;
+  return { text: `[Output truncated: ${showing}${of}]\n${shown}`, shown, cut: true };
 };
+
+/** The result text of `cutForAgent`. */
+export const outputForAgent = (out: string, keptTruncated: boolean): string => cutForAgent(out, keptTruncated).text;

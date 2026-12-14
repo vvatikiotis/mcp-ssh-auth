@@ -189,6 +189,38 @@ const tools: ReadonlyArray<ToolSpec> = [
   },
   {
     listing: {
+      name: "ssh_run_sudo",
+      description:
+        "Run a shell command as root through sudo on a Host with an open Connection (call ssh_connect first), when its " +
+        "Allowlist entry allows sudo. The MCP server gives sudo the Login user's password; the command cannot read it, " +
+        "and gets no stdin. Returns combined stdout and stderr, then [exit N]. Output that contains the sudo password " +
+        "is withheld and the Connection closed. Same timeout and limits as ssh_run.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          host: hostProperty,
+          command: { type: "string", description: "The shell command to run as root on the Host (run by /bin/sh)." },
+          timeout: {
+            type: "integer",
+            minimum: 1,
+            maximum: RUN_TIMEOUT.max,
+            description: `Seconds; default ${RUN_TIMEOUT.default}, at most ${RUN_TIMEOUT.max}. Reading the password does not count. On timeout the local client is killed; the remote process may keep running.`,
+          },
+        },
+        required: ["host", "command"],
+        additionalProperties: false,
+      },
+    },
+    run: ({ config, connections }, args) =>
+      Effect.gen(function* () {
+        const { host, command, timeout } = yield* decodeArgs("ssh_run_sudo", RunArgs, args);
+        const timeoutS = yield* runTimeout(timeout);
+        const entry = config.hosts.find((h) => h.alias === host);
+        return yield* connections.runSudo({ entry, host, command, timeoutS });
+      }),
+  },
+  {
+    listing: {
       name: "ssh_put",
       description:
         "Upload one local file to an absolute path on a Host with an open Connection, as the Login user. An existing " +

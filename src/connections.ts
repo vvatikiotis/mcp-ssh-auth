@@ -6,12 +6,14 @@ import { Data, Effect } from "effect";
 import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
-import { type CredentialsOptions, passCommand } from "./credentials.ts";
-import { outputForAgent } from "./output.ts";
+import { type CredentialsOptions, passCommand, readEntry } from "./credentials.ts";
+import { cutForAgent } from "./output.ts";
 import { findPassEntries } from "./pass-store.ts";
 import { type RunResult, runProcess } from "./run-process.ts";
 import { CONNECT_TIMEOUT_S, exitArgs, type LoginMethod, masterArgs, remoteArgs, type SshTarget } from "./ssh-args.ts";
+import { sudoCommand } from "./shell.ts";
 import { type ResolvedHost, type Route, resolveHost, SAFE_PATH, SSH_BIN, type SshConfigOptions } from "./ssh-config.ts";
+import { containsSecret, WITHHELD_MESSAGE } from "./withheld.ts";
 
 /** A tool call failed; the agent gets `message` as an error result. */
 export class ToolError extends Data.TaggedError("ToolError")<{ readonly message: string }> {}
@@ -55,6 +57,15 @@ export interface ConnectRequest {
   readonly root: boolean;
 }
 
+/** What `ssh_run_sudo` asks for. */
+export interface RunSudoRequest {
+  /** The Host's Allowlist entry; unset: `host` is not in the Allowlist. */
+  readonly entry: AllowlistEntry | undefined;
+  readonly host: string;
+  readonly command: string;
+  readonly timeoutS: number;
+}
+
 export interface Connections {
   /**
    * Whether a Connection to the alias is open, from the MCP server's own record. Never talks to the master,
@@ -64,6 +75,11 @@ export interface Connections {
   readonly isOpen: (alias: string) => boolean;
   readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError>;
   readonly run: (host: string, command: string, timeoutS: number) => Effect.Effect<ToolResult, ToolError>;
+  /**
+   * Run a command through sudo, with the password from the Login user's `pass` entry on stdin. A result that
+   * contains the password is withheld, and the Connection is closed.
+   */
+  readonly runSudo: (request: RunSudoRequest) => Effect.Effect<ToolResult, ToolError>;
   /** The open Connection to `host`, for a tool that runs its own ssh commands on it; fails if none is open. */
   readonly use: (host: string) => Effect.Effect<SshTarget, ToolError>;
   /**
@@ -395,6 +411,21 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       return gone;
     });
 
+  const vanishedError = (host: string) =>
+    new ToolError({
+      message: `The Connection to '${host}' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.`,
+    });
+
+  /** The result of a remote command: its output as the agent sees it, then `[exit N]` or the timeout. */
+  const commandResult = (result: RunResult, timeoutS: number) => {
+    const output = cutForAgent(result.out, result.outTruncated);
+    const separator = output.text === "" || output.text.endsWith("\n") ? "" : "\n";
+    const status = result.timedOut
+      ? `[timed out after ${timeoutS} s; the local ssh client was killed, the remote command may still be running]`
+      : `[exit ${result.code ?? "unknown"}]`;
+    return { output, text: `${output.text}${separator}${status}`, isError: result.timedOut || result.code !== 0 };
+  };
+
   const run: Connections["run"] = (host, command, timeoutS) =>
     Effect.gen(function* () {
       const target = yield* use(host);
@@ -402,17 +433,54 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         env: sshEnv(),
         timeoutMs: timeoutS * 1000,
       });
-      if (yield* vanished(host, target, result)) {
+      if (yield* vanished(host, target, result)) return yield* vanishedError(host);
+      const { text, isError } = commandResult(result, timeoutS);
+      return { text, isError };
+    });
+
+  /** The sudo password of the Login user: the first line of their only `pass` entry. */
+  const sudoPassword = (host: string, loginUser: string) =>
+    Effect.gen(function* () {
+      const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser);
+      if (entries.length === 0) {
         return yield* new ToolError({
-          message: `The Connection to '${host}' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.`,
+          message: `sudo is unavailable on '${host}': no pass entry <…>/${host}/${loginUser} holds the sudo password of '${loginUser}'. Nothing was run.`,
         });
       }
-      const output = outputForAgent(result.out, result.outTruncated);
-      const separator = output === "" || output.endsWith("\n") ? "" : "\n";
-      const status = result.timedOut
-        ? `[timed out after ${timeoutS} s; the local ssh client was killed, the remote command may still be running]`
-        : `[exit ${result.code ?? "unknown"}]`;
-      return { text: `${output}${separator}${status}`, isError: result.timedOut || result.code !== 0 };
+      if (entries.length > 1) {
+        return yield* new ToolError({
+          message: `The pass entry of '${host}' as '${loginUser}' is ambiguous: ${entries.join(", ")}. Nothing was run: the Operator keeps one of them.`,
+        });
+      }
+      return yield* readEntry(options.credentials, entries[0]!, options.readTimeoutMs).pipe(
+        Effect.mapError((why) => new ToolError({ message: `${why} Nothing was run.` })),
+      );
+    });
+
+  const runSudo: Connections["runSudo"] = ({ entry, host, command, timeoutS }) =>
+    Effect.gen(function* () {
+      if (entry && !entry.sudo) {
+        return yield* new ToolError({
+          message: `sudo is not allowed on '${host}': its Allowlist entry has sudo: false. Nothing was run.`,
+        });
+      }
+      const target = yield* use(host);
+      const password = yield* sudoPassword(host, target.loginUser);
+      const result = yield* runProcess(SSH_BIN, remoteArgs(target, sudoCommand(command)), {
+        env: sshEnv(),
+        timeoutMs: timeoutS * 1000,
+        input: Buffer.from(`${password}\n`),
+      });
+      if (yield* vanished(host, target, result)) return yield* vanishedError(host);
+      const { output, text, isError } = commandResult(result, timeoutS);
+      // Both what the MCP server kept and what the agent would see: a cut can start inside a printed password.
+      if (containsSecret(result.out, password, result.outTruncated) || containsSecret(output.shown, password, output.cut)) {
+        yield* close(host);
+        return yield* new ToolError({
+          message: `${WITHHELD_MESSAGE} The Connection to '${host}' was closed; call ssh_connect to open a new one.`,
+        });
+      }
+      return { text, isError };
     });
 
   const close: Connections["close"] = (host) =>
@@ -434,5 +502,5 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       { concurrency: "unbounded", discard: true },
     );
 
-  return { isOpen: (alias) => current(alias) !== undefined, connect, run, use, vanished, close, closeAll };
+  return { isOpen: (alias) => current(alias) !== undefined, connect, run, runSudo, use, vanished, close, closeAll };
 };
