@@ -57,7 +57,7 @@ interface Authorization {
 const basicForm = (user: string, password: Redacted.Redacted<string>) =>
   Redacted.make(Buffer.from(`${user}:${Redacted.value(password)}`, "utf8").toString("base64"));
 
-/** `application/x-www-form-urlencoded` encoding of one value, as RFC 6749 section 2.3.1 asks for the client id and secret. */
+/** `application/x-www-form-urlencoded` encoding of one value, as RFC 6749 section 2.3.1 asks for the client id and the client secret. */
 const formEncode = (value: string) => new URLSearchParams({ v: value }).toString().slice(2);
 
 /** `client_secret_basic`: `base64(urlencode(client_id):urlencode(client secret))`. */
