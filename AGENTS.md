@@ -4,7 +4,7 @@
 
 - `SPEC.md`: the authoritative behavior spec. Load the `behavior-specification` skill before editing it.
 - `GLOSSARY.md`: domain terms and their definitions. Versions, support status and storage rules go in `SPEC.md`.
-- `docs/adr/`: hard-to-reverse decisions, written to `.agents/skills/domain-modeling/ADR-FORMAT.md`. Where the user-level `domain-modeling` skill differs (it offers Status frontmatter), the repo's file wins: a changed decision gets a new ADR, and the old one is deleted.
+- `docs/adr/`: hard-to-reverse decisions, written to the ADR format of the user-level `domain-modeling` skill: a changed decision gets a new ADR, and the old one is deleted.
 
 ## Writing the docs
 
