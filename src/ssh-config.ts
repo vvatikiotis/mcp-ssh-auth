@@ -31,6 +31,8 @@ export interface ResolvedHost {
   /** `hostname` from `ssh -G`: the host part of the password prompt. */
   readonly hostname: string;
   readonly route: Route;
+  /** The jump hosts of the `ProxyJump`, by name or address as written there; empty for none or a `ProxyCommand`. */
+  readonly jumpHosts: ReadonlyArray<string>;
   /** `~/.ssh/config` sets a `User` for the alias (its own block or `Host *`). */
   readonly explicitUser: boolean;
   /** The alias's own block sets `IdentityFile`: password login is off. */
@@ -45,6 +47,18 @@ const valueOf = (out: string, key: string): string | undefined => {
   const value = out.match(new RegExp(`^${key} (.+)$`, "m"))?.[1]?.trim();
   return value === "none" ? undefined : value;
 };
+
+/** The host of each hop of a `ProxyJump` (`[ssh://][user@]host[:port]`, comma-separated). */
+const jumpHostsOf = (proxyJump: string | undefined): string[] =>
+  (proxyJump ?? "")
+    .split(",")
+    .filter(Boolean)
+    .map((hop) => {
+      const target = hop.trim().replace(/^ssh:\/\//, "").replace(/^.*@/, "");
+      const bracketed = /^\[(.+)\](?::\d+)?$/.exec(target);
+      if (bracketed) return bracketed[1]!;
+      return target.split(":").length === 2 ? target.slice(0, target.lastIndexOf(":")) : target;
+    });
 
 /** Run `ssh -G` for one alias. */
 const sshG = (alias: string, options: SshConfigOptions) =>
@@ -96,13 +110,15 @@ export const resolveHost = (alias: string, options: SshConfigOptions): Effect.Ef
     const out = yield* sshG(alias, options);
     const configText = yield* readScanned(options.scannedFile);
     const loginUser = valueOf(out, "user") ?? "";
-    const via = valueOf(out, "proxyjump") ?? valueOf(out, "proxycommand");
+    const proxyJump = valueOf(out, "proxyjump");
+    const via = proxyJump ?? valueOf(out, "proxycommand");
     const hostname = valueOf(out, "hostname") ?? "";
     const address = `${hostname}:${valueOf(out, "port")}`;
     return {
       loginUser,
       hostname,
       route: via === undefined ? { address } : { address, via },
+      jumpHosts: jumpHostsOf(proxyJump),
       explicitUser: loginUser !== options.localUser || blockSets(configText, alias, "User", true),
       keyOnly: blockSets(configText, alias, "IdentityFile", false),
     };

@@ -134,52 +134,77 @@ export const sshReason = (stderr: string) =>
     .filter((line) => line !== "" && !line.startsWith("Pseudo-terminal will not be allocated"))
     .join("\n");
 
-/** A host name, or an IPv4 or IPv6 address, as ssh prints it. */
-const HOST_NAME = String.raw`(?:[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*)`;
-const PORT = String.raw`(?:6553[0-5]|655[0-2]\d|65[0-4]\d{2}|6[0-4]\d{3}|[1-5]\d{4}|[1-9]\d{0,3}|0)`;
 const AUTH_METHOD = "(?:publickey|password|keyboard-interactive|hostbased|gssapi-with-mic|gssapi-keyex|none)";
+/** OpenSSH's names of key types, as in "No ED25519 host key is known". */
+const KEY_TYPE = "(?:RSA|DSA|ECDSA|ED25519|ECDSA-SK|ED25519-SK|XMSS)(?:-CERT)?";
 /** Why a host name did not resolve: getaddrinfo's messages on glibc, musl and macOS. */
 const RESOLVE_ERROR =
   "(?:Name or service not known|Temporary failure in name resolution|No address associated with hostname|Non-recoverable failure in name resolution|Address family for hostname not supported|Name does not resolve|Try again|nodename nor servname provided, or not known)";
 const CONNECT_ERROR = "(?:Connection refused|Connection timed out|Operation timed out|No route to host|Network is unreachable)";
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** ssh's literal for the peer of a ProxyCommand or ProxyJump, which has no address. */
+const PEER = String.raw`(?:UNKNOWN|(?<host>\S+)) port (?<port>\d{1,5})`;
 
 /**
- * ssh's known error lines. Their variable parts are a host name or address, a port number, SSH authentication methods,
- * and the Login user.
+ * ssh's known error lines. Their variable parts (the named groups) are checked by `loginReason` against what the MCP
+ * server knows.
  */
-const knownSshLine = (loginUser: string) =>
-  new RegExp(
-    `^(?:${[
-      `(?:${escapeRegExp(loginUser)}@${HOST_NAME}: )?Permission denied \\(${AUTH_METHOD}(?:,${AUTH_METHOD})*\\)\\.`,
-      "Host key verification failed\\.",
-      `(?:ssh: connect to host ${HOST_NAME} port ${PORT}: )?${CONNECT_ERROR}`,
-      "Connection timed out during banner exchange",
-      `(?:ssh: )?Could not resolve hostname ${HOST_NAME}: ${RESOLVE_ERROR}`,
-      `Connection closed by (?:${HOST_NAME}|UNKNOWN) port ${PORT}`,
-      "kex_exchange_identification: Connection closed by remote host",
-      "kex_exchange_identification: read: Connection reset by peer",
-    ].join("|")})$`,
-  );
-/** ssh's complaint about a local file; the path must exist here, so a Host cannot make one up. */
-const BAD_PERMISSIONS = /^Bad owner or permissions on (\/\S*)$/;
+const KNOWN_SSH_LINES = [
+  String.raw`(?:(?<user>[^@\s]+)@(?<host>\S+): )?Permission denied \(${AUTH_METHOD}(?:,${AUTH_METHOD})*\)\.`,
+  String.raw`Host key verification failed\.`,
+  String.raw`No ${KEY_TYPE} host key is known for (?<host>\S+) and you have requested strict checking\.`,
+  String.raw`(?:ssh: connect to host (?<host>\S+) port (?<port>\d{1,5}): )?${CONNECT_ERROR}`,
+  "Connection timed out during banner exchange",
+  `Connection to ${PEER} timed out`,
+  `Connection reset by ${PEER}`,
+  `Connection closed by ${PEER}`,
+  String.raw`(?:ssh: )?Could not resolve hostname (?<host>\S+): ${RESOLVE_ERROR}`,
+  "kex_exchange_identification: Connection closed by remote host",
+  "kex_exchange_identification: read: Connection reset by peer",
+  String.raw`Bad owner or permissions on (?<path>/\S*)`,
+].map((pattern) => new RegExp(`^${pattern}$`));
+
+/** What a login's error lines may name: the Login user, and the alias, its HostName and its jump hosts. */
+interface KnownNames {
+  readonly loginUser: string;
+  /** Lowercase: ssh prints host names in lowercase. */
+  readonly hosts: ReadonlySet<string>;
+}
+
+const portOk = (port: string) => Number(port) <= 65535;
+
+/** A host as ssh prints it, `name` or `[name]:port`, naming a known host. */
+const hostOk = (host: string, known: KnownNames) => {
+  const bracketed = /^\[(.+)\]:(\d{1,5})$/.exec(host);
+  if (bracketed) return known.hosts.has(bracketed[1]!.toLowerCase()) && portOk(bracketed[2]!);
+  return known.hosts.has(host.toLowerCase());
+};
+
+const knownLine = (line: string, known: KnownNames) =>
+  KNOWN_SSH_LINES.some((pattern) => {
+    const groups = pattern.exec(line)?.groups;
+    if (groups === undefined) return pattern.test(line);
+    const { user, host, port, path } = groups;
+    return (
+      (user === undefined || user === known.loginUser) &&
+      (host === undefined || hostOk(host, known)) &&
+      (port === undefined || portOk(port)) &&
+      (path === undefined || existsSync(path))
+    );
+  });
 
 /**
- * ssh's error output from a login, as the agent may see it. The Host can make ssh print text of its own (a login
- * banner, a disconnect reason), and the MCP server cannot search it for the login password, which only the askpass
- * helper reads. So only whole lines matching ssh's known error messages are shown; the other lines are counted. The
- * askpass helper's own lines (tagged) are neither.
+ * ssh's error output from a login, as the agent may see it. The Host can make ssh print text of its own (the login
+ * runs at `LogLevel=ERROR`, but a line could still pass for one of ssh's), and the MCP server cannot search it for the
+ * login password, which only the askpass helper reads. So only whole lines matching ssh's known error messages, naming
+ * only what the MCP server knows, are shown; the other lines are counted. The askpass helper's own lines (tagged) are
+ * neither.
  */
-const loginReason = (stderr: string, tag: string, loginUser: string) => {
-  const known = knownSshLine(loginUser);
+const loginReason = (stderr: string, tag: string, known: KnownNames) => {
   const lines = stderr
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith(`ssh-secrets-mcp ${tag} `));
-  const shown = lines.filter((line) => {
-    const badPath = BAD_PERMISSIONS.exec(line)?.[1];
-    return known.test(line) || (badPath !== undefined && existsSync(badPath));
-  });
+  const shown = lines.filter((line) => knownLine(line, known));
   const others = lines.length - shown.length;
   const note =
     others === 0
@@ -383,7 +408,8 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         const how = events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
         return { how, remainingMs };
       }
-      const { shown, text: reason } = loginReason(result.stderr, tag, handle.loginUser);
+      const hosts = new Set([host, resolved.hostname, ...resolved.jumpHosts].map((name) => name.toLowerCase()));
+      const { shown, text: reason } = loginReason(result.stderr, tag, { loginUser: handle.loginUser, hosts });
       const fail = (why: string) => loginFailure(host, handle.loginUser, [...events.errors, why].filter(Boolean).join("\n"));
       if (expired === "read") {
         return yield* fail(`reading pass entry ${entry} timed out after ${options.readTimeoutMs / 1000} s.${reason ? `\n${reason}` : ""}`);
