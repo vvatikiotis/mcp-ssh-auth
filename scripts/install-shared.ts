@@ -2,7 +2,7 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { normalize } from "node:path";
 import { parse } from "yaml";
-import { checkPassKeyPaths } from "../src/config.ts";
+import { checkPassKeyPaths, unknownConfigKey } from "../src/config.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
@@ -40,7 +40,8 @@ export interface PassKeys {
 
 /**
  * The `pass_store`, `pass_path` and `gpg_path` of the config file, normalised, without a trailing `/`; none when the
- * file is missing. Refuses a file that is not valid YAML, or a key that is not an absolute path, as the MCP server would.
+ * file is missing. Refuses a file that is not valid YAML, a key the MCP server does not know (at the top level or in a
+ * Host entry), or a key that is not an absolute path, as the MCP server would.
  */
 export async function readPassKeys(file: string): Promise<PassKeys> {
   const text = await readIfExists(file);
@@ -52,6 +53,8 @@ export async function readPassKeys(file: string): Promise<PassKeys> {
     throw new InstallError(`${file}: not valid YAML. Fix the file and run this again.`);
   }
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+  const unknown = unknownConfigKey(raw as Record<string, unknown>);
+  if (unknown !== undefined) throw new InstallError(`${file}: ${unknown}: unknown field. Fix the file and run this again.`);
   const checked = checkPassKeyPaths(raw as Record<string, unknown>);
   if ("problem" in checked) throw new InstallError(`${file}: ${checked.problem}`);
   return Object.fromEntries(Object.entries(checked).map(([key, value]) => [key, normalize(value).replace(/(.)\/+$/, "$1")]));
