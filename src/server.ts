@@ -87,6 +87,13 @@ const PutArgs = Schema.Struct({
   remote_path: Schema.String,
   mode: Schema.optionalKey(Schema.String),
 });
+const PutSudoArgs = Schema.Struct({
+  host: Schema.String,
+  local_path: Schema.String,
+  remote_path: Schema.String,
+  mode: Schema.optionalKey(Schema.String),
+  owner: Schema.optionalKey(Schema.String),
+});
 const GetArgs = Schema.Struct({
   host: Schema.String,
   remote_path: Schema.String,
@@ -277,6 +284,76 @@ const tools: ReadonlyArray<ToolSpec> = [
       Effect.gen(function* () {
         const { host, remote_path, local_path, overwrite } = yield* decodeArgs("ssh_get", GetArgs, args);
         return yield* transfers.get({ host, remotePath: remote_path, localPath: local_path, overwrite: overwrite ?? false });
+      }),
+  },
+  {
+    listing: {
+      name: "ssh_put_sudo",
+      description:
+        "Upload one local file to an absolute path on a Host with an open Connection, through sudo (as root), when its " +
+        "Allowlist entry allows sudo: for files the Login user cannot write. The MCP server gives sudo the Login user's " +
+        "password. An existing remote file is backed up to /var/backups/ssh-secrets-mcp/<timestamp>/… on the Host and " +
+        "overwritten in place, keeping its owner, group and mode; a new file gets mode (default 0644) and owner (default " +
+        "root:root). The SHA-256 is checked on the Host, and a failed write is undone. The remote folder must exist. " +
+        `Output that contains the sudo password is withheld and the Connection closed. ${TRANSFER_RULES}`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          host: hostProperty,
+          local_path: { type: "string", description: "The local file, relative to the working directory." },
+          remote_path: { type: "string", description: "The absolute path of the file on the Host." },
+          mode: {
+            type: "string",
+            description: "Octal mode of a new file, such as 0640; default 0644. Refused for an existing file.",
+          },
+          owner: {
+            type: "string",
+            description: "Owner of a new file: user or user:group, such as www-data:www-data; default root:root. Refused for an existing file.",
+          },
+        },
+        required: ["host", "local_path", "remote_path"],
+        additionalProperties: false,
+      },
+    },
+    run: ({ config, transfers }, args) =>
+      Effect.gen(function* () {
+        const { host, local_path, remote_path, mode, owner } = yield* decodeArgs("ssh_put_sudo", PutSudoArgs, args);
+        const entry = config.hosts.find((h) => h.alias === host);
+        return yield* transfers.put({ host, localPath: local_path, remotePath: remote_path, mode, sudo: { entry, owner } });
+      }),
+  },
+  {
+    listing: {
+      name: "ssh_get_sudo",
+      description:
+        "Download one file from an absolute path on a Host with an open Connection, through sudo (as root), to a local " +
+        "path, when its Allowlist entry allows sudo: for files the Login user cannot read. The MCP server gives sudo the " +
+        "Login user's password. An existing local file is replaced only with overwrite: true; a failed download leaves " +
+        "it unchanged. A file or error text that contains the sudo password is withheld, not written, and the Connection " +
+        `closed. ${TRANSFER_RULES}`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          host: hostProperty,
+          remote_path: { type: "string", description: "The absolute path of the file on the Host." },
+          local_path: { type: "string", description: "The local file to write, relative to the working directory. Its folder must exist." },
+          overwrite: { type: "boolean", description: "Replace an existing local file. Default false." },
+        },
+        required: ["host", "remote_path", "local_path"],
+        additionalProperties: false,
+      },
+    },
+    run: ({ config, transfers }, args) =>
+      Effect.gen(function* () {
+        const { host, remote_path, local_path, overwrite } = yield* decodeArgs("ssh_get_sudo", GetArgs, args);
+        const entry = config.hosts.find((h) => h.alias === host);
+        return yield* transfers.get({
+          host,
+          remotePath: remote_path,
+          localPath: local_path,
+          overwrite: overwrite ?? false,
+          sudo: { entry },
+        });
       }),
   },
   {

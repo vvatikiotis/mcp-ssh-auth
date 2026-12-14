@@ -75,13 +75,23 @@ export interface ConnectRequest {
   readonly root: boolean;
 }
 
-/** What `ssh_run_sudo` asks for. */
-export interface RunSudoRequest {
+/** What a `_sudo` tool asks for before it runs anything. */
+export interface SudoRequest {
   /** The Host's Allowlist entry; unset: `host` is not in the Allowlist. */
   readonly entry: AllowlistEntry | undefined;
   readonly host: string;
+}
+
+/** What `ssh_run_sudo` asks for. */
+export interface RunSudoRequest extends SudoRequest {
   readonly command: string;
   readonly timeoutS: number;
+}
+
+/** What a `_sudo` tool runs with: the open Connection, and the Login user's sudo password. */
+export interface SudoAccess {
+  readonly target: SshTarget;
+  readonly password: string;
 }
 
 export interface Connections {
@@ -98,6 +108,13 @@ export interface Connections {
    * contains the password is withheld, and the Connection is closed.
    */
   readonly runSudo: (request: RunSudoRequest) => Effect.Effect<ToolResult, ToolError>;
+  /**
+   * For a `_sudo` tool, before it runs anything: fails if the Allowlist entry has `sudo: false`, if no Connection is
+   * open, or if the Login user has no single `pass` entry; otherwise reads the sudo password.
+   */
+  readonly sudo: (request: SudoRequest) => Effect.Effect<SudoAccess, ToolError>;
+  /** A `_sudo` tool's result contained the sudo password: close the Connection and fail, carrying none of it. */
+  readonly withhold: (host: string) => Effect.Effect<never, ToolError>;
   /**
    * The local Unix socket of the forward `key` on the open Connection to `host`, to `remote` as seen from the Host.
    * The first call for a key adds it to the master (`ssh -O forward`: no new login); later calls reuse it. It closes
@@ -518,7 +535,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       );
     });
 
-  const runSudo: Connections["runSudo"] = ({ entry, host, command, timeoutS }) =>
+  const sudo: Connections["sudo"] = ({ entry, host }) =>
     Effect.gen(function* () {
       if (entry && !entry.sudo) {
         return yield* new ToolError({
@@ -527,6 +544,20 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       }
       const target = yield* use(host);
       const password = yield* sudoPassword(host, target.loginUser);
+      return { target, password };
+    });
+
+  const withhold: Connections["withhold"] = (host) =>
+    Effect.gen(function* () {
+      yield* close(host);
+      return yield* new ToolError({
+        message: `${WITHHELD_MESSAGE} The Connection to '${host}' was closed; call ssh_connect to open a new one.`,
+      });
+    });
+
+  const runSudo: Connections["runSudo"] = ({ entry, host, command, timeoutS }) =>
+    Effect.gen(function* () {
+      const { target, password } = yield* sudo({ entry, host });
       const result = yield* runProcess(SSH_BIN, remoteArgs(target, sudoCommand(command)), {
         env: sshEnv(),
         timeoutMs: timeoutS * 1000,
@@ -536,10 +567,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const { output, text, isError } = commandResult(result, timeoutS);
       // Both what the MCP server kept and what the agent would see: a cut can start inside a printed password.
       if (containsSecret(result.out, password, result.outTruncated) || containsSecret(output.shown, password, output.cut)) {
-        yield* close(host);
-        return yield* new ToolError({
-          message: `${WITHHELD_MESSAGE} The Connection to '${host}' was closed; call ssh_connect to open a new one.`,
-        });
+        return yield* withhold(host);
       }
       return { text, isError };
     });
@@ -564,5 +592,17 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       { concurrency: "unbounded", discard: true },
     );
 
-  return { isOpen: (alias) => current(alias) !== undefined, connect, run, runSudo, forward, use, vanished, close, closeAll };
+  return {
+    isOpen: (alias) => current(alias) !== undefined,
+    connect,
+    run,
+    runSudo,
+    sudo,
+    withhold,
+    forward,
+    use,
+    vanished,
+    close,
+    closeAll,
+  };
 };

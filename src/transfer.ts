@@ -1,17 +1,21 @@
 /**
- * `ssh_put` and `ssh_get` as the Login user: one regular file each way, through the open Connection. The file
- * travels on the ssh command's stdin or stdout; a short shell script on the Host checks the remote path, keeps a
- * backup, writes the file in place and checks its SHA-256.
+ * `ssh_put` and `ssh_get` as the Login user, and `ssh_put_sudo` and `ssh_get_sudo` through sudo: one regular file
+ * each way, through the open Connection. The file travels on the ssh command's stdin or stdout; a short shell script
+ * on the Host checks the remote path, keeps a backup, writes the file in place and checks its SHA-256. Through sudo,
+ * stdin carries the sudo password instead, so `ssh_put_sudo` first uploads the file as the Login user to a private
+ * folder, and the script, run through sudo, copies it from there.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, open, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Effect } from "effect";
+import type { AllowlistEntry } from "./config.ts";
 import { type Connections, sshEnv, sshReason, ToolError, type ToolResult } from "./connections.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
 import { runProcess } from "./run-process.ts";
-import { shQuote } from "./shell.ts";
+import { shQuote, sudoCommand } from "./shell.ts";
+import { containsSecret } from "./withheld.ts";
 import { remoteArgs, type SshTarget } from "./ssh-args.ts";
 import { SSH_BIN } from "./ssh-config.ts";
 
@@ -23,6 +27,12 @@ export const TRANSFER_TIMEOUT_MS = 120_000;
 const UNDO_TIMEOUT_MS = 30_000;
 /** A new file's mode when `mode` is not given. */
 const DEFAULT_MODE = "0644";
+/** The owner of a file `ssh_put_sudo` creates, when `owner` is not given. */
+const DEFAULT_SUDO_OWNER = "root:root";
+/** Where `ssh_put` keeps backups on the Host (a shell word), and how its results name that folder. */
+const USER_BACKUPS = { word: '"$HOME"/.ssh-secrets-mcp-backups', shown: "~/.ssh-secrets-mcp-backups" };
+/** Where `ssh_put_sudo` keeps backups on the Host. */
+const SUDO_BACKUPS = { word: "/var/backups/ssh-secrets-mcp", shown: "/var/backups/ssh-secrets-mcp" };
 
 export interface TransfersOptions {
   readonly connections: Connections;
@@ -35,6 +45,8 @@ export interface PutRequest {
   readonly localPath: string;
   readonly remotePath: string;
   readonly mode: string | undefined;
+  /** `ssh_put_sudo`: write through sudo. A new file belongs to `owner` (`user` or `user:group`; default root:root). */
+  readonly sudo?: { readonly entry: AllowlistEntry | undefined; readonly owner: string | undefined };
 }
 
 export interface GetRequest {
@@ -42,6 +54,8 @@ export interface GetRequest {
   readonly remotePath: string;
   readonly localPath: string;
   readonly overwrite: boolean;
+  /** `ssh_get_sudo`: read through sudo. */
+  readonly sudo?: { readonly entry: AllowlistEntry | undefined };
 }
 
 export interface Transfers {
@@ -59,32 +73,48 @@ const shCommand = (script: string) => `exec /bin/sh -c ${shQuote(script)}`;
 const TAR_HINT = "File transfers copy single files only: pack a folder into an archive with ssh_run and tar";
 
 /**
- * The `ssh_put` script. It reads the file from stdin into a private folder `work`, which also records how far
- * it got (`pid`, then `backup` or `new`), so that `undoScript` can put things back after a timeout or abort.
- * Prints `backup <path>` and `kept <owner, group, mode>` for an existing file, then `sha256 <hex>`.
+ * The script of `ssh_put` and `ssh_put_sudo`. It copies the file into a private folder `work` (from stdin, or through
+ * sudo from the folder `upload` that the Login user filled), which also records how far it got (`pid`, then `backup`
+ * or `new`), so that `undoScript` can put things back after a timeout or abort. Prints `backup <path>` and
+ * `kept <owner, group, mode>` for an existing file, `made <owner, group, mode>` for a new one, then `sha256 <hex>`.
  */
-const putScript = (o: { target: string; sha256: string; mode: string | undefined; stamp: string; work: string }) => `set -u
-t=${shQuote(o.target)}; want=${o.sha256}; mode=${o.mode ?? ""}; w=${o.work}
+const putScript = (o: {
+  tool: string;
+  target: string;
+  sha256: string;
+  /** The arguments given that only a new file takes, such as "mode" or "mode and owner"; empty: none. */
+  newFileArgs: string;
+  mode: string | undefined;
+  /** Through sudo: who owns a new file, and the folder whose `data` holds the uploaded file. */
+  sudo: { owner: string; upload: string } | undefined;
+  stamp: string;
+  work: string;
+}) => {
+  const backups = o.sudo ? SUDO_BACKUPS : USER_BACKUPS;
+  const are = o.newFileArgs.includes(" and ") ? "are" : "is";
+  return `set -u
+t=${shQuote(o.target)}; want=${o.sha256}; mode=${o.mode ?? DEFAULT_MODE}; w=${o.work}
 fail() { printf '%s\\n' "$*" >&2; exit 2; }
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
+stats() { stat -c '%U %G %a' -- "$1" 2>/dev/null || stat -f '%Su %Sg %Lp' -- "$1"; }
+describe() { set -- $1; printf 'owner %s, group %s, mode %04d' "$1" "$2" "$3"; }
 if [ -L "$t" ]; then fail "REFUSED: $t is a symlink to $(readlink -f -- "$t"). Give the real path."; fi
 if [ -d "$t" ]; then fail "$t is a directory. ${TAR_HINT}."; fi
 d=$(dirname -- "$t")
-[ -d "$d" ] || fail "The remote folder $d does not exist; ssh_put does not create folders."
+[ -d "$d" ] || fail "The remote folder $d does not exist; ${o.tool} does not create folders."
 if [ -e "$t" ]; then
   [ -f "$t" ] || fail "REFUSED: $t is not a regular file (a FIFO, device or socket)."
-  info=$(stat -c '%U %G %a' -- "$t" 2>/dev/null || stat -f '%Su %Sg %Lp' -- "$t") || fail "Cannot read the owner, group and mode of $t."
-  set -- $info
-  own="owner $1, group $2, mode $(printf '%04d' "$3")"
-  [ -z "$mode" ] || fail "REFUSED: $t exists ($own). mode is only for a new file: an existing file keeps its owner, group and mode. Nothing was written; leave out mode to overwrite it."
-  [ -w "$t" ] || fail "$t ($own) is not writable by the Login user $(id -un). ssh_put_sudo writes through sudo."
-else
+  info=$(stats "$t") || fail "Cannot read the owner, group and mode of $t."
+  own=$(describe "$info")
+${o.newFileArgs ? `  fail "REFUSED: $t exists ($own). ${o.newFileArgs} ${are} only for a new file: an existing file keeps its owner, group and mode. Nothing was written; leave out ${o.newFileArgs} to overwrite it."
+` : ""}${o.sudo ? "" : `  [ -w "$t" ] || fail "$t ($own) is not writable by the Login user $(id -un). ssh_put_sudo writes through sudo."
+`}${o.sudo ? "" : `else
   [ -w "$d" ] || fail "The Login user $(id -un) cannot create files in $d. ssh_put_sudo writes through sudo."
-fi
+`}fi
 (umask 077; mkdir -- "$w") || fail "Cannot create the private temporary folder $w on the Host."
 trap 'rm -rf -- "$w"' EXIT
 echo $$ > "$w/pid"
-cat > "$w/data" || fail "The upload to $w failed; $t was not changed."
+${o.sudo ? `cat -- ${shQuote(`${o.sudo.upload}/data`)} > "$w/data"` : `cat > "$w/data"`} || fail "The upload to $w failed; $t was not changed."
 [ "$(sum "$w/data")" = "$want" ] || fail "The upload arrived incomplete or changed (SHA-256 mismatch); $t was not changed."
 rollback() {
   if [ -f "$w/backup" ]; then
@@ -95,7 +125,7 @@ rollback() {
   fail "$1; could not remove the new file $t."
 }
 if [ -e "$t" ]; then
-  b=$HOME/.ssh-secrets-mcp-backups/${o.stamp}$t
+  b=${backups.word}/${o.stamp}$t
   { (umask 077; mkdir -p -- "$(dirname -- "$b")") && cp -p -- "$t" "$b"; } || fail "The backup to $b failed; $t was not changed."
   printf '%s\\n' "$b" > "$w/backup"
   echo "backup $b"
@@ -104,12 +134,25 @@ if [ -e "$t" ]; then
 else
   (umask 077; set -C; : > "$t") || fail "Cannot create $t; it was not changed."
   : > "$w/new"
-  cat -- "$w/data" > "$t" || rollback "Writing $t failed"
-  chmod -- "\${mode:-${DEFAULT_MODE}}" "$t" || rollback "Setting the mode of $t failed"
+${o.sudo ? `  chown -- ${shQuote(o.sudo.owner)} "$t" || rollback "Setting the owner of $t to ${o.sudo.owner} failed"
+` : ""}  cat -- "$w/data" > "$t" || rollback "Writing $t failed"
+  chmod -- "$mode" "$t" || rollback "Setting the mode of $t failed"
+  info=$(stats "$t") && echo "made $(describe "$info")"
 fi
 s=$(sum "$t")
 [ "$s" = "$want" ] || rollback "The SHA-256 of $t after writing is \${s:-unknown}, not $want"
 echo "sha256 $s"
+`;
+};
+
+/**
+ * Through sudo, stdin carries the password, so `ssh_put_sudo` first uploads the file as the Login user, into a new
+ * private folder `upload`. Prints the folder's absolute path: the script run through sudo has no TMPDIR.
+ */
+const uploadScript = (upload: string) => `u=${upload}
+(umask 077; mkdir -- "$u") || { echo "Cannot create the private temporary folder $u on the Host." >&2; exit 2; }
+cat > "$u/data" || { rm -rf -- "$u"; echo "The upload to $u failed." >&2; exit 2; }
+echo "upload $u"
 `;
 
 /**
@@ -117,7 +160,7 @@ echo "sha256 $s"
  * file, as on a failed write. Prints what it did.
  */
 const undoScript = (target: string, work: string) => `t=${shQuote(target)}; w=${work}
-if [ ! -d "$w" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; exit 0; fi
+if [ ! -d "$w" ] || [ -L "$w" ] || [ ! -O "$w" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; exit 0; fi
 if [ -f "$w/pid" ]; then
   read -r p < "$w/pid"
   kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
@@ -134,8 +177,8 @@ fi
 rm -rf -- "$w"
 `;
 
-/** The `ssh_get` script: prints the file on stdout, or a reason on stderr. */
-const getScript = (path: string) => `f=${shQuote(path)}
+/** The `ssh_get` and `ssh_get_sudo` script: prints the file on stdout, or a reason on stderr. */
+const getScript = (tool: string, path: string) => `f=${shQuote(path)}
 if [ -L "$f" ]; then echo "REFUSED: $f is a symlink to $(readlink -f -- "$f"). Give the real path." >&2; exit 2
 elif [ -d "$f" ]; then echo "$f is a directory. ${TAR_HINT}, then ssh_get the archive." >&2; exit 2
 elif [ ! -e "$f" ]; then echo "$f does not exist." >&2; exit 2
@@ -143,7 +186,7 @@ elif [ ! -f "$f" ]; then echo "REFUSED: $f is not a regular file (a FIFO, device
 elif [ ! -r "$f" ]; then echo "$f is not readable by the Login user $(id -un). ssh_get_sudo reads through sudo." >&2; exit 2
 fi
 n=$(wc -c < "$f" | tr -d ' ')
-if [ "$n" -gt ${TRANSFER_MAX_BYTES} ]; then echo "$f is $n bytes, over the ${megabytes(TRANSFER_MAX_BYTES)} limit of ssh_get. Split it with ssh_run (split) and get the parts." >&2; exit 2; fi
+if [ "$n" -gt ${TRANSFER_MAX_BYTES} ]; then echo "$f is $n bytes, over the ${megabytes(TRANSFER_MAX_BYTES)} limit of ${tool}. Split it with ssh_run (split) and get the parts." >&2; exit 2; fi
 exec cat -- "$f"
 `;
 
@@ -151,6 +194,14 @@ const checkRemotePath = (path: string) =>
   path.startsWith("/")
     ? Effect.void
     : Effect.fail(new ToolError({ message: `The remote path '${path}' must be absolute.` }));
+
+/** `ssh_put_sudo`'s `owner`: `user` or `user:group`, as names or numbers. */
+const checkOwner = (owner: string | undefined) =>
+  owner === undefined || /^[A-Za-z0-9_][A-Za-z0-9_.-]*\$?(:[A-Za-z0-9_][A-Za-z0-9_.-]*\$?)?$/.test(owner)
+    ? Effect.succeed(owner ?? DEFAULT_SUDO_OWNER)
+    : Effect.fail(
+        new ToolError({ message: `owner must be 'user' or 'user:group', such as www-data:www-data; got '${owner}'. Nothing was written.` }),
+      );
 
 /** A new file's mode: three or four octal digits. */
 const checkMode = (mode: string | undefined) =>
@@ -168,8 +219,8 @@ const notRegular = (path: string, info: { isDirectory(): boolean; isSymbolicLink
         ? undefined
         : `REFUSED: ${path} is not a regular file (a FIFO, device or socket).`;
 
-/** Read the local file for `ssh_put`: a regular file, not through a symlink, at most TRANSFER_MAX_BYTES. */
-const readLocalFile = (path: string) =>
+/** Read the local file for `ssh_put` or `ssh_put_sudo`: a regular file, not through a symlink, at most TRANSFER_MAX_BYTES. */
+const readLocalFile = (path: string, tool: string) =>
   Effect.tryPromise({
     try: async () => {
       const info = await lstat(path).catch(() => undefined);
@@ -184,7 +235,7 @@ const readLocalFile = (path: string) =>
         if (changed) throw new Error(changed);
         if (opened.size > TRANSFER_MAX_BYTES) {
           throw new Error(
-            `${path} is ${opened.size} bytes, over the ${megabytes(TRANSFER_MAX_BYTES)} limit of ssh_put. Split or compress it and upload the parts.`,
+            `${path} is ${opened.size} bytes, over the ${megabytes(TRANSFER_MAX_BYTES)} limit of ${tool}. Split or compress it and upload the parts.`,
           );
         }
         return await handle.readFile();
@@ -207,62 +258,136 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       message: `The Connection to '${host}' vanished during the transfer, and ssh did not log in again. Call ssh_connect to open a new Connection.`,
     });
 
-  /** Stop a timed-out or aborted `ssh_put` on the Host and undo its write; says what happened. */
-  const undoPut = (target: SshTarget, remotePath: string, work: string) =>
-    runProcess(SSH_BIN, remoteArgs(target, shCommand(undoScript(remotePath, work))), {
+  /** The Connection a transfer uses, and for a `_sudo` tool the sudo password; fails as `ssh_run_sudo` does. */
+  const access = (host: string, sudo: { readonly entry: AllowlistEntry | undefined } | undefined) =>
+    sudo
+      ? connections.sudo({ entry: sudo.entry, host })
+      : connections.use(host).pipe(Effect.map((target) => ({ target, password: undefined as string | undefined })));
+
+  /**
+   * Run a script on the Host as the Login user, with `input` on stdin; or, given the sudo password, through sudo,
+   * with the password on stdin.
+   */
+  const runScript = (
+    target: SshTarget,
+    script: string,
+    o: { readonly password?: string | undefined; readonly input?: Uint8Array; readonly timeoutMs: number; readonly stdoutLimit?: number },
+  ) =>
+    runProcess(SSH_BIN, remoteArgs(target, o.password === undefined ? shCommand(script) : sudoCommand(shCommand(script))), {
       env: sshEnv(),
-      timeoutMs: UNDO_TIMEOUT_MS,
-    }).pipe(
+      timeoutMs: o.timeoutMs,
+      ...(o.password !== undefined ? { input: Buffer.from(`${o.password}\n`) } : o.input ? { input: o.input } : {}),
+      ...(o.stdoutLimit === undefined ? {} : { stdoutLimit: o.stdoutLimit }),
+    });
+
+  /** Stop a timed-out or aborted `ssh_put` or `ssh_put_sudo` on the Host and undo its write; says what happened. */
+  const undoPut = (target: SshTarget, remotePath: string, work: string, password: string | undefined) =>
+    runScript(target, undoScript(remotePath, work), { password, timeoutMs: UNDO_TIMEOUT_MS }).pipe(
       Effect.map((r) =>
         r.code === 0 && !r.timedOut
           ? r.out.trim()
-          : `Undoing the write failed (${r.timedOut ? "timed out" : sshReason(r.stderr) || `exit ${r.code}`}); check ${remotePath} and the backups in ~/.ssh-secrets-mcp-backups on the Host.`,
+          : `Undoing the write failed (${r.timedOut ? "timed out" : sshReason(r.stderr) || `exit ${r.code}`}); check ${remotePath} and the backups in ${(password === undefined ? USER_BACKUPS : SUDO_BACKUPS).shown} on the Host.`,
       ),
     );
 
-  const put: Transfers["put"] = ({ host, localPath, remotePath, mode }) =>
+  const put: Transfers["put"] = ({ host, localPath, remotePath, mode, sudo }) =>
     Effect.gen(function* () {
+      const tool = sudo ? "ssh_put_sudo" : "ssh_put";
       yield* checkRemotePath(remotePath);
       const newMode = yield* checkMode(mode);
+      const owner = sudo ? yield* checkOwner(sudo.owner) : undefined;
       const local = yield* resolveLocalPath(localPath, options.localPaths);
-      const data = yield* readLocalFile(local);
-      const target = yield* connections.use(host);
+      const data = yield* readLocalFile(local, tool);
+      const { target, password } = yield* access(host, sudo);
       const hash = sha256(data);
-      const work = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-${randomBytes(8).toString("hex")}`;
-      const script = putScript({ target: remotePath, sha256: hash, mode: newMode, stamp: timestamp(), work });
+      const id = randomBytes(8).toString("hex");
+      const work = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-${id}`;
       const where = `${host}:${remotePath}`;
+      const deadline = Date.now() + options.timeoutMs;
+      const newFileArgs = [mode !== undefined ? "mode" : "", sudo?.owner !== undefined ? "owner" : ""]
+        .filter((name) => name !== "")
+        .join(" and ");
 
-      const result = yield* runProcess(SSH_BIN, remoteArgs(target, shCommand(script)), {
-        env: sshEnv(),
-        input: data,
-        timeoutMs: options.timeoutMs,
-      }).pipe(
-        // An aborted call: the ssh client is gone, but the script may still be writing on the Host.
-        Effect.onInterrupt(() => undoPut(target, remotePath, work)),
-      );
+      /** Back up, write and check the file; on timeout, undo. `upload`: through sudo, the Login user's upload folder. */
+      const write = (upload: string | undefined) =>
+        Effect.gen(function* () {
+          const script = putScript({
+            tool,
+            target: remotePath,
+            sha256: hash,
+            newFileArgs,
+            mode: newMode,
+            sudo: owner !== undefined && upload !== undefined ? { owner, upload } : undefined,
+            stamp: timestamp(),
+            work,
+          });
+          // As the Login user the file goes on stdin; through sudo the password does, and the script reads `upload`.
+          const result = yield* runScript(target, script, {
+            password,
+            ...(password === undefined ? { input: data } : {}),
+            timeoutMs: Math.max(1, deadline - Date.now()),
+          }).pipe(
+            // An aborted call: the ssh client is gone, but the script may still be writing on the Host.
+            Effect.onInterrupt(() => undoPut(target, remotePath, work, password)),
+          );
+          const undone = result.timedOut ? yield* undoPut(target, remotePath, work, password) : undefined;
+          return { result, undone };
+        });
+
+      /** Through sudo: upload the file as the Login user first, and remove that upload in any case. */
+      const uploadThenWrite = Effect.gen(function* () {
+        const upload = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-${id}`;
+        return yield* Effect.gen(function* () {
+          const up = yield* runScript(target, uploadScript(upload), { input: data, timeoutMs: options.timeoutMs });
+          if (up.timedOut) {
+            return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${remotePath} was not changed.` });
+          }
+          if (yield* connections.vanished(host, target, up)) return yield* vanishedError(host);
+          // The last such line: the Login user's shell files may print before the script runs.
+          const folder = [...up.out.matchAll(/^upload (\/.*)$/gm)].at(-1)?.[1];
+          if (up.code !== 0 || folder === undefined) {
+            return yield* new ToolError({
+              message: `${tool} to ${where} failed: ${sshReason(up.stderr) || `exit ${up.code ?? "unknown"}`} ${remotePath} was not changed.`,
+            });
+          }
+          return yield* write(folder);
+        }).pipe(Effect.ensuring(runScript(target, `rm -rf -- ${upload}`, { timeoutMs: UNDO_TIMEOUT_MS })));
+      });
+
+      const { result, undone } = password === undefined ? yield* write(undefined) : yield* uploadThenWrite;
+      if (
+        password !== undefined &&
+        (containsSecret(result.out, password, result.outTruncated) || (undone?.includes(password) ?? false))
+      ) {
+        return yield* connections.withhold(host);
+      }
       if (result.timedOut) {
-        const undone = yield* undoPut(target, remotePath, work);
-        return yield* new ToolError({ message: `ssh_put to ${where} timed out after ${seconds}. ${undone}` });
+        return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone}` });
       }
       if (yield* connections.vanished(host, target, result)) return yield* vanishedError(host);
       if (result.code !== 0) {
         return yield* new ToolError({
-          message: `ssh_put to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`}`,
+          message: `${tool} to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`}`,
         });
       }
       const backup = /^backup (.+)$/m.exec(result.out)?.[1];
       const kept = /^kept (.+)$/m.exec(result.out)?.[1];
+      const made = /^made (.+)$/m.exec(result.out)?.[1];
       const checked = /^sha256 ([0-9a-f]{64})$/m.exec(result.out)?.[1];
       if (checked !== hash) {
         return yield* new ToolError({
-          message: `ssh_put to ${where}: the Host did not confirm the SHA-256 ${hash}.${backup ? ` Backup of the old file: ${backup}.` : ""}`,
+          message: `${tool} to ${where}: the Host did not confirm the SHA-256 ${hash}.${backup ? ` Backup of the old file: ${backup}.` : ""}`,
         });
       }
       return {
         text: [
-          `Uploaded ${local} to ${where} as ${target.loginUser}.`,
+          `Uploaded ${local} to ${where} as ${password === undefined ? target.loginUser : "root through sudo"}.`,
           `Size: ${data.length} bytes. SHA-256: ${hash} (checked on the Host).`,
-          backup ? `Backup of the old file: ${backup}. The file kept its ${kept}.` : `New file, mode ${newMode ?? DEFAULT_MODE}.`,
+          backup
+            ? `Backup of the old file: ${backup}. The file kept its ${kept}.`
+            : password === undefined
+              ? `New file, mode ${newMode ?? DEFAULT_MODE}.`
+              : `New file: ${made ?? `owner ${owner}, mode ${newMode ?? DEFAULT_MODE}`}.`,
         ].join("\n"),
       };
     });
@@ -307,32 +432,40 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       return true;
     });
 
-  const get: Transfers["get"] = ({ host, remotePath, localPath, overwrite }) =>
+  const get: Transfers["get"] = ({ host, remotePath, localPath, overwrite, sudo }) =>
     Effect.gen(function* () {
+      const tool = sudo ? "ssh_get_sudo" : "ssh_get";
       yield* checkRemotePath(remotePath);
       const dest = yield* resolveLocalPath(localPath, options.localPaths);
       yield* checkDestination(dest, overwrite);
-      const target = yield* connections.use(host);
+      const { target, password } = yield* access(host, sudo);
       const where = `${host}:${remotePath}`;
-      const result = yield* runProcess(SSH_BIN, remoteArgs(target, shCommand(getScript(remotePath))), {
-        env: sshEnv(),
+      const result = yield* runScript(target, getScript(tool, remotePath), {
+        password,
         timeoutMs: options.timeoutMs,
         stdoutLimit: TRANSFER_MAX_BYTES,
       });
+      // Through sudo, the file is the command's output: it is withheld, and not written, if it holds the password.
+      if (
+        password !== undefined &&
+        (containsSecret(result.out, password, result.outTruncated) || (result.stdout?.includes(password) ?? false))
+      ) {
+        return yield* connections.withhold(host);
+      }
       if (result.stdoutOverLimit) {
         return yield* new ToolError({
-          message: `ssh_get from ${where} failed: the file grew past the ${megabytes(TRANSFER_MAX_BYTES)} limit during the download. The local file was not changed.`,
+          message: `${tool} from ${where} failed: the file grew past the ${megabytes(TRANSFER_MAX_BYTES)} limit during the download. The local file was not changed.`,
         });
       }
       if (result.timedOut) {
         return yield* new ToolError({
-          message: `ssh_get from ${where} timed out after ${seconds}. The local file was not changed.`,
+          message: `${tool} from ${where} timed out after ${seconds}. The local file was not changed.`,
         });
       }
       if (yield* connections.vanished(host, target, result)) return yield* vanishedError(host);
       if (result.code !== 0) {
         return yield* new ToolError({
-          message: `ssh_get from ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`} The local file was not changed.`,
+          message: `${tool} from ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`} The local file was not changed.`,
         });
       }
       const data = result.stdout ?? Buffer.alloc(0);
@@ -347,7 +480,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       yield* writeLocal(dest, data, overwrite);
       return {
         text: [
-          `Downloaded ${where} as ${target.loginUser} to ${dest}${replaced ? ", replacing the local file" : ""}.`,
+          `Downloaded ${where} as ${password === undefined ? target.loginUser : "root through sudo"} to ${dest}${replaced ? ", replacing the local file" : ""}.`,
           `Size: ${data.length} bytes. SHA-256: ${sha256(data)}.`,
         ].join("\n"),
       };
