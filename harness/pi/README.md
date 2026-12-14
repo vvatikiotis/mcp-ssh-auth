@@ -13,6 +13,7 @@ The shipped pi setup (SPEC.md, "Harness setup" and "Tools and default approvals"
 - `guardrails.json`, rules for the guardrails package (`@aliou/pi-guardrails`), merged into `~/.pi/agent/extensions/guardrails.json`:
   - `noAccess` (all of pi's tools, `bash` included) for `~/.password-store`, `~/.gnupg` and `~/.ssh`, except `~/.ssh/config`;
   - `readOnly` (`write`, `edit` and `bash`) for `/opt/homebrew`, `/usr/local`, `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`;
+  - `readOnly` for `~/.pi/agent/extensions/` (the approval extension and `guardrails.json`), `~/.pi/agent/settings.json`, `~/.pi/agent/mcp.json` and every `.pi/` folder under the working directory, so the agent cannot switch off the approval prompts or the rules, or override a rule by its id from a project's `.pi/extensions/guardrails.json`. Change them by hand. In a pi session started inside one of these folders, `bash` commands naming files there are refused;
   - `permissionGate.autoDenyPatterns` that refuse `bash` commands that run `pass`, decrypt with `gpg`, or match the regex `ssh-secrets-mcp-[0-9]` (the control socket folder, also under macOS's `/private/tmp`).
 
   The file rules are case-insensitive regexes, so `~/.SSH/id_ed25519` (the same file on macOS) and dot files such as `~/.password-store/.git/config` match too. The `~/.password-store`, `~/.gnupg`, `~/.ssh` and `~/.config/ssh-secrets-mcp` rules also match a `$HOME/...` word that guardrails cannot expand. Every rule sets `onlyIfExists: false`, so a new file in `/opt/homebrew/bin` is refused too, and `respectCwd: false`, so the rules hold when pi runs in the home folder.
@@ -35,7 +36,7 @@ Requires Node 22.18 or later (Node runs the TypeScript sources directly) and the
 
    It writes nothing, and says why, if the config file or `guardrails.json` cannot be parsed, if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if `guardrails.json` has `permissionGate.allowedPatterns`. guardrails lets a command that matches an allowed pattern through before it checks the auto-deny patterns, and a pattern matches as a substring, so an allowed `git` would let `git status; pass show x` run.
 
-   With `PI_CODING_AGENT_DIR` set, it installs in `$PI_CODING_AGENT_DIR/extensions/` instead, where pi and guardrails then read it.
+   With `PI_CODING_AGENT_DIR` set, it installs in `$PI_CODING_AGENT_DIR/extensions/` instead, where pi and guardrails then read it, and makes that `extensions/` folder, `settings.json` and `mcp.json` in `$PI_CODING_AGENT_DIR` read-only too.
 4. Register the MCP server at user level, under the name `ssh-secrets-mcp`. The installer prints the exact command, for example:
 
    ```sh

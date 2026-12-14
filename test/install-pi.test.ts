@@ -49,8 +49,33 @@ test("prints the commands that install guardrails and register the MCP server at
 test("installs in the folder that PI_CODING_AGENT_DIR names, where pi and guardrails then read it", async () => {
   const agentDir = join(home, "elsewhere");
   expect(install({ PI_CODING_AGENT_DIR: agentDir }).status).toBe(0);
-  expect(JSON.parse(await readFile(join(agentDir, "extensions", "guardrails.json"), "utf8"))).toEqual(await shipped());
+  const config = JSON.parse(await readFile(join(agentDir, "extensions", "guardrails.json"), "utf8"));
+  const ship = await shipped();
+  expect(config.policies.rules.map((r: { id: string }) => r.id)).toEqual(ship.policies.rules.map((r: { id: string }) => r.id));
+  expect(config.permissionGate).toEqual(ship.permissionGate);
   await expect(readFile(join(agentDir, "extensions", "ssh-secrets-mcp-approvals.ts"), "utf8")).resolves.toBeTruthy();
+});
+
+test("with PI_CODING_AGENT_DIR set, its extensions folder, settings.json and mcp.json are read-only too", async () => {
+  const agentDir = join(home, "elsewhere");
+  expect(install({ PI_CODING_AGENT_DIR: agentDir }).status).toBe(0);
+  const config = JSON.parse(await readFile(join(agentDir, "extensions", "guardrails.json"), "utf8"));
+  const targets = [
+    join(agentDir, "extensions"),
+    join(agentDir, "extensions", "guardrails.json"),
+    join(agentDir, "extensions", "ssh-secrets-mcp-approvals.ts"),
+    join(agentDir, "settings.json"),
+    join(agentDir, "mcp.json"),
+    "~/elsewhere/extensions/guardrails.json",
+    "~/elsewhere/settings.json",
+  ];
+  for (const target of targets) {
+    expect(refusedBy(config, "write", target, home), target).toBeDefined();
+    expect(refusedBy(config, "read", target, home), target).toBeUndefined();
+  }
+  for (const target of [join(agentDir, "sessions", "x.jsonl"), join(agentDir, "settings.json.tmp"), `${agentDir}-other/settings.json`]) {
+    expect(refusedBy(config, "write", target, home), target).toBeUndefined();
+  }
 });
 
 async function writeGuardrails(config: unknown) {

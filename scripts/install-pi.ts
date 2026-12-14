@@ -6,7 +6,8 @@
  *
  * Reads `pass_store`, `pass_path` and `gpg_path` from ~/.config/ssh-secrets-mcp/config.yaml: the `pass` store they
  * name gets no access like ~/.password-store, and the folders of `pass` and `gpg` are read-only like /opt/homebrew.
- * Run it again after changing those keys.
+ * Run it again after changing those keys. With `PI_CODING_AGENT_DIR` set, it installs there instead, and makes that
+ * folder's extensions/, settings.json and mcp.json read-only like ~/.pi/agent's.
  */
 
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -71,21 +72,32 @@ function merge(existing: Json | undefined, shipped: JsonObject): JsonObject {
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * Patterns for the folder `folder` and everything in it. guardrails tries a path in its `~/` form and its absolute
- * form, so a folder under the home folder gets both.
+ * Patterns for the file `path`, or with `folder` for the folder `path` and everything in it. guardrails tries a path
+ * in its `~/` form and its absolute form, so a path under the home folder gets both.
  */
-function folderPatterns(folder: string): Json[] {
+function pathPatterns(path: string, folder = true): Json[] {
   const home = homedir();
-  const spellings = [folder];
-  if (folder.startsWith(`${home}/`)) spellings.push(`~/${folder.slice(home.length + 1)}`);
-  return spellings.map((s) => ({ pattern: `^${escapeRegex(s)}(/|$)`, regex: true }));
+  const spellings = [path];
+  if (path.startsWith(`${home}/`)) spellings.push(`~/${path.slice(home.length + 1)}`);
+  return spellings.map((s) => ({ pattern: `^${escapeRegex(s)}${folder ? "(/|$)" : "$"}`, regex: true }));
 }
 
-/** The shipped settings with the folders that `keys` name added to the pass store rule and the read-only rule. */
-function withPassKeys(shipped: JsonObject, keys: PassKeys): JsonObject {
+/**
+ * The shipped settings with the folders that `keys` name added to the pass store rule and the read-only rule, and,
+ * when `PI_CODING_AGENT_DIR` moves pi's config folder away from ~/.pi/agent, its extensions folder, settings.json and
+ * mcp.json added to the rule for pi's settings.
+ */
+function withLocalPaths(shipped: JsonObject, keys: PassKeys, piDir: string | undefined): JsonObject {
   const extra: Record<string, Json[]> = {
-    [`${OURS}-pass-store`]: keys.pass_store ? folderPatterns(keys.pass_store) : [],
-    [`${OURS}-read-only`]: [keys.pass_path, keys.gpg_path].flatMap((p) => (p ? folderPatterns(dirname(p)) : [])),
+    [`${OURS}-pass-store`]: keys.pass_store ? pathPatterns(keys.pass_store) : [],
+    [`${OURS}-read-only`]: [keys.pass_path, keys.gpg_path].flatMap((p) => (p ? pathPatterns(dirname(p)) : [])),
+    [`${OURS}-pi-settings`]: piDir
+      ? [
+          ...pathPatterns(join(piDir, "extensions")),
+          ...pathPatterns(join(piDir, "settings.json"), false),
+          ...pathPatterns(join(piDir, "mcp.json"), false),
+        ]
+      : [],
   };
   const rules = arrayAt(objectAt(shipped, "policies"), "rules").map((rule) => {
     const id = isObject(rule) ? rule["id"] : undefined;
@@ -114,7 +126,8 @@ const agentDir = () => process.env["PI_CODING_AGENT_DIR"] || join(homedir(), ".p
 async function main() {
   const extensions = join(agentDir(), "extensions");
   const keys = await readPassKeys(join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"));
-  const shipped = withPassKeys(JSON.parse(await readFile(join(shippedDir, "guardrails.json"), "utf8")) as JsonObject, keys);
+  const raw = JSON.parse(await readFile(join(shippedDir, "guardrails.json"), "utf8")) as JsonObject;
+  const shipped = withLocalPaths(raw, keys, process.env["PI_CODING_AGENT_DIR"]);
   const target = join(extensions, "guardrails.json");
   const current = await readIfExists(target);
   const merged = merge(current === undefined ? undefined : parseJsonFile(target, current), shipped);
