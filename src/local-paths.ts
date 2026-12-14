@@ -5,7 +5,7 @@
 import { realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { Effect } from "effect";
-import { ToolError } from "./connections.ts";
+import { ToolError } from "./tool-result.ts";
 
 export interface LocalPathRules {
   /** The folder the harness started the MCP server in. Every local path must resolve inside it. */

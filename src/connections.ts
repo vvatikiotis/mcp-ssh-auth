@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { Data, Effect, Semaphore } from "effect";
+import { Effect, Semaphore } from "effect";
 import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
@@ -17,20 +17,12 @@ import {
   type LoginMethod,
   masterArgs,
   remoteArgs,
-  type SshTarget,
+  type ConnectionHandle,
 } from "./ssh-args.ts";
 import { sudoCommand } from "./shell.ts";
 import { type ResolvedHost, type Route, resolveHost, SAFE_PATH, SSH_BIN, type SshConfigOptions } from "./ssh-config.ts";
+import { ToolError, type ToolResult } from "./tool-result.ts";
 import { containsSecret, WITHHELD_MESSAGE } from "./withheld.ts";
-
-/** A tool call failed; the agent gets `message` as an error result. */
-export class ToolError extends Data.TaggedError("ToolError")<{ readonly message: string }> {}
-
-/** What a tool returns: the result text, and whether it is an error result. */
-export interface ToolResult {
-  readonly text: string;
-  readonly isError?: boolean;
-}
 
 /** The whole `ssh_connect` call is capped at this, in milliseconds. */
 const CONNECT_CAP_MS = CONNECT_TIMEOUT_S * 1000;
@@ -50,7 +42,7 @@ export interface ConnectionsOptions {
 
 /** One Connection this MCP server opened. */
 interface Connection {
-  readonly target: SshTarget;
+  readonly handle: ConnectionHandle;
   readonly route: Route;
   /** API forwards on this Connection: their local Unix socket, by the key the caller chose. */
   readonly forwards: Map<string, string>;
@@ -64,33 +56,29 @@ export interface ForwardRemote {
   readonly port: number;
 }
 
-/** What `ssh_connect` and `ssh_connect_root` ask for. */
-export interface ConnectRequest {
-  /** The Host's Allowlist entry; unset: `host` is not in the Allowlist. */
-  readonly entry: AllowlistEntry | undefined;
+/** The Host alias a tool call names, and its Allowlist entry; `entry` is unset when `host` is not in the Allowlist. */
+export interface HostRequest {
   readonly host: string;
+  readonly entry: AllowlistEntry | undefined;
+}
+
+/** What `ssh_connect` and `ssh_connect_root` ask for. */
+export interface ConnectRequest extends HostRequest {
   readonly address: string;
   readonly via: string | undefined;
   /** `ssh_connect_root`: the Login user must be root. `ssh_connect`: it must not be. */
   readonly root: boolean;
 }
 
-/** What a `_sudo` tool asks for before it runs anything. */
-export interface SudoRequest {
-  /** The Host's Allowlist entry; unset: `host` is not in the Allowlist. */
-  readonly entry: AllowlistEntry | undefined;
-  readonly host: string;
-}
-
 /** What `ssh_run_sudo` asks for. */
-export interface RunSudoRequest extends SudoRequest {
+export interface RunSudoRequest extends HostRequest {
   readonly command: string;
-  readonly timeoutS: number;
+  readonly timeoutMs: number;
 }
 
 /** What a `_sudo` tool runs with: the open Connection, and the Login user's sudo password. */
 export interface SudoAccess {
-  readonly target: SshTarget;
+  readonly handle: ConnectionHandle;
   readonly password: string;
 }
 
@@ -102,7 +90,7 @@ export interface Connections {
    */
   readonly isOpen: (alias: string) => boolean;
   readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError>;
-  readonly run: (host: string, command: string, timeoutS: number) => Effect.Effect<ToolResult, ToolError>;
+  readonly run: (host: string, command: string, timeoutMs: number) => Effect.Effect<ToolResult, ToolError>;
   /**
    * Run a command through sudo, with the password from the Login user's `pass` entry on stdin. A result that
    * contains the password is withheld, and the Connection is closed.
@@ -112,7 +100,7 @@ export interface Connections {
    * For a `_sudo` tool, before it runs anything: fails if the Allowlist entry has `sudo: false`, if no Connection is
    * open, or if the Login user has no single `pass` entry; otherwise reads the sudo password.
    */
-  readonly sudo: (request: SudoRequest) => Effect.Effect<SudoAccess, ToolError>;
+  readonly sudo: (request: HostRequest) => Effect.Effect<SudoAccess, ToolError>;
   /** A `_sudo` tool's result contained the sudo password: close the Connection and fail, carrying none of it. */
   readonly withhold: (host: string) => Effect.Effect<never, ToolError>;
   /**
@@ -122,12 +110,12 @@ export interface Connections {
    */
   readonly forward: (host: string, key: string, remote: ForwardRemote) => Effect.Effect<string, ToolError>;
   /** The open Connection to `host`, for a tool that runs its own ssh commands on it; fails if none is open. */
-  readonly use: (host: string) => Effect.Effect<SshTarget, ToolError>;
+  readonly requireOpen: (host: string) => Effect.Effect<ConnectionHandle, ToolError>;
   /**
    * After an ssh command on `host` ended: whether the Connection vanished (ssh exits with 255 when the master is
    * gone, after a direct login that the options refuse). If so, it is dropped from the record.
    */
-  readonly vanished: (host: string, target: SshTarget, result: RunResult) => Effect.Effect<boolean>;
+  readonly vanished: (host: string, handle: ConnectionHandle, result: RunResult) => Effect.Effect<boolean>;
   readonly close: (host: string) => Effect.Effect<ToolResult>;
   /** The MCP server is exiting: stop every login in progress, and close every Connection. Opens none after. */
   readonly closeAll: () => Effect.Effect<void>;
@@ -220,14 +208,14 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const connection = open.get(alias);
       open.delete(alias);
       if (connection) {
-        await rm(connection.target.controlPath, { force: true });
+        await rm(connection.handle.controlPath, { force: true });
         removeForwards(connection);
       }
     });
 
   const current = (alias: string): Connection | undefined => {
     const connection = open.get(alias);
-    if (connection && !existsSync(connection.target.controlPath)) {
+    if (connection && !existsSync(connection.handle.controlPath)) {
       open.delete(alias);
       removeForwards(connection);
       return undefined;
@@ -236,12 +224,12 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   };
 
   /** Tell the master to exit, and remove its socket file if ssh left it behind. */
-  const exitMaster = (target: SshTarget) =>
+  const exitMaster = (handle: ConnectionHandle) =>
     Effect.gen(function* () {
-      if (existsSync(target.controlPath)) {
-        yield* runProcess(SSH_BIN, exitArgs(target), { env: sshEnv(), timeoutMs: CONTROL_TIMEOUT_MS });
+      if (existsSync(handle.controlPath)) {
+        yield* runProcess(SSH_BIN, exitArgs(handle), { env: sshEnv(), timeoutMs: CONTROL_TIMEOUT_MS });
       }
-      yield* Effect.promise(() => rm(target.controlPath, { force: true }));
+      yield* Effect.promise(() => rm(handle.controlPath, { force: true }));
     });
 
   const stoppedError = (host: string) =>
@@ -285,7 +273,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    * left of the `ssh_connect` time cap when the login starts.
    */
   const runMaster = (
-    target: SshTarget,
+    handle: ConnectionHandle,
     resolved: ResolvedHost,
     login: LoginMethod,
     entry: string | undefined,
@@ -307,7 +295,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       );
       const events: AskpassEvents = { passwordSent: false, errors: [] };
       const prefix = `ssh-secrets-mcp ${tag} `;
-      const result = yield* runProcess(SSH_BIN, masterArgs(target, login, options.idleTimeout), {
+      const result = yield* runProcess(SSH_BIN, masterArgs(handle, login, options.idleTimeout), {
         env,
         kill: AbortSignal.any([clock.kill, stop]),
         onStderrLine: (line) => {
@@ -332,7 +320,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    */
   const openMaster = (
     host: string,
-    target: SshTarget,
+    handle: ConnectionHandle,
     resolved: ResolvedHost,
     login: LoginMethod,
     entry: string | undefined,
@@ -340,14 +328,14 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     stop: AbortSignal,
   ) =>
     Effect.gen(function* () {
-      const { result, events, expired, tag, remainingMs } = yield* runMaster(target, resolved, login, entry, capMs, stop);
+      const { result, events, expired, tag, remainingMs } = yield* runMaster(handle, resolved, login, entry, capMs, stop);
       if (stop.aborted) return yield* stoppedError(host);
-      if (result.code === 0 && expired === undefined && existsSync(target.controlPath)) {
+      if (result.code === 0 && expired === undefined && existsSync(handle.controlPath)) {
         const how = events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
         return { how, remainingMs };
       }
       const reason = sshReason(result.stderr, tag);
-      const fail = (why: string) => loginFailure(host, target.loginUser, [...events.errors, why].filter(Boolean).join("\n"));
+      const fail = (why: string) => loginFailure(host, handle.loginUser, [...events.errors, why].filter(Boolean).join("\n"));
       if (expired === "read") {
         return yield* fail(`reading pass entry ${entry} timed out after ${options.readTimeoutMs / 1000} s.${reason ? `\n${reason}` : ""}`);
       }
@@ -359,7 +347,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         if (login === "key-only") {
           why += `\n'${host}' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.`;
         } else if (entry === undefined) {
-          why += `\nThe keys were refused, and no pass entry <…>/${host}/${target.loginUser} exists, so no password was offered.`;
+          why += `\nThe keys were refused, and no pass entry <…>/${host}/${handle.loginUser} exists, so no password was offered.`;
         } else if (events.passwordSent) {
           why += `\nThe keys and the password from pass entry ${entry} were refused.`;
         } else {
@@ -373,9 +361,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    * The Login user's user id, from `id -u` on the new master. Its last line of output counts, so a shell
    * start-up file that prints something does not hide it. Fails if `id -u` fails or prints no number.
    */
-  const loginUserId = (host: string, target: SshTarget, timeoutMs: number, stop: AbortSignal) =>
+  const loginUserId = (host: string, handle: ConnectionHandle, timeoutMs: number, stop: AbortSignal) =>
     Effect.gen(function* () {
-      const result = yield* runProcess(SSH_BIN, remoteArgs(target, "id -u"), { env: sshEnv(), timeoutMs, kill: stop });
+      const result = yield* runProcess(SSH_BIN, remoteArgs(handle, "id -u"), { env: sshEnv(), timeoutMs, kill: stop });
       if (stop.aborted) return yield* stoppedError(host);
       const last = result.out.trimEnd().split("\n").at(-1)?.trim() ?? "";
       if (result.code === 0 && !result.timedOut && /^\d+$/.test(last)) return Number(last);
@@ -383,7 +371,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         ? `it timed out (the ${CONNECT_TIMEOUT_S} s limit of ssh_connect ran out)`
         : `it exited with ${result.code ?? "a signal"}${result.out.trim() ? `: ${result.out.trim()}` : ""}`;
       return yield* new ToolError({
-        message: `Could not check whether the Login user '${target.loginUser}' of '${host}' is root: 'id -u' failed, ${why}. Closed the new Connection.`,
+        message: `Could not check whether the Login user '${handle.loginUser}' of '${host}' is root: 'id -u' failed, ${why}. Closed the new Connection.`,
       });
     });
 
@@ -391,18 +379,18 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    * Check that the Login user is root for `ssh_connect_root`, and is not for `ssh_connect`. A user named root
    * never reaches here through `ssh_connect`; any other name is checked with `id -u`.
    */
-  const checkRoot = (host: string, target: SshTarget, root: boolean, remainingMs: number, stop: AbortSignal) =>
+  const checkRoot = (host: string, handle: ConnectionHandle, root: boolean, remainingMs: number, stop: AbortSignal) =>
     Effect.gen(function* () {
-      if (target.loginUser === "root") return;
-      const uid = yield* loginUserId(host, target, remainingMs, stop);
+      if (handle.loginUser === "root") return;
+      const uid = yield* loginUserId(host, handle, remainingMs, stop);
       if (uid === 0 && !root) {
         return yield* new ToolError({
-          message: `'${host}' logs in as '${target.loginUser}', whose user id is 0 (root). Closed the new Connection: use ssh_connect_root for a root Login user.`,
+          message: `'${host}' logs in as '${handle.loginUser}', whose user id is 0 (root). Closed the new Connection: use ssh_connect_root for a root Login user.`,
         });
       }
       if (uid !== 0 && root) {
         return yield* new ToolError({
-          message: `'${host}' logs in as '${target.loginUser}', whose user id is ${uid}, not root. Closed the new Connection: use ssh_connect for a Login user that is not root.`,
+          message: `'${host}' logs in as '${handle.loginUser}', whose user id is ${uid}, not root. Closed the new Connection: use ssh_connect for a Login user that is not root.`,
         });
       }
     });
@@ -413,7 +401,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const existing = current(host);
       if (existing) {
         return {
-          text: `A Connection to '${host}' is already open (Login user ${existing.target.loginUser}, ${routeText(existing.route)}). Nothing was opened.`,
+          text: `A Connection to '${host}' is already open (Login user ${existing.handle.loginUser}, ${routeText(existing.route)}). Nothing was opened.`,
         };
       }
       if (closing) return yield* stoppedError(host);
@@ -438,7 +426,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           }),
         );
         const { loginUser, route } = resolved;
-        const target: SshTarget = {
+        const handle: ConnectionHandle = {
           ...(options.ssh.file === undefined ? {} : { configFile: options.ssh.file }),
           controlPath: options.controlDir.socketPath(),
           loginUser,
@@ -447,13 +435,13 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         // The Connection is recorded only after the root check, so no other call can use it before then. A failed,
         // timed-out or aborted login or check must not leave a master or a socket file behind.
         const capMs = CONNECT_CAP_MS - (Date.now() - startedAt);
-        const { how } = yield* openMaster(host, target, resolved, login, entry, capMs, stop.signal).pipe(
-          Effect.tap(({ remainingMs }) => checkRoot(host, target, root, remainingMs, stop.signal)),
+        const { how } = yield* openMaster(host, handle, resolved, login, entry, capMs, stop.signal).pipe(
+          Effect.tap(({ remainingMs }) => checkRoot(host, handle, root, remainingMs, stop.signal)),
           // closeAll may have started during the checks: it would not see this Connection.
           Effect.tap(() => (closing ? stoppedError(host) : Effect.void)),
-          Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : exitMaster(target))),
+          Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : exitMaster(handle))),
         );
-        open.set(host, { target, route, forwards: new Map(), forwardLock: Semaphore.makeUnsafe(1) });
+        open.set(host, { handle, route, forwards: new Map(), forwardLock: Semaphore.makeUnsafe(1) });
         return { text: `Connected to '${host}' as ${loginUser} (${routeText(route)}; login: ${how}).` };
       }).pipe(
         Effect.ensuring(
@@ -509,10 +497,10 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       return { resolved, login, entry };
     });
 
-  const use: Connections["use"] = (host) =>
+  const requireOpen: Connections["requireOpen"] = (host) =>
     Effect.suspend(() => {
       const connection = current(host);
-      return connection ? Effect.succeed(connection.target) : Effect.fail(notOpen(host));
+      return connection ? Effect.succeed(connection.handle) : Effect.fail(notOpen(host));
     });
 
   const forward: Connections["forward"] = (host, key, remote) =>
@@ -524,11 +512,11 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           const existing = connection.forwards.get(key);
           if (existing !== undefined && existsSync(existing)) return existing;
           const socket = options.controlDir.socketPath();
-          const result = yield* runProcess(SSH_BIN, forwardArgs(connection.target, socket, remote.host, remote.port), {
+          const result = yield* runProcess(SSH_BIN, forwardArgs(connection.handle, socket, remote.host, remote.port), {
             env: sshEnv(),
             timeoutMs: CONTROL_TIMEOUT_MS,
           });
-          if (yield* vanished(host, connection.target, result)) return yield* vanishedError(host);
+          if (yield* vanished(host, connection.handle, result)) return yield* vanishedError(host);
           if (result.code !== 0 || result.timedOut || !existsSync(socket)) {
             yield* Effect.promise(() => rm(socket, { force: true }));
             const why = result.timedOut ? "ssh -O forward timed out" : sshReason(result.stderr) || `ssh exited with ${result.code}`;
@@ -542,12 +530,12 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       );
     });
 
-  const vanished: Connections["vanished"] = (host, target, result) =>
+  const vanished: Connections["vanished"] = (host, handle, result) =>
     Effect.gen(function* () {
       const gone =
         result.code === 255 &&
-        (!existsSync(target.controlPath) || result.stderr.includes(`Control socket connect(${target.controlPath})`));
-      if (gone && open.get(host)?.target === target) yield* forget(host);
+        (!existsSync(handle.controlPath) || result.stderr.includes(`Control socket connect(${handle.controlPath})`));
+      if (gone && open.get(host)?.handle === handle) yield* forget(host);
       return gone;
     });
 
@@ -557,24 +545,24 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     });
 
   /** The result of a remote command: its output as the agent sees it, then `[exit N]` or the timeout. */
-  const commandResult = (result: RunResult, timeoutS: number) => {
+  const commandResult = (result: RunResult, timeoutMs: number) => {
     const output = cutForAgent(result.out, result.outTruncated);
     const separator = output.text === "" || output.text.endsWith("\n") ? "" : "\n";
     const status = result.timedOut
-      ? `[timed out after ${timeoutS} s; the local ssh client was killed, the remote command may still be running]`
+      ? `[timed out after ${timeoutMs / 1000} s; the local ssh client was killed, the remote command may still be running]`
       : `[exit ${result.code ?? "unknown"}]`;
     return { output, text: `${output.text}${separator}${status}`, isError: result.timedOut || result.code !== 0 };
   };
 
-  const run: Connections["run"] = (host, command, timeoutS) =>
+  const run: Connections["run"] = (host, command, timeoutMs) =>
     Effect.gen(function* () {
-      const target = yield* use(host);
-      const result = yield* runProcess(SSH_BIN, remoteArgs(target, command), {
+      const handle = yield* requireOpen(host);
+      const result = yield* runProcess(SSH_BIN, remoteArgs(handle, command), {
         env: sshEnv(),
-        timeoutMs: timeoutS * 1000,
+        timeoutMs,
       });
-      if (yield* vanished(host, target, result)) return yield* vanishedError(host);
-      const { text, isError } = commandResult(result, timeoutS);
+      if (yield* vanished(host, handle, result)) return yield* vanishedError(host);
+      const { text, isError } = commandResult(result, timeoutMs);
       return { text, isError };
     });
 
@@ -604,9 +592,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           message: `sudo is not allowed on '${host}': its Allowlist entry has sudo: false. Nothing was run.`,
         });
       }
-      const target = yield* use(host);
-      const password = yield* sudoPassword(host, target.loginUser);
-      return { target, password };
+      const handle = yield* requireOpen(host);
+      const password = yield* sudoPassword(host, handle.loginUser);
+      return { handle, password };
     });
 
   const withhold: Connections["withhold"] = (host) =>
@@ -617,16 +605,16 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       });
     });
 
-  const runSudo: Connections["runSudo"] = ({ entry, host, command, timeoutS }) =>
+  const runSudo: Connections["runSudo"] = ({ entry, host, command, timeoutMs }) =>
     Effect.gen(function* () {
-      const { target, password } = yield* sudo({ entry, host });
-      const result = yield* runProcess(SSH_BIN, remoteArgs(target, sudoCommand(command)), {
+      const { handle, password } = yield* sudo({ entry, host });
+      const result = yield* runProcess(SSH_BIN, remoteArgs(handle, sudoCommand(command)), {
         env: sshEnv(),
-        timeoutMs: timeoutS * 1000,
+        timeoutMs,
         input: Buffer.from(`${password}\n`),
       });
-      if (yield* vanished(host, target, result)) return yield* vanishedError(host);
-      const { output, text, isError } = commandResult(result, timeoutS);
+      if (yield* vanished(host, handle, result)) return yield* vanishedError(host);
+      const { output, text, isError } = commandResult(result, timeoutMs);
       // Both what the MCP server kept and what the agent would see: a cut can start inside a printed password.
       if (containsSecret(result.out, password, result.outTruncated) || containsSecret(output.shown, password, output.cut)) {
         return yield* withhold(host);
@@ -639,7 +627,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const connection = current(host);
       if (!connection) return { text: `No Connection to '${host}' is open; nothing to close.` };
       open.delete(host);
-      yield* exitMaster(connection.target);
+      yield* exitMaster(connection.handle);
       removeForwards(connection);
       return { text: `Closed the Connection to '${host}'.` };
     });
@@ -655,7 +643,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         [...open.entries()],
         ([alias, connection]) => {
           open.delete(alias);
-          return exitMaster(connection.target).pipe(Effect.ensuring(Effect.sync(() => removeForwards(connection))));
+          return exitMaster(connection.handle).pipe(Effect.ensuring(Effect.sync(() => removeForwards(connection))));
         },
         { concurrency: "unbounded", discard: true },
       );
@@ -669,7 +657,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     sudo,
     withhold,
     forward,
-    use,
+    requireOpen,
     vanished,
     close,
     closeAll,

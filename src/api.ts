@@ -8,7 +8,8 @@ import { getCACertificates } from "node:tls";
 import { Effect, Redacted, type Result } from "effect";
 import { checkPath } from "./api-path.ts";
 import type { ApiAuth, ApiProfile, ApiProfiles } from "./api-profiles.ts";
-import { type Connections, ToolError, type ToolResult } from "./connections.ts";
+import type { Connections } from "./connections.ts";
+import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type CredentialsOptions, readEntry } from "./credentials.ts";
 import { HttpError, type HttpResponse, sendHttp, type TlsOptions } from "./http-client.ts";
 import { cutForAgent } from "./output.ts";
@@ -33,14 +34,16 @@ export interface Api {
   readonly write: (request: ApiWrite) => Effect.Effect<ToolResult, ToolError>;
 }
 
-export type WriteMethod = "POST" | "PUT" | "PATCH" | "DELETE";
+/** The methods of `api_write`. */
+export const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
+export type WriteMethod = (typeof WRITE_METHODS)[number];
 
 export interface ApiWrite {
   readonly profile: string;
   readonly method: WriteMethod;
   readonly path: string;
   readonly body?: string;
-  /** The body's `Content-Type`; `application/json` when a body has none. */
+  /** The body's `Content-Type` (printable ASCII, and only with a body); `application/json` when a body has none. */
   readonly contentType?: string;
 }
 
@@ -353,11 +356,8 @@ export const makeApi = (options: ApiOptions): Api => {
 
   return {
     get: (profile, path) => call(profile, "GET", path),
+    // The tool's arguments Schema already refused a content_type without a body, or one that is not printable ASCII.
     write: ({ profile, method, path, body, contentType }) =>
-      body === undefined && contentType !== undefined
-        ? Effect.fail(new ToolError({ message: "content_type is set but there is no body. Nothing was sent." }))
-        : contentType !== undefined && /[^\x20-\x7e]/.test(contentType)
-          ? Effect.fail(new ToolError({ message: "content_type must hold only printable ASCII characters. Nothing was sent." }))
-          : call(profile, method, path, body === undefined ? undefined : { body, contentType: contentType ?? "application/json" }),
+      call(profile, method, path, body === undefined ? undefined : { body, contentType: contentType ?? "application/json" }),
   };
 };

@@ -4,7 +4,7 @@
  */
 
 /** What every ssh call for one Connection needs. */
-export interface SshTarget {
+export interface ConnectionHandle {
   /** An ssh config file for `-F`; unset: ssh reads its usual files. */
   readonly configFile?: string;
   readonly controlPath: string;
@@ -12,9 +12,9 @@ export interface SshTarget {
   readonly alias: string;
 }
 
-const configArgs = (target: SshTarget) => (target.configFile === undefined ? [] : ["-F", target.configFile]);
+const configArgs = (handle: ConnectionHandle) => (handle.configFile === undefined ? [] : ["-F", handle.configFile]);
 const options = (...values: ReadonlyArray<string>) => values.flatMap((value) => ["-o", value]);
-const tail = (target: SshTarget) => ["-o", `ControlPath=${target.controlPath}`, "-l", target.loginUser, "--", target.alias];
+const tail = (handle: ConnectionHandle) => ["-o", `ControlPath=${handle.controlPath}`, "-l", handle.loginUser, "--", handle.alias];
 
 /** Nothing from `~/.ssh/config` may forward the agent, X11 or ports, or run a local or remote command. */
 const NO_EXTRAS = options(
@@ -61,8 +61,8 @@ export type LoginMethod = "key-only" | "keys" | "keys-then-password";
  * askpass helper (`SSH_ASKPASS_REQUIRE=force` in ssh's environment), which answers only the password prompt;
  * unknown host keys are refused by `StrictHostKeyChecking=yes`, not asked about.
  */
-export const masterArgs = (target: SshTarget, login: LoginMethod, idleTimeout: string): string[] => [
-  ...configArgs(target),
+export const masterArgs = (handle: ConnectionHandle, login: LoginMethod, idleTimeout: string): string[] => [
+  ...configArgs(handle),
   "-f",
   "-N",
   ...options(
@@ -77,33 +77,33 @@ export const masterArgs = (target: SshTarget, login: LoginMethod, idleTimeout: s
   ),
   ...NO_EXTRAS,
   "-x",
-  ...tail(target),
+  ...tail(handle),
 ];
 
 /** A remote command through the master. */
-export const remoteArgs = (target: SshTarget, command: string): string[] => [
-  ...configArgs(target),
+export const remoteArgs = (handle: ConnectionHandle, command: string): string[] => [
+  ...configArgs(handle),
   ...options("ControlMaster=no"),
   ...NO_FALLBACK_LOGIN,
   ...NO_EXTRAS,
   "-x",
   "-T",
-  ...tail(target),
+  ...tail(handle),
   command,
 ];
 
 /** `ssh -O exit`: tells the master to close. */
-export const exitArgs = (target: SshTarget): string[] => [...configArgs(target), "-O", "exit", ...tail(target)];
+export const exitArgs = (handle: ConnectionHandle): string[] => [...configArgs(handle), "-O", "exit", ...tail(handle)];
 
 /**
  * `ssh -O forward`: the master adds a forward from the local Unix socket `socket` to `remoteHost:remotePort` as seen
  * from the Host. No new login. Nothing here may clear the forward, so no `ClearAllForwardings`.
  */
-export const forwardArgs = (target: SshTarget, socket: string, remoteHost: string, remotePort: number): string[] => [
-  ...configArgs(target),
+export const forwardArgs = (handle: ConnectionHandle, socket: string, remoteHost: string, remotePort: number): string[] => [
+  ...configArgs(handle),
   "-O",
   "forward",
   "-L",
   `${socket}:${remoteHost}:${remotePort}`,
-  ...tail(target),
+  ...tail(handle),
 ];

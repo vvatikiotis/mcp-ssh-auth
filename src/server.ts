@@ -10,15 +10,17 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Result, Schema } from "effect";
 import packageJson from "../package.json" with { type: "json" };
-import { API_TIMEOUT_MS, type Api, makeApi } from "./api.ts";
+import { API_TIMEOUT_MS, type Api, makeApi, WRITE_METHODS } from "./api.ts";
 import { type Config, loadConfig } from "./config.ts";
-import { type Connections, makeConnections, ToolError, type ToolResult } from "./connections.ts";
+import { type Connections, type HostRequest, makeConnections } from "./connections.ts";
+import { decodeArgs, inputSchema, rule } from "./tool-args.ts";
+import { ToolError, type ToolResult } from "./tool-result.ts";
 import { makeControlDir } from "./control-dir.ts";
 import { type CredentialsOptions, READ_TIMEOUT_MS, SEARCH_FOLDERS } from "./credentials.ts";
-import { type HostsDeps, listHosts } from "./hosts.ts";
+import { type HostsOptions, listHosts } from "./hosts.ts";
 import { makeTransfers, TRANSFER_MAX_BYTES, TRANSFER_TIMEOUT_MS, type Transfers } from "./transfer.ts";
 
-export interface ServerOptions {
+export interface McpServerOptions {
   /** The config file, read once at start. */
   readonly configFile: string;
   /** An ssh config file passed to ssh with `-F`. Unset: ssh reads its usual files. */
@@ -53,7 +55,7 @@ export interface McpServerHandle {
 /** What a tool's handler gets once the MCP server started cleanly. */
 interface ToolContext {
   readonly config: Config;
-  readonly hosts: HostsDeps;
+  readonly hosts: HostsOptions;
   readonly connections: Connections;
   readonly transfers: Transfers;
   readonly api: Api;
@@ -65,105 +67,130 @@ interface ToolSpec {
   readonly run: (context: ToolContext, args: unknown) => Effect.Effect<ToolResult, ToolError>;
 }
 
-const noArguments = { type: "object" as const, properties: {}, additionalProperties: false };
-
-const hostProperty = { type: "string", description: "A Host alias from the Allowlist (see ssh_hosts)." };
-
-/** Check a tool's arguments; on a mismatch the call fails without doing anything. */
-const decodeArgs = <S extends Schema.Top>(tool: string, schema: S, args: unknown) =>
-  Schema.decodeUnknownEffect(schema)(args ?? {}, { onExcessProperty: "error" }).pipe(
-    Effect.mapError((e) => new ToolError({ message: `Invalid arguments for ${tool}: ${e.message.replace(/\n\s*/g, " ")}` })),
-  ) as Effect.Effect<S["Type"], ToolError>;
-
-const HostArgs = Schema.Struct({ host: Schema.String });
-const ApiGetArgs = Schema.Struct({ profile: Schema.String, path: Schema.String });
-const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
-const ApiWriteArgs = Schema.Struct({
-  profile: Schema.String,
-  method: Schema.Literals(WRITE_METHODS),
-  path: Schema.String,
-  body: Schema.optionalKey(Schema.String),
-  content_type: Schema.optionalKey(Schema.String),
+/** The Allowlist entry a call names, if `host` is in the Allowlist. */
+const hostRequest = (config: Config, host: string): HostRequest => ({
+  host,
+  entry: config.hosts.find((h) => h.alias === host),
 });
 
-const profileProperty = { type: "string", description: "An API profile from the config file." };
-const ConnectArgs = Schema.Struct({ host: Schema.String, address: Schema.String, via: Schema.optionalKey(Schema.String) });
-const RunArgs = Schema.Struct({ host: Schema.String, command: Schema.String, timeout: Schema.optionalKey(Schema.Unknown) });
+const Host = Schema.String.annotate({ description: "A Host alias from the Allowlist (see ssh_hosts)." });
+const Profile = Schema.String.annotate({ description: "An API profile from the config file." });
+const ApiPath = Schema.String.annotate({ description: "The path after the profile's base URL, starting with /, with its query string." });
+const RemotePath = Schema.String.annotate({ description: "The absolute path of the file on the Host." });
+const PutLocalPath = Schema.String.annotate({ description: "The local file, relative to the working directory." });
+const GetLocalPath = Schema.String.annotate({
+  description: "The local file to write, relative to the working directory. Its folder must exist.",
+});
+const Mode = Schema.String.annotate({
+  description: "Octal mode of a new file, such as 0640; default 0644. Refused for an existing file.",
+});
+const Overwrite = Schema.Boolean.annotate({ description: "Replace an existing local file. Default false." });
+
+/** `ssh_run`'s timeout in seconds: a whole number from 1 to 120, 60 when not given. */
+const RUN_TIMEOUT = { default: 60, max: 120 };
+const TIMEOUT_RULE = `timeout must be a whole number of seconds from 1 to ${RUN_TIMEOUT.max}`;
+const timeoutRule = rule(TIMEOUT_RULE, (given) => `${TIMEOUT_RULE}; got ${JSON.stringify(given)}. Nothing was run.`);
+const Timeout = (description: string) =>
+  Schema.Number.annotate({ ...timeoutRule, description })
+    .check(Schema.isInt(timeoutRule), Schema.isBetween({ minimum: 1, maximum: RUN_TIMEOUT.max }, timeoutRule));
+
+const NoArgs = Schema.Struct({});
+const HostArgs = Schema.Struct({ host: Host });
+const ConnectArgs = Schema.Struct({
+  host: Host,
+  address: Schema.String.annotate({ description: "hostname:port, as ssh_hosts reports it." }),
+  via: Schema.optionalKey(
+    Schema.String.annotate({ description: "The ProxyJump or ProxyCommand, as ssh_hosts reports it. Omit when there is none." }),
+  ),
+});
+const RunArgs = Schema.Struct({
+  host: Host,
+  command: Schema.String.annotate({ description: "The shell command to run on the Host." }),
+  timeout: Schema.optionalKey(
+    Timeout(
+      `Seconds; default ${RUN_TIMEOUT.default}, at most ${RUN_TIMEOUT.max}. On timeout the local client is killed; the remote process may keep running.`,
+    ),
+  ),
+});
+const RunSudoArgs = Schema.Struct({
+  host: Host,
+  command: Schema.String.annotate({ description: "The shell command to run as root on the Host (run by /bin/sh)." }),
+  timeout: Schema.optionalKey(
+    Timeout(
+      `Seconds; default ${RUN_TIMEOUT.default}, at most ${RUN_TIMEOUT.max}. Reading the password does not count. On timeout the local client is killed; the remote process may keep running.`,
+    ),
+  ),
+});
 const PutArgs = Schema.Struct({
-  host: Schema.String,
-  local_path: Schema.String,
-  remote_path: Schema.String,
-  mode: Schema.optionalKey(Schema.String),
+  host: Host,
+  local_path: PutLocalPath,
+  remote_path: RemotePath,
+  mode: Schema.optionalKey(Mode),
 });
 const PutSudoArgs = Schema.Struct({
-  host: Schema.String,
-  local_path: Schema.String,
-  remote_path: Schema.String,
-  mode: Schema.optionalKey(Schema.String),
-  owner: Schema.optionalKey(Schema.String),
+  ...PutArgs.fields,
+  owner: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Owner of a new file: user or user:group, such as www-data:www-data; default root:root. Refused for an existing file.",
+    }),
+  ),
 });
 const GetArgs = Schema.Struct({
-  host: Schema.String,
-  remote_path: Schema.String,
-  local_path: Schema.String,
-  overwrite: Schema.optionalKey(Schema.Boolean),
+  host: Host,
+  remote_path: RemotePath,
+  local_path: GetLocalPath,
+  overwrite: Schema.optionalKey(Overwrite),
+});
+const ApiGetArgs = Schema.Struct({ profile: Profile, path: ApiPath });
+const ApiWriteArgs = Schema.Struct({
+  profile: Profile,
+  method: Schema.Literals(WRITE_METHODS).annotate({ description: "The HTTP method." }),
+  path: ApiPath,
+  body: Schema.optionalKey(Schema.String.annotate({ description: "The request body, as text. Omit for none." })),
+  content_type: Schema.optionalKey(
+    Schema.String.annotate({ description: "The body's Content-Type; default application/json. Only with a body." }).check(
+      Schema.isPattern(/^[\x20-\x7e]*$/, rule("content_type must hold only printable ASCII characters. Nothing was sent.")),
+    ),
+  ),
+}).check(
+  Schema.makeFilter(
+    (args) => args.body !== undefined || args.content_type === undefined,
+    rule("content_type is set but there is no body. Nothing was sent."),
+  ),
+);
+
+/** One of the MCP server's tools: its MCP listing, its arguments, and what it does with them. */
+const tool = <S extends Schema.Top>(
+  listing: Omit<Tool, "inputSchema">,
+  args: S,
+  run: (context: ToolContext, args: S["Type"]) => Effect.Effect<ToolResult, ToolError>,
+): ToolSpec => ({
+  listing: { ...listing, inputSchema: inputSchema(args) },
+  run: (context, raw) => decodeArgs(listing.name, args, raw).pipe(Effect.flatMap((decoded) => run(context, decoded))),
 });
 
 const TRANSFER_RULES =
   `Single regular files only, up to ${TRANSFER_MAX_BYTES / 1024 / 1024} MB; for a folder, pack an archive with ssh_run and tar. ` +
   "The local path is relative to the working directory and must stay inside it. Returns paths, size and SHA-256, never the contents.";
 
-/** `ssh_run`'s timeout in seconds: a whole number from 1 to 120, 60 when not given. */
-const RUN_TIMEOUT = { default: 60, max: 120 };
-
-const runTimeout = (value: unknown) =>
-  value === undefined
-    ? Effect.succeed(RUN_TIMEOUT.default)
-    : typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= RUN_TIMEOUT.max
-      ? Effect.succeed(value)
-      : Effect.fail(
-          new ToolError({
-            message: `timeout must be a whole number of seconds from 1 to ${RUN_TIMEOUT.max}; got ${JSON.stringify(value)}. Nothing was run.`,
-          }),
-        );
-
 /** `ssh_connect` and `ssh_connect_root`: the same rules, for a Login user that is not root or that is. */
-const connectTool = (name: string, description: string, root: boolean): ToolSpec => ({
-  listing: {
-    name,
-    description,
-    inputSchema: {
-      type: "object",
-      properties: {
-        host: hostProperty,
-        address: { type: "string", description: "hostname:port, as ssh_hosts reports it." },
-        via: { type: "string", description: "The ProxyJump or ProxyCommand, as ssh_hosts reports it. Omit when there is none." },
-      },
-      required: ["host", "address"],
-      additionalProperties: false,
-    },
-  },
-  run: ({ config, connections }, args) =>
-    Effect.gen(function* () {
-      const { host, address, via } = yield* decodeArgs(name, ConnectArgs, args);
-      const entry = config.hosts.find((h) => h.alias === host);
-      return yield* connections.connect({ entry, host, address, via, root });
-    }),
-});
+const connectTool = (name: string, description: string, root: boolean): ToolSpec =>
+  tool({ name, description }, ConnectArgs, ({ config, connections }, { host, address, via }) =>
+    connections.connect({ ...hostRequest(config, host), address, via, root }),
+  );
 
 const tools: ReadonlyArray<ToolSpec> = [
-  {
-    listing: {
+  tool(
+    {
       name: "ssh_hosts",
       description:
         "List the Hosts in the Allowlist: for each, the Login user, the Route (address and via) from ~/.ssh/config, " +
         "whether sudo is allowed, the login method, and whether a Connection is open. Reads no Credential.",
-      inputSchema: noArguments,
       annotations: { readOnlyHint: true },
     },
-    run: ({ config, hosts }) =>
-      listHosts(config, hosts).pipe(Effect.map((listing) => ({ text: JSON.stringify(listing, null, 2) }))),
-  },
+    NoArgs,
+    ({ config, hosts }) => listHosts(config, hosts).pipe(Effect.map((listing) => ({ text: JSON.stringify(listing, null, 2) }))),
+  ),
   connectTool(
     "ssh_connect",
     "Open a Connection to a Host in the Allowlist. State the Route exactly as ssh_hosts reports it: address " +
@@ -179,123 +206,62 @@ const tools: ReadonlyArray<ToolSpec> = [
       "A Login user that is not root needs ssh_connect instead.",
     true,
   ),
-  {
-    listing: {
+  tool(
+    {
       name: "ssh_run",
       description:
         "Run a shell command as the Login user on a Host with an open Connection (call ssh_connect first). " +
         "Returns combined stdout and stderr, then [exit N]. Non-interactive: no TTY. For jobs longer than the " +
         "timeout, start them in the background (nohup … &) and check on them later.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          host: hostProperty,
-          command: { type: "string", description: "The shell command to run on the Host." },
-          timeout: {
-            type: "integer",
-            minimum: 1,
-            maximum: RUN_TIMEOUT.max,
-            description: `Seconds; default ${RUN_TIMEOUT.default}, at most ${RUN_TIMEOUT.max}. On timeout the local client is killed; the remote process may keep running.`,
-          },
-        },
-        required: ["host", "command"],
-        additionalProperties: false,
-      },
     },
-    run: ({ connections }, args) =>
-      Effect.gen(function* () {
-        const { host, command, timeout } = yield* decodeArgs("ssh_run", RunArgs, args);
-        const seconds = yield* runTimeout(timeout);
-        return yield* connections.run(host, command, seconds);
-      }),
-  },
-  {
-    listing: {
+    RunArgs,
+    ({ connections }, { host, command, timeout }) => connections.run(host, command, (timeout ?? RUN_TIMEOUT.default) * 1000),
+  ),
+  tool(
+    {
       name: "ssh_run_sudo",
       description:
         "Run a shell command as root through sudo on a Host with an open Connection (call ssh_connect first), when its " +
         "Allowlist entry allows sudo. The MCP server gives sudo the Login user's password; the command cannot read it, " +
         "and gets no stdin. Returns combined stdout and stderr, then [exit N]. Output that contains the sudo password " +
         "is withheld and the Connection closed. Same timeout and limits as ssh_run.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          host: hostProperty,
-          command: { type: "string", description: "The shell command to run as root on the Host (run by /bin/sh)." },
-          timeout: {
-            type: "integer",
-            minimum: 1,
-            maximum: RUN_TIMEOUT.max,
-            description: `Seconds; default ${RUN_TIMEOUT.default}, at most ${RUN_TIMEOUT.max}. Reading the password does not count. On timeout the local client is killed; the remote process may keep running.`,
-          },
-        },
-        required: ["host", "command"],
-        additionalProperties: false,
-      },
     },
-    run: ({ config, connections }, args) =>
-      Effect.gen(function* () {
-        const { host, command, timeout } = yield* decodeArgs("ssh_run_sudo", RunArgs, args);
-        const timeoutS = yield* runTimeout(timeout);
-        const entry = config.hosts.find((h) => h.alias === host);
-        return yield* connections.runSudo({ entry, host, command, timeoutS });
-      }),
-  },
-  {
-    listing: {
+    RunSudoArgs,
+    ({ config, connections }, { host, command, timeout }) =>
+      connections.runSudo({ ...hostRequest(config, host), command, timeoutMs: (timeout ?? RUN_TIMEOUT.default) * 1000 }),
+  ),
+  tool(
+    {
       name: "ssh_put",
       description:
         "Upload one local file to an absolute path on a Host with an open Connection, as the Login user. An existing " +
         "remote file is backed up to ~/.ssh-secrets-mcp-backups/<timestamp>/… on the Host and overwritten in place, " +
         "keeping its owner, group and mode; a new file gets mode (default 0644). The SHA-256 is checked on the Host, and " +
         `a failed write is undone. The remote folder must exist. ${TRANSFER_RULES}`,
-      inputSchema: {
-        type: "object",
-        properties: {
-          host: hostProperty,
-          local_path: { type: "string", description: "The local file, relative to the working directory." },
-          remote_path: { type: "string", description: "The absolute path of the file on the Host." },
-          mode: {
-            type: "string",
-            description: "Octal mode of a new file, such as 0640; default 0644. Refused for an existing file.",
-          },
-        },
-        required: ["host", "local_path", "remote_path"],
-        additionalProperties: false,
-      },
     },
-    run: ({ transfers }, args) =>
-      Effect.gen(function* () {
-        const { host, local_path, remote_path, mode } = yield* decodeArgs("ssh_put", PutArgs, args);
-        return yield* transfers.put({ host, localPath: local_path, remotePath: remote_path, mode });
-      }),
-  },
-  {
-    listing: {
+    PutArgs,
+    ({ config, transfers }, { host, local_path, remote_path, mode }) =>
+      transfers.put({ ...hostRequest(config, host), localPath: local_path, remotePath: remote_path, mode }),
+  ),
+  tool(
+    {
       name: "ssh_get",
       description:
         "Download one file from an absolute path on a Host with an open Connection, as the Login user, to a local path. " +
         `An existing local file is replaced only with overwrite: true; a failed download leaves it unchanged. ${TRANSFER_RULES}`,
-      inputSchema: {
-        type: "object",
-        properties: {
-          host: hostProperty,
-          remote_path: { type: "string", description: "The absolute path of the file on the Host." },
-          local_path: { type: "string", description: "The local file to write, relative to the working directory. Its folder must exist." },
-          overwrite: { type: "boolean", description: "Replace an existing local file. Default false." },
-        },
-        required: ["host", "remote_path", "local_path"],
-        additionalProperties: false,
-      },
     },
-    run: ({ transfers }, args) =>
-      Effect.gen(function* () {
-        const { host, remote_path, local_path, overwrite } = yield* decodeArgs("ssh_get", GetArgs, args);
-        return yield* transfers.get({ host, remotePath: remote_path, localPath: local_path, overwrite: overwrite ?? false });
+    GetArgs,
+    ({ config, transfers }, { host, remote_path, local_path, overwrite }) =>
+      transfers.get({
+        ...hostRequest(config, host),
+        remotePath: remote_path,
+        localPath: local_path,
+        overwrite: overwrite ?? false,
+        sudo: false,
       }),
-  },
-  {
-    listing: {
+  ),
+  tool(
+    {
       name: "ssh_put_sudo",
       description:
         "Upload one local file to an absolute path on a Host with an open Connection, through sudo (as root), when its " +
@@ -304,34 +270,13 @@ const tools: ReadonlyArray<ToolSpec> = [
         "overwritten in place, keeping its owner, group and mode; a new file gets mode (default 0644) and owner (default " +
         "root:root). The SHA-256 is checked on the Host, and a failed write is undone. The remote folder must exist. " +
         `Output that contains the sudo password is withheld and the Connection closed. ${TRANSFER_RULES}`,
-      inputSchema: {
-        type: "object",
-        properties: {
-          host: hostProperty,
-          local_path: { type: "string", description: "The local file, relative to the working directory." },
-          remote_path: { type: "string", description: "The absolute path of the file on the Host." },
-          mode: {
-            type: "string",
-            description: "Octal mode of a new file, such as 0640; default 0644. Refused for an existing file.",
-          },
-          owner: {
-            type: "string",
-            description: "Owner of a new file: user or user:group, such as www-data:www-data; default root:root. Refused for an existing file.",
-          },
-        },
-        required: ["host", "local_path", "remote_path"],
-        additionalProperties: false,
-      },
     },
-    run: ({ config, transfers }, args) =>
-      Effect.gen(function* () {
-        const { host, local_path, remote_path, mode, owner } = yield* decodeArgs("ssh_put_sudo", PutSudoArgs, args);
-        const entry = config.hosts.find((h) => h.alias === host);
-        return yield* transfers.put({ host, localPath: local_path, remotePath: remote_path, mode, sudo: { entry, owner } });
-      }),
-  },
-  {
-    listing: {
+    PutSudoArgs,
+    ({ config, transfers }, { host, local_path, remote_path, mode, owner }) =>
+      transfers.put({ ...hostRequest(config, host), localPath: local_path, remotePath: remote_path, mode, sudo: { owner } }),
+  ),
+  tool(
+    {
       name: "ssh_get_sudo",
       description:
         "Download one file from an absolute path on a Host with an open Connection, through sudo (as root), to a local " +
@@ -339,33 +284,19 @@ const tools: ReadonlyArray<ToolSpec> = [
         "Login user's password. An existing local file is replaced only with overwrite: true; a failed download leaves " +
         "it unchanged. A file or error text that contains the sudo password is withheld, not written, and the Connection " +
         `closed. ${TRANSFER_RULES}`,
-      inputSchema: {
-        type: "object",
-        properties: {
-          host: hostProperty,
-          remote_path: { type: "string", description: "The absolute path of the file on the Host." },
-          local_path: { type: "string", description: "The local file to write, relative to the working directory. Its folder must exist." },
-          overwrite: { type: "boolean", description: "Replace an existing local file. Default false." },
-        },
-        required: ["host", "remote_path", "local_path"],
-        additionalProperties: false,
-      },
     },
-    run: ({ config, transfers }, args) =>
-      Effect.gen(function* () {
-        const { host, remote_path, local_path, overwrite } = yield* decodeArgs("ssh_get_sudo", GetArgs, args);
-        const entry = config.hosts.find((h) => h.alias === host);
-        return yield* transfers.get({
-          host,
-          remotePath: remote_path,
-          localPath: local_path,
-          overwrite: overwrite ?? false,
-          sudo: { entry },
-        });
+    GetArgs,
+    ({ config, transfers }, { host, remote_path, local_path, overwrite }) =>
+      transfers.get({
+        ...hostRequest(config, host),
+        remotePath: remote_path,
+        localPath: local_path,
+        overwrite: overwrite ?? false,
+        sudo: true,
       }),
-  },
-  {
-    listing: {
+  ),
+  tool(
+    {
       name: "api_get",
       description:
         "GET a path on an API profile's REST API. The MCP server sends the request through an SSH forward on the " +
@@ -373,22 +304,13 @@ const tools: ReadonlyArray<ToolSpec> = [
         "header can be set. Returns the HTTP status, then the response body as text; never the response headers. " +
         "4xx and 5xx are error results. Redirects are not followed. A binary response fails: use ssh_get for files. " +
         "Output that contains the Credential is withheld, and the profile blocked until the MCP server restarts.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          profile: profileProperty,
-          path: { type: "string", description: "The path after the profile's base URL, starting with /, with its query string." },
-        },
-        required: ["profile", "path"],
-        additionalProperties: false,
-      },
       annotations: { readOnlyHint: true },
     },
-    run: ({ api }, args) =>
-      decodeArgs("api_get", ApiGetArgs, args).pipe(Effect.flatMap(({ profile, path }) => api.get(profile, path))),
-  },
-  {
-    listing: {
+    ApiGetArgs,
+    ({ api }, { profile, path }) => api.get(profile, path),
+  ),
+  tool(
+    {
       name: "api_write",
       description:
         "POST, PUT, PATCH or DELETE a path on an API profile's REST API. The MCP server sends the request through an SSH " +
@@ -398,44 +320,20 @@ const tools: ReadonlyArray<ToolSpec> = [
         "as text; never the response headers. 4xx and 5xx are error results. Redirects are not followed. Output that " +
         "contains the Credential is withheld, and the profile blocked until the MCP server restarts. If the call fails " +
         "after sending, times out or is aborted, the API may still have applied the change; check before repeating it.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          profile: profileProperty,
-          method: { type: "string", enum: [...WRITE_METHODS], description: "The HTTP method." },
-          path: { type: "string", description: "The path after the profile's base URL, starting with /, with its query string." },
-          body: { type: "string", description: "The request body, as text. Omit for none." },
-          content_type: {
-            type: "string",
-            description: "The body's Content-Type; default application/json. Only with a body.",
-          },
-        },
-        required: ["profile", "method", "path"],
-        additionalProperties: false,
-      },
     },
-    run: ({ api }, args) =>
-      decodeArgs("api_write", ApiWriteArgs, args).pipe(
-        Effect.flatMap(({ profile, method, path, body, content_type }) =>
-          api.write({
-            profile,
-            method,
-            path,
-            ...(body === undefined ? {} : { body }),
-            ...(content_type === undefined ? {} : { contentType: content_type }),
-          }),
-        ),
-      ),
-  },
-  {
-    listing: {
-      name: "ssh_close",
-      description: "Close the Connection to a Host.",
-      inputSchema: { type: "object", properties: { host: hostProperty }, required: ["host"], additionalProperties: false },
-    },
-    run: ({ connections }, args) =>
-      decodeArgs("ssh_close", HostArgs, args).pipe(Effect.flatMap(({ host }) => connections.close(host))),
-  },
+    ApiWriteArgs,
+    ({ api }, { profile, method, path, body, content_type }) =>
+      api.write({
+        profile,
+        method,
+        path,
+        ...(body === undefined ? {} : { body }),
+        ...(content_type === undefined ? {} : { contentType: content_type }),
+      }),
+  ),
+  tool({ name: "ssh_close", description: "Close the Connection to a Host." }, HostArgs, ({ connections }, { host }) =>
+    connections.close(host),
+  ),
 ];
 
 const errorResult = (message: string): CallToolResult => ({
@@ -447,7 +345,7 @@ const errorResult = (message: string): CallToolResult => ({
  * Start the MCP server: read the config file and set up the control socket folder, once. If either
  * fails, the MCP server still starts and every tool call fails with that error.
  */
-export async function startMcpServer(options: ServerOptions): Promise<McpServerHandle> {
+export async function startMcpServer(options: McpServerOptions): Promise<McpServerHandle> {
   const started = await Effect.runPromise(
     Effect.result(
       Effect.gen(function* () {
@@ -474,7 +372,7 @@ export async function startMcpServer(options: ServerOptions): Promise<McpServerH
           controlDir,
           idleTimeout: options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT,
         });
-        const hosts: HostsDeps = { ssh, passStore, isConnectionOpen: connections.isOpen };
+        const hosts: HostsOptions = { ssh, passStore, isConnectionOpen: connections.isOpen };
         const transfers = makeTransfers({
           connections,
           localPaths: {
