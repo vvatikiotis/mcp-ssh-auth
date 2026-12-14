@@ -8,9 +8,10 @@ import {
   ListToolsRequestSchema,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
-import { Effect, Result } from "effect";
+import { Effect, Result, Schema } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { type Config, loadConfig } from "./config.ts";
+import { type Connections, makeConnections, ToolError, type ToolResult } from "./connections.ts";
 import { makeControlDir } from "./control-dir.ts";
 import { type HostsDeps, listHosts } from "./hosts.ts";
 
@@ -23,7 +24,11 @@ export interface ServerOptions {
   readonly passStore: string;
   /** The control socket folder. */
   readonly controlDir: string;
+  /** How long a Connection stays open with no use, as ssh's `ControlPersist` value. Default 30 minutes. */
+  readonly idleTimeout?: string;
 }
+
+const DEFAULT_IDLE_TIMEOUT = "30m";
 
 export interface McpServerHandle {
   readonly connect: (transport: Transport) => Promise<void>;
@@ -34,15 +39,42 @@ export interface McpServerHandle {
 interface ToolContext {
   readonly config: Config;
   readonly hosts: HostsDeps;
+  readonly connections: Connections;
 }
 
-/** One of the MCP server's tools: its MCP listing and a handler that returns the result text. */
+/** One of the MCP server's tools: its MCP listing and a handler that checks its arguments and runs it. */
 interface ToolSpec {
   readonly listing: Tool;
-  readonly run: (context: ToolContext) => Effect.Effect<string>;
+  readonly run: (context: ToolContext, args: unknown) => Effect.Effect<ToolResult, ToolError>;
 }
 
 const noArguments = { type: "object" as const, properties: {}, additionalProperties: false };
+
+const hostProperty = { type: "string", description: "A Host alias from the Allowlist (see ssh_hosts)." };
+
+/** Check a tool's arguments; on a mismatch the call fails without doing anything. */
+const decodeArgs = <S extends Schema.Top>(tool: string, schema: S, args: unknown) =>
+  Schema.decodeUnknownEffect(schema)(args ?? {}, { onExcessProperty: "error" }).pipe(
+    Effect.mapError((e) => new ToolError({ message: `Invalid arguments for ${tool}: ${e.message.replace(/\n\s*/g, " ")}` })),
+  ) as Effect.Effect<S["Type"], ToolError>;
+
+const HostArgs = Schema.Struct({ host: Schema.String });
+const ConnectArgs = Schema.Struct({ host: Schema.String, address: Schema.String, via: Schema.optionalKey(Schema.String) });
+const RunArgs = Schema.Struct({ host: Schema.String, command: Schema.String, timeout: Schema.optionalKey(Schema.Unknown) });
+
+/** `ssh_run`'s timeout in seconds: a whole number from 1 to 120, 60 when not given. */
+const RUN_TIMEOUT = { default: 60, max: 120 };
+
+const runTimeout = (value: unknown) =>
+  value === undefined
+    ? Effect.succeed(RUN_TIMEOUT.default)
+    : typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= RUN_TIMEOUT.max
+      ? Effect.succeed(value)
+      : Effect.fail(
+          new ToolError({
+            message: `timeout must be a whole number of seconds from 1 to ${RUN_TIMEOUT.max}; got ${JSON.stringify(value)}. Nothing was run.`,
+          }),
+        );
 
 const tools: ReadonlyArray<ToolSpec> = [
   {
@@ -55,7 +87,71 @@ const tools: ReadonlyArray<ToolSpec> = [
       annotations: { readOnlyHint: true },
     },
     run: ({ config, hosts }) =>
-      listHosts(config, hosts).pipe(Effect.map((listing) => JSON.stringify(listing, null, 2))),
+      listHosts(config, hosts).pipe(Effect.map((listing) => ({ text: JSON.stringify(listing, null, 2) }))),
+  },
+  {
+    listing: {
+      name: "ssh_connect",
+      description:
+        "Open a Connection to a Host in the Allowlist. State the Route exactly as ssh_hosts reports it: address " +
+        "(hostname:port) and via (the ProxyJump or ProxyCommand; leave it out when ssh_hosts shows none). " +
+        "A root Login user needs ssh_connect_root instead.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          host: hostProperty,
+          address: { type: "string", description: "hostname:port, as ssh_hosts reports it." },
+          via: { type: "string", description: "The ProxyJump or ProxyCommand, as ssh_hosts reports it. Omit when there is none." },
+        },
+        required: ["host", "address"],
+        additionalProperties: false,
+      },
+    },
+    run: ({ config, connections }, args) =>
+      Effect.gen(function* () {
+        const { host, address, via } = yield* decodeArgs("ssh_connect", ConnectArgs, args);
+        const entry = config.hosts.find((h) => h.alias === host);
+        return yield* connections.connect(entry, host, address, via);
+      }),
+  },
+  {
+    listing: {
+      name: "ssh_run",
+      description:
+        "Run a shell command as the Login user on a Host with an open Connection (call ssh_connect first). " +
+        "Returns combined stdout and stderr, then [exit N]. Non-interactive: no TTY. For jobs longer than the " +
+        "timeout, start them in the background (nohup … &) and check on them later.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          host: hostProperty,
+          command: { type: "string", description: "The shell command to run on the Host." },
+          timeout: {
+            type: "integer",
+            minimum: 1,
+            maximum: RUN_TIMEOUT.max,
+            description: `Seconds; default ${RUN_TIMEOUT.default}, at most ${RUN_TIMEOUT.max}. On timeout the local client is killed; the remote process may keep running.`,
+          },
+        },
+        required: ["host", "command"],
+        additionalProperties: false,
+      },
+    },
+    run: ({ connections }, args) =>
+      Effect.gen(function* () {
+        const { host, command, timeout } = yield* decodeArgs("ssh_run", RunArgs, args);
+        const seconds = yield* runTimeout(timeout);
+        return yield* connections.run(host, command, seconds);
+      }),
+  },
+  {
+    listing: {
+      name: "ssh_close",
+      description: "Close the Connection to a Host.",
+      inputSchema: { type: "object", properties: { host: hostProperty }, required: ["host"], additionalProperties: false },
+    },
+    run: ({ connections }, args) =>
+      decodeArgs("ssh_close", HostArgs, args).pipe(Effect.flatMap(({ host }) => connections.close(host))),
   },
 ];
 
@@ -73,17 +169,20 @@ export async function startMcpServer(options: ServerOptions): Promise<McpServerH
     Effect.result(
       Effect.gen(function* () {
         const config = yield* loadConfig(options.configFile);
-        yield* makeControlDir(options.controlDir);
-        const hosts: HostsDeps = {
-          ssh: {
-            ...(options.sshConfigFile === undefined ? {} : { file: options.sshConfigFile }),
-            scannedFile: options.sshConfigFile ?? join(userInfo().homedir, ".ssh", "config"),
-            localUser: userInfo().username,
-          },
-          passStore: options.passStore,
-          isConnectionOpen: () => false,
+        const controlDir = yield* makeControlDir(options.controlDir);
+        const ssh = {
+          ...(options.sshConfigFile === undefined ? {} : { file: options.sshConfigFile }),
+          scannedFile: options.sshConfigFile ?? join(userInfo().homedir, ".ssh", "config"),
+          localUser: userInfo().username,
         };
-        return { config, hosts } satisfies ToolContext;
+        const connections = makeConnections({
+          ssh,
+          passStore: options.passStore,
+          controlDir,
+          idleTimeout: options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT,
+        });
+        const hosts: HostsDeps = { ssh, passStore: options.passStore, isConnectionOpen: connections.isOpen };
+        return { config, hosts, connections } satisfies ToolContext;
       }),
     ),
   );
@@ -97,12 +196,20 @@ export async function startMcpServer(options: ServerOptions): Promise<McpServerH
     const tool = tools.find((t) => t.listing.name === request.params.name);
     if (!tool) return errorResult(`Unknown tool '${request.params.name}'.`);
     if (Result.isFailure(started)) return errorResult(started.failure.message);
-    const text = await Effect.runPromise(tool.run(started.success), { signal: extra.signal });
-    return { content: [{ type: "text", text }] };
+    const result = await Effect.runPromise(
+      tool.run(started.success, request.params.arguments).pipe(
+        Effect.catchTag("ToolError", (e) => Effect.succeed<ToolResult>({ text: e.message, isError: true })),
+      ),
+      { signal: extra.signal },
+    );
+    return result.isError ? errorResult(result.text) : { content: [{ type: "text", text: result.text }] };
   });
 
   return {
     connect: (transport) => server.connect(transport),
-    close: () => server.close(),
+    close: async () => {
+      await server.close();
+      if (Result.isSuccess(started)) await Effect.runPromise(started.success.connections.closeAll());
+    },
   };
 }
