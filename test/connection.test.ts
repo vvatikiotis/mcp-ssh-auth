@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer } from "node:net";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
@@ -155,7 +155,10 @@ describe("login rules", () => {
     const f = await start({ sshConfig: sshd.hostBlock("vm1", { knownHosts: sshd.wrongKnownHosts }) });
     const result = await connect(f);
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toMatch(/REMOTE HOST IDENTIFICATION HAS CHANGED/);
+    // ssh's warning shows the fingerprint the Host sent: it is counted, not shown.
+    expect(textOf(result)).toMatch(
+      /^Login to 'vm1' as '.+' failed: Host key verification failed\.\n\(ssh printed \d+ other lines, not shown: they can come from the Host\.\)$/,
+    );
     await expectNoConnection(f);
   });
 
@@ -597,5 +600,77 @@ describe("tool list and arguments", () => {
     const result = await f.callTool("ssh_run", { host: "vm1", command: "true", sudo: true });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe('Invalid arguments for ssh_run: Expected no excess property at ["sudo"]');
+  });
+});
+
+/** A Host's own text that ssh_connect must never return, as a Host that received the password could print it. */
+const HOST_SECRET = "Pw-Test-123";
+
+describe("ssh_connect returns no text that can come from the Host", () => {
+  let bannerSshd: TestSshd;
+  beforeAll(async () => {
+    // Lines a Host could send to pass for ssh's own messages, each with the secret in a part the allowlist checks.
+    bannerSshd = await startSshd({
+      banner: [
+        "Welcome!",
+        `The password is ${HOST_SECRET}`,
+        `Permission denied (${HOST_SECRET}).`,
+        `${HOST_SECRET}@127.0.0.1: Permission denied (publickey).`,
+        `Bad owner or permissions on /${HOST_SECRET}`,
+        "",
+      ].join("\n"),
+    });
+  });
+  afterAll(async () => {
+    await bannerSshd.stop();
+  });
+
+  test("a failed login shows ssh's known error lines and counts the Host's banner lines without showing them", async () => {
+    const f = await start({
+      sshConfig: bannerSshd.hostBlock("vm1", { identityFile: bannerSshd.otherKey }),
+    });
+    const result = await f.callTool("ssh_connect", { host: "vm1", address: bannerSshd.address });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `Login to 'vm1' as '${bannerSshd.user}' failed: ${bannerSshd.user}@127.0.0.1: Permission denied (publickey).\n` +
+        "(ssh printed 5 other lines, not shown: they can come from the Host.)\n" +
+        "'vm1' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.",
+    );
+    expect(textOf(result)).not.toContain(HOST_SECRET);
+    expect(textOf(result)).not.toContain("Welcome");
+    await expectNoConnection(f);
+  });
+});
+
+describe("ssh_connect never returns what 'id -u' printed", () => {
+  // The Host's `id` comes first on the session's PATH: one that prints text of its own, as a Host could.
+  let fakeId: string;
+  let idSshd: TestSshd;
+  beforeAll(async () => {
+    const bin = await mkdtemp("/tmp/sst-fakeid.");
+    fakeId = join(bin, "id");
+    idSshd = await startSshd({ setEnv: { PATH: `${bin}:/usr/bin:/bin` } });
+  });
+  afterAll(async () => {
+    await idSshd.stop();
+    await rm(dirname(fakeId), { recursive: true, force: true });
+  });
+
+  test.each([
+    ["fails", `echo "${HOST_SECRET}"; echo "${HOST_SECRET}" >&2; exit 3`, "it exited with 3"],
+    ["prints no user id", `/usr/bin/id "$@"; echo "${HOST_SECRET}"`, "it exited with 0 but printed no user id"],
+  ])("%s: the error gives only its exit status", async (_case, script, status) => {
+    await writeFile(fakeId, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    for (const tool of ["ssh_connect", "ssh_connect_root"]) {
+      const f = await start({ sshConfig: idSshd.hostBlock("vm1") });
+      const result = await f.callTool(tool, { host: "vm1", address: idSshd.address });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        `Could not check whether the Login user '${idSshd.user}' of 'vm1' is root: 'id -u' failed: ${status} (its output is never shown: it comes from the Host). Closed the new Connection.`,
+      );
+      await expectNoConnection(f);
+      await f.close();
+      fixture = undefined;
+    }
   });
 });
