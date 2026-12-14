@@ -57,8 +57,21 @@ const TextWhere = (why: (value: string) => string | undefined) =>
     .check(Schema.isMinLength(1, { message: "must be a non-empty string" }), Schema.makeFilter((value: string) => why(value) ?? true))
     .annotateKey(MISSING);
 
-/** Headers a `header` profile may not name, in any letter case. */
-const RESERVED_HEADERS = ["authorization", "cookie", "host"];
+/** Headers a `header` profile may not name, in any letter case. The last nine frame or carry the request. */
+const RESERVED_HEADERS = [
+  "authorization",
+  "cookie",
+  "host",
+  "content-type",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "upgrade",
+  "te",
+  "trailer",
+  "expect",
+];
 
 /** An HTTP header name: a `token` of RFC 9110 section 5.6.2. */
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
