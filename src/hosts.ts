@@ -25,8 +25,8 @@ const listHost = (entry: AllowlistEntry, deps: HostsDeps): Effect.Effect<HostLis
       return { ...base, ...host.route, ...tail, problem };
     }
     const entries = yield* findPassEntries(deps.passStore, entry.alias, host.loginUser);
-    const passEntry =
-      entries.length === 0 ? { pass_entry: null } : entries.length === 1 ? { pass_entry: entries[0] } : { pass_entry: "ambiguous", pass_entries: entries };
+    // Listed only when ambiguous: the login method already says whether there is one.
+    const passEntry = entries.length > 1 ? { pass_entry: "ambiguous", pass_entries: entries } : {};
     const loginMethod = host.keyOnly || entries.length === 0 ? "key-only" : "keys then password";
     return {
       ...base,
