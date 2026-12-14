@@ -1,9 +1,12 @@
 /**
- * The MCP server's HTTP client for API calls (ADR 0003): one request over the local Unix socket of an SSH forward.
- * It follows no redirects, sends only the headers it is given, and keeps at most the last KEPT_OUTPUT_BYTES of the
- * response body.
+ * The MCP server's HTTP client for API calls (ADR 0003): one request over the local Unix socket of an SSH forward,
+ * in plain HTTP or in TLS. It follows no redirects, sends only the headers it is given, and keeps at most the last
+ * KEPT_OUTPUT_BYTES of the response body. TLS always verifies the certificate: the request, and so its headers, are
+ * sent only after the certificate is verified.
  */
-import { request as httpRequest } from "node:http";
+import { type IncomingMessage, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 import { Data, Effect } from "effect";
 import { KEPT_OUTPUT_BYTES } from "./run-process.ts";
 import { TailBuffer } from "./tail-buffer.ts";
@@ -18,6 +21,15 @@ export interface HttpRequest {
   readonly headers: Readonly<Record<string, string>>;
   readonly body?: string;
   readonly timeoutMs: number;
+  /** Set for https: the TLS connection to make over the socket. */
+  readonly tls?: TlsOptions;
+}
+
+export interface TlsOptions {
+  /** The host name the certificate must match; also the SNI value, unless it is an IP address. */
+  readonly host: string;
+  /** The CA certificates trusted, in PEM. */
+  readonly ca: ReadonlyArray<string>;
 }
 
 export interface HttpResponse {
@@ -44,33 +56,44 @@ export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpErro
       resume(effect);
     };
     const fail = (message: string, timedOut = false) => settle(Effect.fail(new HttpError({ message, timedOut })));
-    const client = httpRequest(
-      {
-        socketPath: req.socketPath,
-        method: req.method,
-        path: req.path,
-        headers: req.headers,
-        agent: false,
-        setHost: false,
-      },
-      (res) => {
-        const body = new TailBuffer(KEPT_OUTPUT_BYTES);
-        res.on("data", (chunk: Buffer) => body.push(chunk));
-        res.on("error", (e) => fail(e.message));
-        res.on("aborted", () => fail("the connection closed before the whole response arrived"));
-        res.on("end", () =>
-          settle(
-            Effect.succeed({
-              status: res.statusCode ?? 0,
-              statusText: res.statusMessage ?? "",
-              contentType: res.headers["content-type"],
-              body: body.bytes(),
-              truncated: body.truncated,
-            }),
-          ),
-        );
-      },
-    );
+    const options = {
+      socketPath: req.socketPath,
+      method: req.method,
+      path: req.path,
+      headers: req.headers,
+      agent: false,
+      setHost: false,
+    } as const;
+    const onResponse = (res: IncomingMessage) => {
+      const body = new TailBuffer(KEPT_OUTPUT_BYTES);
+      res.on("data", (chunk: Buffer) => body.push(chunk));
+      res.on("error", (e) => fail(e.message));
+      res.on("aborted", () => fail("the connection closed before the whole response arrived"));
+      res.on("end", () =>
+        settle(
+          Effect.succeed({
+            status: res.statusCode ?? 0,
+            statusText: res.statusMessage ?? "",
+            contentType: res.headers["content-type"],
+            body: body.bytes(),
+            truncated: body.truncated,
+          }),
+        ),
+      );
+    };
+    const tls = req.tls;
+    const client = tls
+      ? httpsRequest(
+          {
+            ...options,
+            host: tls.host,
+            ...(isIP(tls.host) === 0 && { servername: tls.host }),
+            ca: [...tls.ca],
+            rejectUnauthorized: true,
+          },
+          onResponse,
+        )
+      : httpRequest(options, onResponse);
     const timer = setTimeout(() => {
       fail(`no complete response within ${req.timeoutMs / 1000} s`, true);
       client.destroy();

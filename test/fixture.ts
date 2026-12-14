@@ -13,8 +13,8 @@ export interface FixtureOptions {
   readonly sshConfig?: string;
   /** Names of entries in the `pass` store, e.g. `egov/vm8/egov`. */
   readonly passEntries?: ReadonlyArray<string>;
-  /** Runs before the MCP server starts, with the paths it will use. */
-  readonly beforeStart?: (paths: { readonly controlDir: string }) => Promise<void>;
+  /** Runs before the MCP server starts, with the paths it will use (`configDir`: the config file's folder). */
+  readonly beforeStart?: (paths: { readonly controlDir: string; readonly configDir: string }) => Promise<void>;
   /** ssh's `ControlPersist` value for Connections, instead of 30 minutes. */
   readonly idleTimeout?: string;
   /** Contents of `~/.gnupg/gpg-agent.conf` in the fixture's own home folder; unset: no such file. */
@@ -68,7 +68,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
   const controlDir = join(dir, "control");
   const workDir = options.workDir?.(dir) ?? join(dir, "work");
   await mkdir(workDir, { recursive: true });
-  await options.beforeStart?.({ controlDir });
+  await options.beforeStart?.({ controlDir, configDir: dirname(configFile) });
   const server = await startMcpServer({
     configFile,
     sshConfigFile,
