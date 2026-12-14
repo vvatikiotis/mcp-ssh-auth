@@ -147,7 +147,10 @@ describe("login rules", () => {
     const f = await start({ sshConfig: sshd.hostBlock("vm1", { knownHosts: sshd.emptyKnownHosts }) });
     const result = await connect(f);
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toMatch(/^Login to 'vm1' as '.+' failed: .*Host key verification failed\./s);
+    expect(textOf(result)).toBe(
+      `Login to 'vm1' as '${sshd.user}' failed: No ED25519 host key is known for [127.0.0.1]:${sshd.port} and you have requested strict checking.\n` +
+        "Host key verification failed.",
+    );
     await expectNoConnection(f);
   });
 
@@ -625,7 +628,7 @@ describe("ssh_connect returns no text that can come from the Host", () => {
     await bannerSshd.stop();
   });
 
-  test("a failed login shows ssh's known error lines and counts the Host's banner lines without showing them", async () => {
+  test("ssh does not print the Host's login banner", async () => {
     const f = await start({
       sshConfig: bannerSshd.hostBlock("vm1", { identityFile: bannerSshd.otherKey }),
     });
@@ -633,12 +636,113 @@ describe("ssh_connect returns no text that can come from the Host", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
       `Login to 'vm1' as '${bannerSshd.user}' failed: ${bannerSshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        "(ssh printed 5 other lines, not shown: they can come from the Host.)\n" +
         "'vm1' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.",
     );
     expect(textOf(result)).not.toContain(HOST_SECRET);
     expect(textOf(result)).not.toContain("Welcome");
     await expectNoConnection(f);
+  });
+
+  /**
+   * An ssh config that makes every ssh call print `lines` on its stderr: a `Match exec` command's stderr reaches
+   * ssh's whatever the LogLevel. It stands in for a Host that gets text there. The command fails, so nothing matches.
+   */
+  const printingConfig = async (lines: ReadonlyArray<string>) => {
+    const dir = await mkdtemp("/tmp/sst-print.");
+    const script = join(dir, "print.sh");
+    await writeFile(script, `#!/bin/sh\ncat >&2 <<'END'\n${lines.join("\n")}\nEND\nexit 1\n`, { mode: 0o755 });
+    return { dir, config: `Match exec ${script}\n  ServerAliveInterval 0\n` };
+  };
+
+  test("lines in an allowed shape are counted, not shown, when a name or path in them is not known", async () => {
+    const printing = await printingConfig([
+      `ssh: Could not resolve hostname ${HOST_SECRET.toLowerCase()}: Name or service not known`,
+      `ssh: connect to host ${HOST_SECRET} port 22: Connection refused`,
+      `Connection closed by ${HOST_SECRET} port 22`,
+      `${HOST_SECRET}@127.0.0.1: Permission denied (publickey).`,
+      `${sshd.user}@${HOST_SECRET}: Permission denied (publickey).`,
+      `No ED25519 host key is known for ${HOST_SECRET} and you have requested strict checking.`,
+      `Bad owner or permissions on /${HOST_SECRET}`,
+      `Connection reset by ${HOST_SECRET} port 22`,
+      // Known names and paths: the alias, the HostName from ssh -G, and a local file.
+      "ssh: connect to host vm1 port 22: Connection refused",
+      "ssh: connect to host 127.0.0.1 port 1: Connection refused",
+      "Connection reset by 127.0.0.1 port 22",
+      `Bad owner or permissions on ${sshd.clientKey}`,
+    ]);
+    try {
+      const f = await start({ sshConfig: printing.config + sshd.hostBlock("vm1", { identityFile: sshd.otherKey }) });
+      const result = await connect(f);
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        `Login to 'vm1' as '${sshd.user}' failed: ssh: connect to host vm1 port 22: Connection refused\n` +
+          "ssh: connect to host 127.0.0.1 port 1: Connection refused\n" +
+          "Connection reset by 127.0.0.1 port 22\n" +
+          `Bad owner or permissions on ${sshd.clientKey}\n` +
+          `${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
+          "(ssh printed 8 other lines, not shown: they can come from the Host.)\n" +
+          "'vm1' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.",
+      );
+      expect(textOf(result).toLowerCase()).not.toContain(HOST_SECRET.toLowerCase());
+      await expectNoConnection(f);
+    } finally {
+      await rm(printing.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ssh's 'Connection to <host> port <port> timed out' is shown for a known host, and says the login timed out", async () => {
+    const printing = await printingConfig([`Connection to ${HOST_SECRET} port 22 timed out`, "Connection to vm1 port 22 timed out"]);
+    try {
+      const f = await start({ sshConfig: printing.config + sshd.hostBlock("vm1", { identityFile: sshd.otherKey }) });
+      const result = await connect(f);
+      expect(textOf(result)).toBe(
+        `Login to 'vm1' as '${sshd.user}' failed: timed out after 10 s.\n` +
+          "Connection to vm1 port 22 timed out\n" +
+          `${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
+          "(ssh printed 1 other line, not shown: they can come from the Host.)",
+      );
+      await expectNoConnection(f);
+    } finally {
+      await rm(printing.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a jump host named in the ProxyJump counts as known", async () => {
+    const printing = await printingConfig([
+      "ssh: connect to host jump.invalid port 2222: Connection refused",
+      "ssh: connect to host other.invalid port 2222: Connection refused",
+    ]);
+    try {
+      const f = await start({ sshConfig: printing.config + sshd.hostBlock("vm1", { extra: "  ProxyJump jumper@jump.invalid:2222" }) });
+      const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address, via: "jumper@jump.invalid:2222" });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toMatch(
+        new RegExp(`^Login to 'vm1' as '${sshd.user}' failed: ssh: connect to host jump\\.invalid port 2222: Connection refused\n`),
+      );
+      expect(textOf(result)).not.toContain("other.invalid");
+      await expectNoConnection(f);
+    } finally {
+      await rm(printing.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a Host that resets the connection: ssh's error line is shown", async () => {
+    const reset = createServer((socket) => socket.resetAndDestroy());
+    await new Promise<void>((resolve) => reset.listen(0, "127.0.0.1", resolve));
+    const port = (reset.address() as AddressInfo).port;
+    try {
+      const f = await start({
+        sshConfig: `Host vm1\n  HostName 127.0.0.1\n  Port ${port}\n  User ${sshd.user}\n  IdentityFile ${sshd.clientKey}\n  UserKnownHostsFile ${sshd.knownHosts}\n`,
+      });
+      const result = await f.callTool("ssh_connect", { host: "vm1", address: `127.0.0.1:${port}` });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        `Login to 'vm1' as '${sshd.user}' failed: kex_exchange_identification: read: Connection reset by peer`,
+      );
+      await expectNoConnection(f);
+    } finally {
+      reset.close();
+    }
   });
 });
 

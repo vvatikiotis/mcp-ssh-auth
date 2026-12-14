@@ -68,6 +68,9 @@ export const masterArgs = (handle: ConnectionHandle, login: LoginMethod, idleTim
   ...options(
     "ControlMaster=yes",
     `ControlPersist=${idleTimeout}`,
+    // What the Host sends below ERROR (a login banner, keyboard-interactive instructions, its reason for
+    // disconnecting) is not printed: the agent must get no text from the Host.
+    "LogLevel=ERROR",
     "StrictHostKeyChecking=yes",
     `ConnectTimeout=${CONNECT_TIMEOUT_S}`,
     ...(login === "keys-then-password"
