@@ -2,6 +2,9 @@
  * API profiles: the `api:` section of the config file. Each profile is checked on its own at start; a bad one makes
  * only the calls on it fail, so the SSH tools and the other profiles keep working.
  */
+import { X509Certificate } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { AllowlistEntry } from "./config.ts";
 
 /** How the Credential is sent: one `auth.type` per way. */
@@ -19,6 +22,8 @@ export interface ApiProfile {
   readonly auth: ApiAuth;
   /** `deny_paths`, as written. */
   readonly denyPaths: ReadonlyArray<string>;
+  /** The contents of `ca_file` (https only), read once at start: CA certificates trusted besides the system's. */
+  readonly ca?: string;
 }
 
 /** A profile of the config file: usable, or why not. */
@@ -114,7 +119,6 @@ const parseBaseUrl = (raw: Record<string, unknown>): URL => {
     throw new Problem("base_url", `'${text}' is not a valid URL`);
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Problem("base_url", "must be an http or https URL");
-  if (url.protocol === "https:") throw new Problem("base_url", "https base URLs are not supported yet");
   if (url.username !== "" || url.password !== "") throw new Problem("base_url", "must not hold a user name or password");
   if (url.search !== "" || url.hash !== "" || text.includes("?") || text.includes("#")) {
     throw new Problem("base_url", "must not have a query string or fragment");
@@ -131,22 +135,64 @@ const parseDenyPaths = (raw: Record<string, unknown>): ReadonlyArray<string> => 
   return value;
 };
 
-const parseProfile = (name: string, raw: unknown, allowlist: ReadonlyArray<AllowlistEntry>): ApiProfile => {
+/** True if `path` is `folder` or inside it. */
+const isInside = (folder: string, path: string) => {
+  const rel = relative(folder, path);
+  return !rel.startsWith("..") && !isAbsolute(rel);
+};
+
+/** Every PEM block of a file. */
+const PEM_BLOCK = /-----BEGIN ([A-Z0-9 ]+)-----[\s\S]*?-----END \1-----/g;
+
+/**
+ * Read `ca_file`: a path inside the config file's folder (`configDir`), absolute or relative to that folder, holding
+ * one or more PEM certificates and nothing but certificates.
+ */
+const readCaFile = (raw: Record<string, unknown>, configDir: string): string => {
+  const path = resolve(configDir, requiredString(raw, "ca_file"));
+  const outside = new Problem("ca_file", `'${path}' is outside the folder ${configDir}`);
+  if (!isInside(configDir, path)) throw outside;
+  let text: string;
+  try {
+    if (!isInside(realpathSync(configDir), realpathSync(path))) throw outside;
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    if (e instanceof Problem) throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    throw new Problem("ca_file", code === "ENOENT" ? `'${path}' does not exist` : `'${path}' cannot be read (${code})`);
+  }
+  const blocks = [...text.matchAll(PEM_BLOCK)];
+  const valid =
+    blocks.length > 0 &&
+    blocks.every(([block]) => {
+      try {
+        new X509Certificate(block);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  if (!valid) throw new Problem("ca_file", `'${path}' is not a valid PEM certificate`);
+  return text;
+};
+
+const parseProfile = (name: string, raw: unknown, allowlist: ReadonlyArray<AllowlistEntry>, configDir: string): ApiProfile => {
   if (!isMapping(raw)) throw new Problem("", "must be a mapping");
   const host = requiredString(raw, "host");
   if (!allowlist.some((h) => h.alias === host)) throw new Problem("host", `'${host}' is not in the Allowlist`);
   const baseUrl = parseBaseUrl(raw);
   const auth = parseAuth(raw);
   const denyPaths = parseDenyPaths(raw);
-  if (Object.hasOwn(raw, "ca_file") && baseUrl.protocol === "http:") {
-    throw new Problem("ca_file", "is only for an https base_url");
-  }
-  onlyKeys(raw, ["host", "base_url", "auth", "deny_paths"], "");
-  return { name, host, baseUrl, auth, denyPaths };
+  const hasCa = Object.hasOwn(raw, "ca_file");
+  if (hasCa && baseUrl.protocol === "http:") throw new Problem("ca_file", "is only for an https base_url");
+  onlyKeys(raw, ["host", "base_url", "auth", "deny_paths", "ca_file"], "");
+  const ca = hasCa ? readCaFile(raw, configDir) : undefined;
+  return { name, host, baseUrl, auth, denyPaths, ...(ca === undefined ? {} : { ca }) };
 };
 
 /**
- * Check the `api:` section (`raw`: its value, `undefined` when absent) against the Allowlist. Error messages name
+ * Check the `api:` section (`raw`: its value, `undefined` when absent) against the Allowlist, and read each
+ * `ca_file`, which must be inside the folder of the config file (`file`). Error messages name
  * the profile, the file and the field, as in "API profile 'x' is not usable: <file>: api.x.<field>: <problem>."
  */
 export const parseApiProfiles = (file: string, raw: unknown, allowlist: ReadonlyArray<AllowlistEntry>): ApiProfiles => {
@@ -155,7 +201,7 @@ export const parseApiProfiles = (file: string, raw: unknown, allowlist: Readonly
   const byName = new Map<string, ApiProfileEntry>();
   for (const [name, value] of Object.entries(raw)) {
     try {
-      byName.set(name, { _tag: "Usable", profile: parseProfile(name, value, allowlist) });
+      byName.set(name, { _tag: "Usable", profile: parseProfile(name, value, allowlist, dirname(file)) });
     } catch (e) {
       if (!(e instanceof Problem)) throw e;
       const field = e.field === "" ? `api.${name}` : `api.${name}.${e.field}`;

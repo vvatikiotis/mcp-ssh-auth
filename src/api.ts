@@ -2,12 +2,13 @@
  * API calls (ADR 0003): the MCP server sends the request itself, through an SSH forward on the Host's Connection,
  * with the Credential of the API profile. A result that carries the Credential is withheld, and the profile blocked.
  */
+import { getCACertificates } from "node:tls";
 import { Effect } from "effect";
 import { checkPath } from "./api-path.ts";
 import type { ApiAuth, ApiProfile, ApiProfiles } from "./api-profiles.ts";
 import { type Connections, ToolError, type ToolResult } from "./connections.ts";
 import { type CredentialsOptions, readEntry } from "./credentials.ts";
-import { HttpError, type HttpResponse, sendHttp } from "./http-client.ts";
+import { HttpError, type HttpResponse, sendHttp, type TlsOptions } from "./http-client.ts";
 import { cutForAgent } from "./output.ts";
 import { containsSecret, WITHHELD_MESSAGE } from "./withheld.ts";
 
@@ -96,6 +97,22 @@ const requestPath = (baseUrl: URL, path: string) => baseUrl.pathname.replace(/\/
 /** The port of `base_url`, or its scheme's default. */
 const portOf = (url: URL) => (url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port));
 
+/**
+ * The system's trusted CAs: Node's own list (with any NODE_EXTRA_CA_CERTS) and the operating system's store, read
+ * on the first https call.
+ */
+let cachedSystemCAs: ReadonlyArray<string> | undefined;
+const systemCAs = () => (cachedSystemCAs ??= [...new Set([...getCACertificates("default"), ...getCACertificates("system")])]);
+
+/** For an https base URL: verify the certificate against its host name, with the system's CAs plus `ca_file`. */
+const tlsFor = (profile: ApiProfile): TlsOptions | undefined =>
+  profile.baseUrl.protocol !== "https:"
+    ? undefined
+    : {
+        host: profile.baseUrl.hostname.replace(/^\[(.*)\]$/, "$1"),
+        ca: profile.ca === undefined ? systemCAs() : [...systemCAs(), profile.ca],
+      };
+
 export const makeApi = (options: ApiOptions): Api => {
   /** Profiles that leaked a Credential or Access token: blocked until the MCP server restarts. */
   const blocked = new Set<string>();
@@ -151,6 +168,7 @@ export const makeApi = (options: ApiOptions): Api => {
         Effect.mapError((why) => new ToolError({ message: `${why} Nothing was sent.` })),
       );
       const { headers, secrets } = authorize(profile.auth, credential);
+      const tls = tlsFor(profile);
       const sent = yield* Effect.result(
         sendHttp({
           socketPath,
@@ -159,6 +177,7 @@ export const makeApi = (options: ApiOptions): Api => {
           headers: { Host: baseUrl.host, ...(payload && { "Content-Type": payload.contentType }), ...headers },
           ...(payload && { body: payload.body }),
           timeoutMs: options.requestTimeoutMs,
+          ...(tls && { tls }),
         }),
       );
       if (sent._tag === "Failure") {
