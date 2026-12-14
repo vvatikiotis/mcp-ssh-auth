@@ -4,7 +4,7 @@ A local **MCP server** that lets an agent run commands on remote **Hosts**, tran
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: design agreed. Nothing is implemented. No coverage gaps are open; two proposals are (see "Proposed").
+Status: implemented and tested on Linux; macOS checks are pending (#19, #20). No coverage gaps are open; two proposals are (see "Proposed").
 
 ## Design rule: API-agnostic
 
@@ -21,9 +21,7 @@ Status: design agreed. Nothing is implemented. No coverage gaps are open; two pr
 
 ## Implemented behavior
 
-None yet.
-
-## Approved, not implemented
+Verified on 2026-12-14 on Linux (Ubuntu, OpenSSH 10.2), branch `review/operator-decisions`: each section below was built by a ticket (#3 to #18, then the Operator's review of that run) with acceptance tests at the MCP server's tools, the MCP server as its own process, or the shipped settings and installers, and reviewed against this spec. `pnpm test` (551 tests), `pnpm typecheck` and `pnpm docs:check` pass. What only macOS can show is listed under "Approved, not implemented".
 
 ### Platform and Operators
 
@@ -305,6 +303,17 @@ The project ships settings for both harnesses; installing them is part of instal
 - Local machines other than macOS (see "Linux and Windows" under "Proposed").
 - Harnesses other than pi and Claude Code: the MCP server would run in them, but nothing would keep the harness's tools away from Credentials.
 - Running the MCP server as a separate OS user (may be revisited).
+
+## Approved, not implemented
+
+### macOS verification
+
+Version 1 runs on macOS, but the tests ran on Linux. These parts of the behavior above count as implemented only once they are checked on macOS (#20):
+
+- Reading Credentials: gpg-agent asking through `pinentry-mac` and the read then succeeding; the search folders `/opt/homebrew/bin` and `/usr/local/bin` (tested with substitute folders); with Homebrew's GnuPG, `pass` running the chosen `gpg` through the private `gpg` and `gpg2` links.
+- Control socket folder: the 104-byte path limit (path lengths are tested, the limit itself only exists on macOS); `/tmp` being `/private/tmp`; a listening socket still answering after its subfolder is renamed into place.
+- Connecting, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, the error lines kept under `LogLevel=ERROR`, and the `Including file` lines of `ssh -vvv -G`.
+- Harness setup: whether Claude Code (Seatbelt) and pi enforce the shipped settings; see the release check below (#19).
 
 ### Release check: harness setup
 
