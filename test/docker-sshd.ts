@@ -1,7 +1,8 @@
 /**
  * A throwaway sshd in Docker, for what the local test sshd cannot do: log in with a password. Uses the image
- * `ssh-secrets-mcp-test-sshd` (Debian sshd; `pwuser` with password `Pw-Test-123`, `keyuser` key-only), started
- * with `--rm` on a random 127.0.0.1 port. The image is not built here: tests that need it are skipped without it.
+ * `ssh-secrets-mcp-test-sshd` (Debian sshd; `pwuser` with password `Pw-Test-123`, `keyuser` key-only, and `toor`,
+ * user id 0 but not named root), started with `--rm` on a random 127.0.0.1 port. The client key logs in as
+ * `keyuser`, `root` and `toor` (whose home is `/root`). The image is not built here: tests that need it are skipped without it.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -23,7 +24,7 @@ export const dockerImageAvailable = (): boolean => {
 export interface DockerSshd {
   readonly port: number;
   readonly address: string;
-  /** A private key that `keyuser` accepts. */
+  /** A private key that `keyuser`, `root` and `toor` accept. */
   readonly clientKey: string;
   readonly knownHosts: string;
   /** A `Host` block for this sshd, with no `IdentityFile`. */
@@ -63,6 +64,8 @@ export async function startDockerSshd(): Promise<DockerSshd> {
     "127.0.0.1::22",
     "-v",
     `${join(dir, "clientkey.pub")}:/home/keyuser/.ssh/authorized_keys:ro`,
+    "-v",
+    `${join(dir, "clientkey.pub")}:/root/.ssh/authorized_keys:ro`,
     DOCKER_IMAGE,
   );
   try {
