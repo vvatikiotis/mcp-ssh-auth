@@ -304,6 +304,25 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     expect(entry).not.toHaveProperty("problem");
   });
 
+  // The check of the files ssh reports expands each glob itself: it must match no file that ssh does not.
+  test.each([
+    ["* skips dotfiles", "conf.d/*.conf", ["conf.d/.hidden.conf"]],
+    ["? skips dotfiles", "conf.d/?a.conf", ["conf.d/.a.conf"]],
+    ["a set skips dotfiles", "conf.d/[.]a.conf", ["conf.d/.a.conf"]],
+    ["braces are literal", "conf.d/{a,b}.conf", ["conf.d/a.conf"]],
+    ["[^a] is the set of ^ and a", "conf.d/[^a].conf", ["conf.d/b.conf"]],
+    ["a folder matches", "conf.d/*", ["conf.d/sub/x.conf"]],
+    [".* matches . and ..", "conf.d/.*", ["conf.d/.a.conf"]],
+    ["a trailing / matches folders only", "conf.d/*/", ["conf.d/a.conf", "conf.d/sub/x.conf"]],
+    ["** is *", "conf.d/**.conf", ["conf.d/sub/x.conf"]],
+    [".. after a missing folder", "conf.d/missing/../*.conf", ["conf.d/a.conf"]],
+  ])("an Include glob matches what ssh matches: %s", async (_, pattern, names) => {
+    await files(Object.fromEntries(names.map((name) => [name, ""])));
+    const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/${pattern}\n`);
+    expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
+    expect(entry).not.toHaveProperty("problem");
+  });
+
   // ssh reads such a file but applies nothing in it, not even a Host block for the alias.
   test("a User from an Include inside another Host's block does not count for the alias", async () => {
     await files({ "other.conf": `User ${me}\nHost vm8\n  User ${me}\n` });
@@ -350,17 +369,20 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     expect(entry).not.toHaveProperty("problem");
   });
 
+  /** Runs ssh -G as the MCP server does, but drops debug lines with any of `texts`, as if a later ssh did not write them. */
+  const sshDropping = async (...texts: string[]) => {
+    const script = join(inc, "ssh-dropping");
+    const greps = texts.map((text) => ` -e "${text}"`).join("");
+    await writeFile(
+      script,
+      `#!/bin/bash\nexec 3>&1\n/usr/bin/ssh "$@" 2>&1 1>&3 3>&- | grep -v${greps} >&2\nexit "\${PIPESTATUS[0]}"\n`,
+      { mode: 0o755 },
+    );
+    return script;
+  };
+
   describe("when ssh does not report the files it includes", () => {
-    /** Runs ssh -G as the MCP server does, but drops ssh's "Including file" lines, as if a later ssh no longer wrote them. */
-    const silentSsh = async () => {
-      const script = join(inc, "ssh-no-includes");
-      await writeFile(
-        script,
-        '#!/bin/bash\nexec 3>&1\n/usr/bin/ssh "$@" 2>&1 1>&3 3>&- | grep -v " Including file " >&2\nexit "${PIPESTATUS[0]}"\n',
-        { mode: 0o755 },
-      );
-      return script;
-    };
+    const silentSsh = () => sshDropping(" Including file ");
     const vm8Including = (include: string) => `${vm8}  User ${me}\n  Include ${include}\n`;
     /** The problem for an alias whose ssh config, at `line`, includes `path` without ssh reporting it. */
     const cannotTell = (f: Fixture, path: string, line: number) =>
@@ -411,11 +433,58 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       expect(entry?.problem).toBe(cannotTell(f, join(homedir(), ".ssh", path), 4));
     });
 
-    test("an Include of a glob, or of a path that does not exist, is no problem", async () => {
-      await files({ "glob.conf": "" });
+    test("an Include of a glob matching a file ssh did not report is checked too", async () => {
+      await files({ "conf.d/a.conf": "IdentityFile ~/.ssh/id_vm8\n" });
+      const f = await start(vm8Including(`${inc}/conf.d/*.conf`));
+      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
+      expect(entry?.problem).toBe(cannotTell(f, `${inc}/conf.d/a.conf`, 4));
+    });
+
+    test.each([
+      ["a dotfile, for a pattern starting with .", "conf.d/.h*", "conf.d/.h.conf", "conf.d/.h.conf"],
+      ["a folder", "conf.d/*", "conf.d/sub/x.conf", "conf.d/sub"],
+      ["a negated set", "conf.d/[!b].conf", "conf.d/a.conf", "conf.d/a.conf"],
+      ["a character class", "conf.d/[[:digit:]]0.conf", "conf.d/10.conf", "conf.d/10.conf"],
+      ["a quoted *", "conf.d/a\\*.conf", "conf.d/a*.conf", "conf.d/a*.conf"],
+    ])("an Include glob matching %s is checked", async (_, pattern, file, matched) => {
+      await files({ [file]: "" });
+      const f = await start(vm8Including(`${inc}/${pattern}`));
+      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
+      expect(entry?.problem).toBe(cannotTell(f, `${inc}/${matched}`, 4));
+    });
+
+    test("an Include of a path that does not exist, or of a glob matching nothing, is no problem", async () => {
+      await files({ "other.txt": "" });
       const f = await start(vm8Including(`${inc}/missing.conf ${inc}/*.conf`));
       const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
       expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
+      expect(entry).not.toHaveProperty("problem");
+    });
+  });
+
+  describe("when ssh's debug output does not name the config file as read", () => {
+    const start = async (sshConfig: string) => {
+      fixture = await startFixture({
+        config: "hosts:\n  vm8: { sudo: false }\n",
+        sshConfig,
+        passEntries: [`vm8/${me}`],
+        sshGBin: await sshDropping(" Including file ", " Reading configuration data "),
+      });
+      return fixture;
+    };
+
+    test("a config file with an Include line is a problem for the Host", async () => {
+      const f = await start(`${vm8}  User ${me}\n  Include ${inc}/missing.conf\n`);
+      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
+      expect(entry?.problem).toBe(
+        `Cannot tell which files ~/.ssh/config includes for 'vm8': ssh's debug output has changed (it does not say it read ${join(f.dir, "ssh_config")}), so the MCP server cannot know what ssh read.`,
+      );
+    });
+
+    test("a config file without an Include line is no problem", async () => {
+      const f = await start(`${vm8}  User ${me}\n  # Include ${inc}/missing.conf\n  IdentityFile ~/.ssh/id_vm8\n`);
+      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
+      expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
       expect(entry).not.toHaveProperty("problem");
     });
   });
