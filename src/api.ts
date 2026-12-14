@@ -3,6 +3,7 @@
  * with the Credential of the API profile, or an Access token obtained with it (`client_credentials`). A result that
  * carries either is withheld, and the profile blocked.
  */
+import { validateHeaderValue } from "node:http";
 import { getCACertificates } from "node:tls";
 import { Effect, Redacted, type Result } from "effect";
 import { checkPath } from "./api-path.ts";
@@ -65,6 +66,16 @@ const authorize = (auth: Exclude<ApiAuth, { type: "client_credentials" }>, crede
       const encoded = basicForm(auth.user, credential);
       return { headers: { Authorization: `Basic ${encoded}` }, secrets: [credential, encoded] };
     }
+  }
+};
+
+/** Whether Node's HTTP client can send `value` as a header value; it throws on characters such as control characters. */
+const fitsHeader = (value: string) => {
+  try {
+    validateHeaderValue("x", value);
+    return true;
+  } catch {
+    return false;
   }
 };
 
@@ -315,6 +326,11 @@ export const makeApi = (options: ApiOptions): Api => {
       } else {
         const authorization = authorize(auth, credential);
         secrets.push(...authorization.secrets);
+        if (!Object.values(authorization.headers).every(fitsHeader)) {
+          return yield* new ToolError({
+            message: `The Credential of API profile '${name}' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent.`,
+          });
+        }
         sent = yield* Effect.result(request(authorization.headers));
       }
       if (sent._tag === "Failure") {

@@ -182,6 +182,34 @@ const socketsIn = async (dir: string) => {
   return Promise.all(entries.map(async (name) => ({ name, socket: (await stat(join(dir, name))).isSocket() })));
 };
 
+describe("a Credential that cannot be sent in an HTTP header", () => {
+  const profileWith = (auth: string) =>
+    `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}\n    auth: ${auth}\n    deny_paths: []\n`;
+
+  test.each([
+    ["bearer", "{ type: bearer, entry: api/app }", "Cred\u0001ential"],
+    ["bearer", "{ type: bearer, entry: api/app }", "Cred€ential"],
+    ["header", "{ type: header, name: X-API-Key, entry: api/app }", "Cred\u0001ential"],
+  ])("%s: a tool error naming the profile, without the Credential, and nothing is sent", async (_type, auth, credential) => {
+    const { f } = await start({ api: profileWith(auth), entry: `${credential}\n` });
+    await connect(f);
+    const result = await f.callTool("api_get", { profile: "app", path: "/x" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      "The Credential of API profile 'app' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent.",
+    );
+    expect(api.seen).toHaveLength(0);
+  });
+
+  test("basic: the password travels base64-encoded, so any character can be sent", async () => {
+    const { f } = await start({ api: profileWith("{ type: basic, user: svc, entry: api/app }"), entry: "pass\u0001w€rd\n" });
+    await connect(f);
+    const result = await f.callTool("api_get", { profile: "app", path: "/x" });
+    expect(textOf(result)).toBe("HTTP 200 OK\nok");
+    expect(api.seen[0]?.headers.authorization).toBe(`Basic ${Buffer.from("svc:pass\u0001w€rd").toString("base64")}`);
+  });
+});
+
 describe("the forward", () => {
   test("the first call opens it as a Unix socket in the control socket folder; later calls reuse it; it closes with the Connection", async () => {
     const { f } = await start();
