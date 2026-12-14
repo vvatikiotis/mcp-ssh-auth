@@ -131,6 +131,51 @@ describe("api_get on a bearer API profile", () => {
   });
 });
 
+describe("header and basic API profiles", () => {
+  const profileWith = (auth: string) =>
+    `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}\n    auth: ${auth}\n    deny_paths: []\n`;
+
+  test("header sends the Credential in the named header, and no Authorization", async () => {
+    const { f } = await start({ api: profileWith("{ type: header, name: X-API-Key, entry: api/app }") });
+    await connect(f);
+
+    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
+    expect(textOf(result)).toBe("HTTP 200 OK\nok");
+    expect(api.seen[0]?.headers["x-api-key"]).toBe(CREDENTIAL);
+    expect(api.seen[0]?.headers.authorization).toBeUndefined();
+  });
+
+  test("basic sends Authorization: Basic with the user name and the entry's password", async () => {
+    const { f } = await start({ api: profileWith("{ type: basic, user: svc-reader, entry: api/app }"), entry: "pä55:word\n" });
+    await connect(f);
+
+    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
+    expect(textOf(result)).toBe("HTTP 200 OK\nok");
+    // base64 of the UTF-8 bytes of "svc-reader:pä55:word"
+    expect(api.seen[0]?.headers.authorization).toBe("Basic c3ZjLXJlYWRlcjpww6Q1NTp3b3Jk");
+  });
+
+  test.each([
+    { name: "a header profile's Credential", auth: "{ type: header, name: X-API-Key, entry: api/app }", leak: "key was pä55:word" },
+    { name: "a basic profile's password", auth: "{ type: basic, user: svc-reader, entry: api/app }", leak: "password pä55:word" },
+    {
+      name: "a basic profile's base64(user:password)",
+      auth: "{ type: basic, user: svc-reader, entry: api/app }",
+      leak: "you sent Basic c3ZjLXJlYWRlcjpww6Q1NTp3b3Jk",
+    },
+  ])("a response holding $name is withheld, and the profile blocked", async ({ auth, leak }) => {
+    const { f } = await start({ api: profileWith(auth), entry: "pä55:word\n" });
+    await connect(f);
+    api.respond = (_req, res) => res.end(leak);
+
+    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/^Output withheld: it contained a Credential or Access token used in this call\./);
+    const again = await f.callTool("api_get", { profile: "app", path: "/a" });
+    expect(textOf(again)).toBe("API profile 'app' is blocked after a leaked Credential or Access token, until the MCP server restarts.");
+  });
+});
+
 /** The forward sockets in the control socket folder: every entry that is not the master's control socket. */
 const socketsIn = async (dir: string) => {
   const entries = await readdir(dir);
@@ -251,7 +296,7 @@ describe("API profiles are checked at start", () => {
     {
       name: "an unknown auth.type",
       lines: () => good.host + good.url() + "    auth: { type: magic, entry: api/bad }\n" + good.deny,
-      problem: "api.bad.auth.type: unknown type 'magic'; supported: bearer",
+      problem: "api.bad.auth.type: unknown type 'magic'; supported: bearer, header, basic",
     },
     {
       name: "a missing auth.entry",
@@ -262,6 +307,26 @@ describe("API profiles are checked at start", () => {
       name: "a field the auth.type does not have",
       lines: () => good.host + good.url() + "    auth: { type: bearer, entry: api/bad, name: X-Key }\n" + good.deny,
       problem: "api.bad.auth.name: not a field of type bearer",
+    },
+    ...["Authorization", "cookie", "HOST"].map((header) => ({
+      name: `a header profile named '${header}'`,
+      lines: () => good.host + good.url() + `    auth: { type: header, name: ${header}, entry: api/bad }\n` + good.deny,
+      problem: `api.bad.auth.name: '${header}' is not allowed for type header`,
+    })),
+    {
+      name: "a header profile whose name is not an HTTP header name",
+      lines: () => good.host + good.url() + '    auth: { type: header, name: "X API Key", entry: api/bad }\n' + good.deny,
+      problem: "api.bad.auth.name: 'X API Key' is not an HTTP header name",
+    },
+    {
+      name: "a basic profile without a user",
+      lines: () => good.host + good.url() + "    auth: { type: basic, entry: api/bad }\n" + good.deny,
+      problem: "api.bad.auth.user: missing",
+    },
+    {
+      name: "a basic profile whose user holds a colon",
+      lines: () => good.host + good.url() + '    auth: { type: basic, user: "svc:reader", entry: api/bad }\n' + good.deny,
+      problem: "api.bad.auth.user: must not contain ':'",
     },
     {
       name: "a host that is not a string",
