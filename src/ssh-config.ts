@@ -221,8 +221,8 @@ const globPattern = (part: string): RegExp | undefined =>
  * The paths that exist and that an `Include` argument names, as ssh expands it: `~` is `$HOME`, a relative path is in
  * `~/.ssh`, and a glob, which has passed `mayDiffer` and so is a glob in its last part only, gives the names it matches
  * in its folder, none starting with `.`. Instead of paths: the folder, if it holds a name outside ASCII (ssh's glob
- * compares bytes, this one code points), or a folder the glob matches (following links), which ssh may read differently
- * on another platform.
+ * compares bytes, this one code points), or a folder that a plain path names or the glob matches (following links),
+ * which ssh may read differently on another platform.
  */
 const includePaths = async (
   arg: string,
@@ -232,7 +232,10 @@ const includePaths = async (
     arg === "~" || arg.startsWith("~/") ? `${home}${arg.slice(1)}` : arg.startsWith("/") ? arg : `${home}/.ssh/${arg}`;
   const slash = path.lastIndexOf("/");
   const pattern = globPattern(path.slice(slash + 1));
-  if (pattern === undefined) return { paths: (await lstat(path).then(() => true, () => false)) ? [path] : [] };
+  if (pattern === undefined) {
+    if (await stat(path).then((s) => s.isDirectory(), () => false)) return { folder: path };
+    return { paths: (await lstat(path).then(() => true, () => false)) ? [path] : [] };
+  }
   const folder = path.slice(0, slash);
   const names = await readdir(folder || "/", { encoding: "buffer" }).catch(() => []);
   if (names.some((name) => name.some((byte) => byte >= 0x80))) return { nonAscii: folder || "/" };
@@ -254,9 +257,10 @@ const includePaths = async (
  * `Include`, a `Host`/`Match` line in it starts a block that ends with that file, and nothing counts in a file that ssh
  * included from a block that does not apply to the alias. Fails if an `Include` names an existing path, or a glob
  * matching one, that ssh did not report including, if an `Include` argument is one ssh may expand differently from
- * the check (`mayDiffer`, a glob matched in a folder holding a name outside ASCII, or a glob matching a folder), or if
- * the scanned file has an `Include` and ssh's debug output does not name it as read (`scannedFileRead`): then the scan
- * cannot know what ssh read.
+ * the check (expanded under the home folder while `$HOME` is not the account's, `mayDiffer`, a glob matched in a
+ * folder holding a name outside ASCII, or a plain path or a glob naming a folder), or if the scanned file has an
+ * `Include` and ssh's debug output does not name it as read (`scannedFileRead`): then the scan cannot know what ssh
+ * read.
  */
 const blockSets = (
   scannedFile: string,
@@ -267,7 +271,8 @@ const blockSets = (
   includeWildcard: boolean,
 ): Effect.Effect<boolean, SshResolveError> => {
   const setting = new RegExp(`^${keyword}(?:\\s*=\\s*|\\s+)\\S`, "i");
-  const home = process.env.HOME ?? userInfo().homedir;
+  const accountHome = userInfo().homedir;
+  const home = process.env.HOME ?? accountHome;
   let next = 0;
   // Every line is scanned, even after the keyword is found, so that every Include is checked.
   const scan = (
@@ -296,6 +301,12 @@ const blockSets = (
           const at = `(Include at ${file} line ${index + 1})`;
           const args = include.filter((arg) => !skipped(arg));
           for (const arg of args) {
+            // ssh expands ~ and a relative path under $HOME (OpenSSH 10.2) or the account's home folder (other builds).
+            if (!arg.startsWith("/") && resolve(home) !== resolve(accountHome)) {
+              return yield* new SshResolveError({
+                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' is expanded under the home folder, and $HOME (${home}) is not the home folder of the Operator's account (${accountHome}), which ssh may use instead ${at}.`,
+              });
+            }
             const reason = mayDiffer(arg, home);
             if (reason !== undefined) {
               return yield* new SshResolveError({
@@ -320,8 +331,9 @@ const blockSets = (
               });
             }
             if ("folder" in named) {
+              const verb = /[*?[]/.test(arg) ? "matches" : "names";
               return yield* new SshResolveError({
-                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' matches the folder ${named.folder}, which ssh may read differently on another platform ${at}.`,
+                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' ${verb} the folder ${named.folder}, which ssh may read differently on another platform ${at}.`,
               });
             }
             const missed = named.paths.map((path) => resolve(path)).find((path) => !reported.has(path));
