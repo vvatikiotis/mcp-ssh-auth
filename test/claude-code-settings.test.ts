@@ -8,6 +8,8 @@ interface Settings {
   permissions?: { allow?: string[]; ask?: string[]; deny?: string[] };
   sandbox?: {
     enabled?: boolean;
+    allowUnsandboxedCommands?: boolean;
+    failIfUnavailable?: boolean;
     network?: Record<string, unknown>;
     filesystem?: { denyRead?: string[]; allowRead?: string[]; denyWrite?: string[] };
   };
@@ -48,6 +50,12 @@ test("the sandbox is on and keeps sandboxed commands away from the pass store, g
   expect(sandbox?.enabled).toBe(true);
   expect(sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining(["~/.password-store", "~/.gnupg", "~/.ssh"]));
   expect(sandbox?.filesystem?.allowRead).toEqual(["~/.ssh/config"]);
+});
+
+test("a Bash command never runs outside the sandbox, and Bash fails when the sandbox cannot start", async () => {
+  const { sandbox } = await shipped();
+  expect(sandbox?.allowUnsandboxedCommands).toBe(false);
+  expect(sandbox?.failIfUnavailable).toBe(true);
 });
 
 test("Unix sockets are not opened: allowUnixSockets and allowAllUnixSockets are unset", async () => {

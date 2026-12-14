@@ -31,6 +31,8 @@
   },
   "sandbox": {
     "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "failIfUnavailable": true,
     "filesystem": {
       "denyRead": ["~/.password-store", "~/.gnupg", "~/.ssh"],
       "allowRead": ["~/.ssh/config"],

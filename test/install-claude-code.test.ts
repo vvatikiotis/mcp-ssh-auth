@@ -66,6 +66,8 @@ test("keeps the Operator's other settings and rules, adds the shipped ones once,
   expect(after.permissions.ask).toEqual(ship.permissions.ask);
   expect(after.permissions.deny).toEqual(["Bash(rm -rf *)", ...ship.permissions.deny]);
   expect(after.sandbox.enabled).toBe(true);
+  expect(after.sandbox.allowUnsandboxedCommands).toBe(false);
+  expect(after.sandbox.failIfUnavailable).toBe(true);
   expect(after.sandbox.filesystem.denyRead).toEqual(["~/secrets", ...ship.sandbox.filesystem.denyRead]);
   expect(after.sandbox.network).toEqual({ allowedDomains: ["example.com"] });
   expect(JSON.parse(await readFile(`${settingsFile()}.bak`, "utf8"))).toEqual(before);
@@ -112,6 +114,27 @@ test.each([
   ["an allowRead that re-opens ~/.gnupg", { sandbox: { filesystem: { allowRead: ["~/.gnupg/pubring.kbx"] } } }, "~/.gnupg/pubring.kbx"],
   ["an allowRead of the home folder", { sandbox: { filesystem: { allowRead: ["~"] } } }, `"~"`],
 ])("refuses user settings with %s, naming it, and leaves the file as it was", async (_, before, named) => {
+  await writeSettings(before);
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(named);
+  expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual(before);
+});
+
+test("user settings that already forbid unsandboxed commands and require the sandbox are installed over", async () => {
+  await writeSettings({ sandbox: { allowUnsandboxedCommands: false, failIfUnavailable: true } });
+  const result = install();
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  const after = await installed();
+  expect(after.sandbox.allowUnsandboxedCommands).toBe(false);
+  expect(after.sandbox.failIfUnavailable).toBe(true);
+});
+
+test.each([
+  ["allowUnsandboxedCommands: true", { sandbox: { allowUnsandboxedCommands: true } }, "sandbox.allowUnsandboxedCommands"],
+  ["failIfUnavailable: false", { sandbox: { failIfUnavailable: false } }, "sandbox.failIfUnavailable"],
+])("refuses user settings with sandbox %s, naming the setting, and leaves the file as it was", async (_, before, named) => {
   await writeSettings(before);
   const result = install();
   expect(result.status).toBe(1);
