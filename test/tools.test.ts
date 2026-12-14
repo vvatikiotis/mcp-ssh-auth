@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type Fixture, startFixture, textOf } from "./fixture.ts";
 
@@ -315,7 +315,6 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     [".* matches . and ..", "conf.d/.*", ["conf.d/.a.conf"]],
     ["a trailing / matches folders only", "conf.d/*/", ["conf.d/a.conf", "conf.d/sub/x.conf"]],
     ["** is *", "conf.d/**.conf", ["conf.d/sub/x.conf"]],
-    [".. after a missing folder", "conf.d/missing/../*.conf", ["conf.d/a.conf"]],
   ])("an Include glob matches what ssh matches: %s", async (_, pattern, names) => {
     await files(Object.fromEntries(names.map((name) => [name, ""])));
     const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/${pattern}\n`);
@@ -357,14 +356,6 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       "key.conf": `User ${me}\nIdentityFile ~/.ssh/id_vm8\n`,
     });
     const entry = await listVm8(`Include ${inc}/${long}\n${vm8}`);
-    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
-    expect(entry).not.toHaveProperty("problem");
-  });
-
-  // ssh reads a relative Include path from ~/.ssh (~ from HOME). The test cannot write there, so the path climbs out.
-  test.skipIf(!existsSync(join(homedir(), ".ssh")))("a relative Include path is read from ~/.ssh", async () => {
-    await files({ "rel.conf": `User ${me}\nIdentityFile ~/.ssh/id_vm8\n` });
-    const entry = await listVm8(`${vm8}  Include ${relative(join(homedir(), ".ssh"), join(inc, "rel.conf"))}\n`);
     expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
     expect(entry).not.toHaveProperty("problem");
   });
@@ -424,13 +415,12 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       expect(entry?.problem).toBe(cannotTell(f, `${inc}/key.conf`, 4));
     });
 
-    // As in the test above: the test cannot write to ~/.ssh, so the path climbs out.
+    // ssh reads a relative Include path from ~/.ssh (~ from HOME). The test cannot write there, and a path climbing
+    // out with .. fails the check, so the path is ~/.ssh itself: a folder, which ssh includes without complaint.
     test.skipIf(!existsSync(join(homedir(), ".ssh")))("a relative Include path is checked in ~/.ssh", async () => {
-      await files({ "rel.conf": "IdentityFile ~/.ssh/id_vm8\n" });
-      const path = relative(join(homedir(), ".ssh"), join(inc, "rel.conf"));
-      const f = await start(vm8Including(path));
+      const f = await start(vm8Including("."));
       const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
-      expect(entry?.problem).toBe(cannotTell(f, join(homedir(), ".ssh", path), 4));
+      expect(entry?.problem).toBe(cannotTell(f, join(homedir(), ".ssh"), 4));
     });
 
     test("an Include of a glob matching a file ssh did not report is checked too", async () => {
@@ -444,8 +434,6 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       ["a dotfile, for a pattern starting with .", "conf.d/.h*", "conf.d/.h.conf", "conf.d/.h.conf"],
       ["a folder", "conf.d/*", "conf.d/sub/x.conf", "conf.d/sub"],
       ["a negated set", "conf.d/[!b].conf", "conf.d/a.conf", "conf.d/a.conf"],
-      ["a character class", "conf.d/[[:digit:]]0.conf", "conf.d/10.conf", "conf.d/10.conf"],
-      ["a quoted *", "conf.d/a\\*.conf", "conf.d/a*.conf", "conf.d/a*.conf"],
     ])("an Include glob matching %s is checked", async (_, pattern, file, matched) => {
       await files({ [file]: "" });
       const f = await start(vm8Including(`${inc}/${pattern}`));
@@ -486,6 +474,59 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
       expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
       expect(entry).not.toHaveProperty("problem");
+    });
+  });
+
+  describe("an Include argument ssh may expand differently", () => {
+    /** The problem for an alias whose ssh config file `file`, at `line`, includes `arg`. */
+    const mayDiffer = (arg: string, reason: string, file: string, line: number) =>
+      `Cannot tell which files ~/.ssh/config includes for 'vm8': the Include argument '${arg}' holds ${reason}, which ssh may expand differently (Include at ${file} line ${line}).`;
+
+    test.each([
+      ["a character class in a bracket set", "conf.d/[[:alpha:]]*.conf", "conf.d/a.conf"],
+      ["a character class in a bracket set", "conf.d/[[:digit:]].conf", undefined],
+      ["a / inside a bracket set", "conf[./]d/a.conf", "conf.d/a.conf"],
+      ["a [ with no closing ]", "conf.d/[a.conf", "conf.d/[a.conf"],
+      ["a [ with no closing ]", "conf.d/[!].conf", "conf.d/[!].conf"],
+      ["a backslash", "conf.d/a\\*.conf", "conf.d/a*.conf"],
+      ["a .. path part", "conf.d/../a.conf", "a.conf"],
+      ["a .. path part", "conf.d/missing/../*.conf", "conf.d/a.conf"],
+      // ssh's argument splitting turns the two backslashes of the config line into one, which it passes to its glob.
+      ["a backslash", "conf.d/a\\\\b.conf", "conf.d/a\\b.conf", "conf.d/a\\b.conf"],
+    ])("fails the check: %s (%s)", async (reason, pattern, file, arg = pattern) => {
+      if (file !== undefined) await files({ [file]: "" });
+      const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/${pattern}\n`);
+      expect(entry?.problem).toBe(mayDiffer(`${inc}/${arg}`, reason, join(fixture!.dir, "ssh_config"), 4));
+    });
+
+    test("an Include in a block that does not apply to the alias fails the check too", async () => {
+      const entry = await listVm8(`Host other\n  Include ${inc}/[[:alpha:]].conf\n${vm8}  User ${me}\n`);
+      expect(entry?.problem).toBe(
+        mayDiffer(`${inc}/[[:alpha:]].conf`, "a character class in a bracket set", join(fixture!.dir, "ssh_config"), 2),
+      );
+    });
+
+    test("an Include in a file ssh read from a block that does not apply to the alias fails the check too", async () => {
+      await files({ "other.conf": `Include ${inc}/conf.d/../a.conf\n` });
+      const entry = await listVm8(`Host other\n  Include ${inc}/other.conf\n${vm8}  User ${me}\n`);
+      expect(entry?.problem).toBe(mayDiffer(`${inc}/conf.d/../a.conf`, "a .. path part", `${inc}/other.conf`, 1));
+    });
+
+    test.each([
+      ["an accented letter", Buffer.from("café.conf")],
+      ["a name that is not valid UTF-8", Buffer.from([0x61, 0xff, 0x2e, 0x63, 0x6f, 0x6e, 0x66])],
+    ])("a glob part matched against a folder holding %s fails the check", async (_, name) => {
+      await files({ "conf.d/a.conf": "" });
+      await writeFile(Buffer.concat([Buffer.from(`${inc}/conf.d/`), name]), "");
+      const entry = await listVm8(`${vm8}  User ${me}\n  Include ${inc}/conf.d/*.conf\n`);
+      expect(entry?.problem).toBe(
+        `Cannot tell which files ~/.ssh/config includes for 'vm8': ssh may match the Include argument '${inc}/conf.d/*.conf' differently against ${inc}/conf.d, which holds a name outside ASCII (Include at ${join(fixture!.dir, "ssh_config")} line 4).`,
+      );
+    });
+
+    test("a relative Include path with a .. part fails the check", async () => {
+      const entry = await listVm8(`${vm8}  User ${me}\n  Include ../shared/config\n`);
+      expect(entry?.problem).toBe(mayDiffer("../shared/config", "a .. path part", join(fixture!.dir, "ssh_config"), 4));
     });
   });
 
