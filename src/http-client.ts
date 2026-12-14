@@ -4,7 +4,7 @@
  * KEPT_OUTPUT_BYTES of the response body. TLS always verifies the certificate: the request, and so its headers, are
  * sent only after the certificate is verified.
  */
-import { type IncomingMessage, request as httpRequest } from "node:http";
+import { type ClientRequest, type IncomingMessage, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { Data, Effect } from "effect";
@@ -49,6 +49,7 @@ export class HttpError extends Data.TaggedError("HttpError")<{ readonly message:
 export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpError> =>
   Effect.callback<HttpResponse, HttpError>((resume) => {
     let settled = false;
+    let timer: NodeJS.Timeout | undefined;
     const settle = (effect: Effect.Effect<HttpResponse, HttpError>) => {
       if (settled) return;
       settled = true;
@@ -82,19 +83,26 @@ export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpErro
       );
     };
     const tls = req.tls;
-    const client = tls
-      ? httpsRequest(
-          {
-            ...options,
-            host: tls.host,
-            ...(isIP(tls.host) === 0 && { servername: tls.host }),
-            ca: [...tls.ca],
-            rejectUnauthorized: true,
-          },
-          onResponse,
-        )
-      : httpRequest(options, onResponse);
-    const timer = setTimeout(() => {
+    let client: ClientRequest;
+    try {
+      client = tls
+        ? httpsRequest(
+            {
+              ...options,
+              host: tls.host,
+              ...(isIP(tls.host) === 0 && { servername: tls.host }),
+              ca: [...tls.ca],
+              rejectUnauthorized: true,
+            },
+            onResponse,
+          )
+        : httpRequest(options, onResponse);
+    } catch (e) {
+      // Node checks the headers when the request is made, and throws; its message names the header, not the value.
+      fail(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    timer = setTimeout(() => {
       fail(`no complete response within ${req.timeoutMs / 1000} s`, true);
       client.destroy();
     }, req.timeoutMs);
