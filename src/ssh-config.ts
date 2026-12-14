@@ -168,7 +168,8 @@ const exists = (path: string) => Effect.promise(() => lstat(path).then(() => tru
 
 /**
  * True if a `Host`/`Match` block naming the alias sets the keyword (uncommented). With `includeWildcard`, `Host *`
- * blocks count too. Lines before the first block never count. Each `Include` is followed as ssh followed it
+ * blocks count too. Lines before the first block never count. As in ssh, a keyword is followed by spaces or by an `=`
+ * with optional spaces around it (`Host=vm8`, `User = egov`). Each `Include` is followed as ssh followed it
  * (`inclusions`): the lines of an included file before its first `Host`/`Match` belong to the block holding the
  * `Include`, a `Host`/`Match` line in it starts a block that ends with that file, and nothing counts in a file that ssh
  * included from a block that does not apply to the alias. Fails if an `Include` names an existing path without
@@ -181,7 +182,7 @@ const blockSets = (
   keyword: string,
   includeWildcard: boolean,
 ): Effect.Effect<boolean, SshResolveError> => {
-  const setting = new RegExp(`^${keyword}\\s+\\S`, "i");
+  const setting = new RegExp(`^${keyword}(?:\\s*=\\s*|\\s+)\\S`, "i");
   let next = 0;
   // Every line is scanned, even after the keyword is found, so that every Include is checked.
   const scan = (
@@ -195,7 +196,7 @@ const blockSets = (
       let found = false;
       for (const [index, line] of (yield* readConfigFile(file)).split("\n").entries()) {
         const text = line.replace(/#.*/, "").trim();
-        const header = text.match(/^(Host|Match)\s+(.+)$/i);
+        const header = text.match(/^(Host|Match)(?:\s*=\s*|\s+)(.+)$/i);
         const include = header ? undefined : includeArgs(line);
         if (header) {
           const tokens = (header[2] ?? "").split(/\s+/);
