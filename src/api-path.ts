@@ -1,0 +1,48 @@
+/**
+ * Path checks for the `api_*` tools (SPEC.md "Path checks"): every check runs before anything is sent.
+ */
+
+export type PathCheck =
+  | { readonly ok: true; /** The normalised path, with its query string: what is sent. */ readonly path: string }
+  | { readonly ok: false; readonly reason: string };
+
+const refuse = (reason: string): PathCheck => ({ ok: false, reason });
+
+/** The segments of a path, without its leading and trailing `/`: a trailing `/` never changes a match. */
+const segmentsOf = (path: string) => path.replace(/^\/+|\/+$/g, "").split("/");
+
+/** One pattern segment: `*` matches within the segment, everything else is literal; letter case is ignored. */
+const segmentPattern = (segment: string) =>
+  new RegExp(`^${segment.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")).join("[^/]*")}$`, "iu");
+
+/** Does the glob `pattern` match `path` (both split into segments)? `**` matches any number of segments, even none. */
+const matchSegments = (pattern: ReadonlyArray<string>, path: ReadonlyArray<string>): boolean => {
+  const [head, ...rest] = pattern;
+  if (head === undefined) return path.length === 0;
+  if (head === "**") return path.some((_, i) => matchSegments(rest, path.slice(i))) || matchSegments(rest, []);
+  return path.length > 0 && segmentPattern(head).test(path[0]!) && matchSegments(rest, path.slice(1));
+};
+
+/** Decode percent-escapes: a malformed escape stays as written, and bytes that are not UTF-8 become U+FFFD. */
+const percentDecode = (text: string) =>
+  text.replace(/(%[0-9a-f]{2})+/gi, (run) => Buffer.from(run.replaceAll("%", ""), "hex").toString("utf8"));
+
+export const checkPath = (baseUrl: URL, denyPaths: ReadonlyArray<string>, path: string): PathCheck => {
+  if (!path.startsWith("/")) return refuse("path must start with '/'.");
+  if (/[\p{Cc} ]/u.test(path)) return refuse("path must not contain a control character or a space.");
+  if (/%(2f|5c)/i.test(path)) {
+    return refuse("path must not contain an encoded '/' (%2F) or '\\' (%5C); web servers disagree on what these mean.");
+  }
+  // The URL parser resolves `.` and `..` segments, plain or percent-encoded, never climbs above the root, and reads
+  // `\` as `/`. Repeated `/` are then merged, as many web servers do, so what is matched is what the server sees.
+  const url = URL.parse(baseUrl.origin + path);
+  // A backstop: once `path` starts with `/`, no known input changes the scheme, host or port.
+  if (url === null || url.protocol !== baseUrl.protocol || url.hostname !== baseUrl.hostname || url.port !== baseUrl.port) {
+    return refuse("path would send the request to another scheme, host or port than base_url.");
+  }
+  const pathname = url.pathname.replace(/\/{2,}/g, "/");
+  const decoded = segmentsOf(percentDecode(pathname));
+  const denied = denyPaths.find((pattern) => matchSegments(segmentsOf(pattern), decoded));
+  if (denied !== undefined) return refuse(`path '${pathname}' is blocked by deny_paths entry '${denied}'.`);
+  return { ok: true, path: pathname + url.search };
+};

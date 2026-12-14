@@ -3,6 +3,7 @@
  * with the Credential of the API profile. A result that carries the Credential is withheld, and the profile blocked.
  */
 import { Effect } from "effect";
+import { checkPath } from "./api-path.ts";
 import type { ApiAuth, ApiProfile, ApiProfiles } from "./api-profiles.ts";
 import { type Connections, ToolError, type ToolResult } from "./connections.ts";
 import { type CredentialsOptions, readEntry } from "./credentials.ts";
@@ -109,6 +110,8 @@ export const makeApi = (options: ApiOptions): Api => {
     Effect.gen(function* () {
       const profile = yield* profileOf(name);
       const { baseUrl } = profile;
+      const checked = checkPath(baseUrl, profile.denyPaths, path);
+      if (!checked.ok) return yield* new ToolError({ message: `${checked.reason} Nothing was sent.` });
       const socketPath = yield* options.connections.forward(profile.host, profile.name, {
         host: baseUrl.hostname,
         port: portOf(baseUrl),
@@ -121,7 +124,7 @@ export const makeApi = (options: ApiOptions): Api => {
         sendHttp({
           socketPath,
           method,
-          path: requestPath(baseUrl, path),
+          path: requestPath(baseUrl, checked.path),
           headers: { Host: baseUrl.host, ...headers },
           timeoutMs: options.requestTimeoutMs,
         }),
