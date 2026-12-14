@@ -5,6 +5,7 @@
  * `keyuser`, `root` and `toor` (whose home is `/root`). The image is not built here: tests that need it are skipped without it.
  */
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { connect as tcpConnect } from "node:net";
 import { join } from "node:path";
@@ -53,23 +54,56 @@ const banner = (port: number) =>
     socket.on("close", () => done(false));
   });
 
+/** `docker run` lost the race for the port Docker picked: another process bound it in between. */
+const PORT_TAKEN = /address already in use|port is already allocated/i;
+const RUN_ATTEMPTS = 5;
+
+/**
+ * Start the container on a 127.0.0.1 port that Docker picks. Docker can pick a port that another test's sshd or
+ * server binds just before the container does; `docker run` then fails, and is tried again with a new pick.
+ */
+const runContainer = (dir: string): string => {
+  for (let attempt = 1; ; attempt++) {
+    const name = `sst-sshd-${randomBytes(6).toString("hex")}`;
+    const run = spawnSync(
+      "docker",
+      [
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        name,
+        "-p",
+        "127.0.0.1::22",
+        "-v",
+        `${join(dir, "clientkey.pub")}:/home/keyuser/.ssh/authorized_keys:ro`,
+        "-v",
+        `${join(dir, "clientkey.pub")}:/root/.ssh/authorized_keys:ro`,
+        DOCKER_IMAGE,
+      ],
+      { encoding: "utf8" },
+    );
+    if (run.status === 0) return run.stdout.trim();
+    // A container whose port could not be bound may stay behind in the "created" state.
+    spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
+    if (attempt >= RUN_ATTEMPTS || !PORT_TAKEN.test(run.stderr)) {
+      throw new Error(`docker run failed (attempt ${attempt}): ${run.stderr.trim()}`);
+    }
+  }
+};
+
 export async function startDockerSshd(): Promise<DockerSshd> {
   const dir = await mkdtemp("/tmp/sst-docker.");
   await chmod(dir, 0o700);
   execFileSync("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "clientkey")]);
   await chmod(join(dir, "clientkey.pub"), 0o644);
-  const id = docker(
-    "run",
-    "-d",
-    "--rm",
-    "-p",
-    "127.0.0.1::22",
-    "-v",
-    `${join(dir, "clientkey.pub")}:/home/keyuser/.ssh/authorized_keys:ro`,
-    "-v",
-    `${join(dir, "clientkey.pub")}:/root/.ssh/authorized_keys:ro`,
-    DOCKER_IMAGE,
-  );
+  let id: string;
+  try {
+    id = runContainer(dir);
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
   try {
     const port = Number(/:(\d+)\s*$/m.exec(docker("port", id, "22/tcp"))?.[1]);
     let ready = false;
