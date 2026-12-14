@@ -44,9 +44,13 @@ const FORWARD_PREFIX = "fwd-";
 
 /**
  * A subfolder is built under a name starting with this, then renamed into place once its alive socket listens.
- * Other processes skip such names, so a subfolder is never taken for an ended process's while it is being made.
+ * Other processes leave such a folder alone while it is young (see `HALF_BUILT_AGE_MS`), so a subfolder is never
+ * taken for an ended process's while it is being made; an older one whose process has ended is removed.
  */
 export const BUILDING_PREFIX = ".";
+
+/** A half-built subfolder last changed this long ago or less may still be being built, so it is left alone. */
+const HALF_BUILT_AGE_MS = 60_000;
 
 /** `ssh -O exit` talks to a local socket only; it should return at once. */
 const EXIT_TIMEOUT_MS = 10_000;
@@ -107,17 +111,34 @@ const cleanUp = (subfolder: string) =>
     yield* Effect.promise(() => rm(subfolder, { recursive: true, force: true }).catch(() => {}));
   });
 
-/** Clean up the subfolder of every other process that has ended. Never touches one being built. */
+/**
+ * Remove a half-built subfolder whose process has ended, unless it was last changed `HALF_BUILT_AGE_MS` ago or less:
+ * another process may still be building it, before its alive socket exists. It holds no control sockets, because
+ * masters start only once a subfolder is renamed into place, so there is nothing to close.
+ */
+const removeHalfBuilt = async (folder: string) => {
+  const info = await lstat(folder).catch(() => undefined);
+  if (info === undefined || Date.now() - info.mtimeMs <= HALF_BUILT_AGE_MS) return;
+  if (await hasEnded(folder)) await rm(folder, { recursive: true, force: true }).catch(() => {});
+};
+
+/**
+ * Clean up the subfolder of every other process that has ended, and every half-built one left by a process that
+ * ended before renaming it into place.
+ */
 const cleanUpEnded = (path: string, own: string) =>
   Effect.gen(function* () {
     const entries = yield* Effect.promise(() => readdir(path, { withFileTypes: true }));
-    const candidates = entries
-      .filter((e) => e.isDirectory() && !e.name.startsWith(BUILDING_PREFIX) && join(path, e.name) !== own)
-      .map((e) => join(path, e.name));
     yield* Effect.forEach(
-      candidates,
-      (subfolder) =>
-        Effect.promise(() => hasEnded(subfolder)).pipe(Effect.flatMap((ended) => (ended ? cleanUp(subfolder) : Effect.void))),
+      entries.filter((e) => e.isDirectory() && join(path, e.name) !== own),
+      (e) => {
+        const folder = join(path, e.name);
+        return e.name.startsWith(BUILDING_PREFIX)
+          ? Effect.promise(() => removeHalfBuilt(folder))
+          : Effect.promise(() => hasEnded(folder)).pipe(
+              Effect.flatMap((ended) => (ended ? cleanUp(folder) : Effect.void)),
+            );
+      },
       { concurrency: "unbounded", discard: true },
     );
   });
@@ -144,7 +165,8 @@ const closeServer = (server: Server) => new Promise<void>((resolve) => server.cl
 
 /**
  * Create the control socket folder with mode 0700, or take over an existing folder of this user and set it to 0700.
- * Then make this process's own subfolder, and clean up the subfolders of processes that ended without doing so.
+ * Then make this process's own subfolder, and clean up the subfolders of processes that ended without doing so,
+ * including half-built ones left by processes that ended before renaming them into place.
  */
 export const makeControlDir = (path: string): Effect.Effect<ControlDir, ControlDirError> =>
   Effect.gen(function* () {

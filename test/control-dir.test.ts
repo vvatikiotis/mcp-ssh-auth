@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, utimes } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -183,5 +184,52 @@ describe("processes that start at the same time", () => {
     await mkdir(building, { mode: 0o700 });
     await make(path);
     expect((await stat(building)).isDirectory()).toBe(true);
+  });
+});
+
+describe("a subfolder left half-built", () => {
+  /** Set a folder's last change `ageMs` ago, instead of waiting. */
+  const age = async (folder: string, ageMs: number) => {
+    const then = new Date(Date.now() - ageMs);
+    await utimes(folder, then, then);
+  };
+  /** A `.` folder, with no alive socket in it, last changed `ageMs` ago. */
+  const halfBuilt = async (path: string, name: string, ageMs: number) => {
+    const folder = join(path, `${BUILDING_PREFIX}${name}`);
+    await mkdir(folder, { mode: 0o700 });
+    await age(folder, ageMs);
+    return folder;
+  };
+
+  test("last changed more than 1 minute ago, its process ended, is removed by a process that starts", async () => {
+    const path = join(base, "control");
+    await mkdir(path, { mode: 0o700 });
+    await halfBuilt(path, "endedBuilding001", 61_000);
+    const dir = await make(path);
+    expect(await readdir(path)).toEqual([dir.subfolder.slice(path.length + 1)]);
+  });
+
+  test("last changed more than 1 minute ago, its process answering, is left alone", async () => {
+    const path = join(base, "control");
+    await mkdir(path, { mode: 0o700 });
+    const folder = await halfBuilt(path, "slowBuilding0001", 0);
+    const alive = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => alive.listen(join(folder, ALIVE_SOCKET), () => resolve()));
+    try {
+      await age(folder, 61_000);
+      await make(path);
+      expect((await stat(folder)).isDirectory()).toBe(true);
+      expect((await stat(join(folder, ALIVE_SOCKET))).isSocket()).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => alive.close(() => resolve()));
+    }
+  });
+
+  test("last changed 1 minute ago or less, with no alive socket yet, is left alone", async () => {
+    const path = join(base, "control");
+    await mkdir(path, { mode: 0o700 });
+    const folder = await halfBuilt(path, "youngBuilding001", 50_000);
+    await make(path);
+    expect((await stat(folder)).isDirectory()).toBe(true);
   });
 });
