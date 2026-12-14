@@ -4,7 +4,7 @@ A local **MCP server** that lets an agent run commands on remote **Hosts**, tran
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: implemented and tested on Linux; macOS checks are pending (#19, #20), and so is one approved change (see "Include arguments ssh may expand differently"). No coverage gaps are open; two proposals are (see "Proposed").
+Status: implemented and tested on Linux; macOS checks are pending (#19, #20). No coverage gaps are open; two proposals are (see "Proposed").
 
 ## Design rule: API-agnostic
 
@@ -21,7 +21,7 @@ Status: implemented and tested on Linux; macOS checks are pending (#19, #20), an
 
 ## Implemented behavior
 
-Verified on 2026-12-14 on Linux (Ubuntu, OpenSSH 10.2), branch `review/open-limits`: each section below was built by a ticket (#3 to #18, then the Operator's review of that run and the four changes that followed it) with acceptance tests at the MCP server's tools, the MCP server as its own process, or the shipped settings and installers, and reviewed against this spec. `pnpm test` (578 tests), `pnpm typecheck` and `pnpm docs:check` pass. What only macOS can show is listed under "Approved, not implemented".
+Verified on 2026-12-14 on Linux (Ubuntu, OpenSSH 10.2), branch `review/open-limits`: each section below was built by a ticket (#3 to #18, then the Operator's review of that run and the four changes that followed it) with acceptance tests at the MCP server's tools, the MCP server as its own process, or the shipped settings and installers, and reviewed against this spec. `pnpm test` (606 tests), `pnpm typecheck` and `pnpm docs:check` pass. What only macOS can show is listed under "Approved, not implemented".
 
 ### Platform and Operators
 
@@ -72,10 +72,18 @@ See ADR 0002.
 
 - The Allowlist does not hold the address or **Route**. These come from `~/.ssh/config` (through `ssh -G`); see "Connecting".
 - Whether a Host's own block sets `User` or `IdentityFile` (see "Connecting") is read from `~/.ssh/config` and the files it includes, following each `Include` as ssh does: globs, paths relative to `~/.ssh`, and an `Include` inside a `Host` block counting only for that block. The MCP server takes the list of included files from ssh itself, from the debug output of `ssh -vvv -G`.
-  - **Given** an `Include` names a path that exists, or a glob matching a file or folder that exists, but ssh reports no file for it **Then** the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes; it never treats the Host as if the file were not there. The glob is expanded as ssh does: `~` is `$HOME`, and a relative path is in `~/.ssh`.
+  - **Given** an `Include` names a file that exists, or an accepted glob (see below) matching one, but ssh reports no file for it **Then** the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes; it never treats the Host as if the file were not there. The glob is expanded as ssh does: `~` is `$HOME`, and a relative path is in `~/.ssh`.
     Example: `Include conf.d/*.conf`, with `~/.ssh/conf.d/a.conf` present but not in ssh's report: the check fails.
   - `ssh -vvv -G` names the config file it reads (OpenSSH 10.2 prints `debug1: Reading configuration data <file>`). **Given** `~/.ssh/config` has an `Include` line, and ssh's debug output does not name `~/.ssh/config` as read **Then** the check fails for that Host, saying ssh's debug output has changed, so the MCP server cannot know what ssh read. **Given** `~/.ssh/config` has no `Include` line **Then** a missing `Reading configuration data` line changes nothing.
-  - An `Include` path with `%` tokens, environment variables (`${…}`) or `~user` gets no check of its own: ssh's report covers it while its debug output keeps its format, and the rule above covers a change of format.
+  - **Given** an `Include` argument that the check cannot be sure to expand as ssh does **Then** the check fails for that Host the same way, naming the argument, the reason, and the file and line of the `Include`. It fails whether or not any file matches, and also for an `Include` in a block that does not apply to the alias. A file the check missed would be a file whose `User` or `IdentityFile` it does not see, so it fails rather than guess. Such an argument holds any of: a character class in a bracket set (`[[:alpha:]]`; ssh's classes depend on the locale), a `/` inside a bracket set, a `[` with no closing `]`, a backslash, or a `..` path part.
+    Example: `Include conf.d/[[:alpha:]]*.conf` fails the check, with or without a matching file. So does `Include ../shared/config`.
+  - ssh's glob differs between platforms: on Linux OpenSSH uses its own copy of OpenBSD's, and on macOS it may use the system's. The check therefore accepts only globs that every glob reads the same way; any other glob fails the check the same way. An accepted glob has its glob characters (`*`, `?`, `[`) in the last part of the path only; holds only ASCII letters, digits, `.`, `_`, `-`, `*`, `?`, and bracket sets listing ASCII letters and digits only (no ranges such as `[a-z]`, no `!` or `^` negation); holds no `**`; does not start its last part with `.`; does not end with `/`; and is not under a home folder whose path holds `*`, `?`, `[`, a backslash, or a character outside ASCII.
+    Example: `Include conf.d/*.conf` and `Include conf.d/host-[ab]?.conf` are accepted; `Include */config`, `Include conf.d/[a-c].conf`, `Include conf.d/[!a].conf` and `Include conf.d/.*` fail the check.
+  - **Given** an accepted glob is matched in a folder that holds a name with a byte outside ASCII (an accented letter, or a name that is not valid UTF-8) **Then** the check fails the same way: ssh may match such names differently.
+    Example: `Include conf.d/*.conf` with `~/.ssh/conf.d/café.conf` present fails the check.
+  - **Given** an accepted glob matches a folder, or a plain path names one (links followed) **Then** the check fails the same way: ssh may read a folder differently on another platform.
+  - OpenSSH 10.2 expands `~`, and a path relative to `~/.ssh`, under `$HOME`; other ssh builds use the home folder of the Operator's account instead. **Given** `$HOME` differs from that home folder, and an `Include` argument starts with `~` or is relative **Then** the check fails the same way, naming both folders.
+  - An `Include` argument with `%` tokens, environment variables (`${…}`) or `~user` gets no check of its own: ssh's report covers it while its debug output keeps its format, and the rule above covers a change of format.
 - ssh accepts `=` between a keyword and its value, with or without spaces around it. **Given** a `Host`, `Match`, `User` or `IdentityFile` line in that form (`Host=vm8`, `User = egov`, `IdentityFile= ~/.ssh/id_vm8`) **Then** the check reads it as the same line written with spaces only.
   Example: `Host=vm8` followed by `IdentityFile=~/.ssh/id_vm8`: `ssh_hosts` reports vm8 as key-only, and `ssh_connect` does not offer a password.
   Example: `Host=vm8` followed by `User=egov`: vm8 has an explicit `User`.
@@ -327,31 +335,6 @@ Version 1 runs on macOS, but the tests ran on Linux. These parts of the behavior
 - Connecting, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, the error lines kept under `LogLevel=ERROR`, and the `Including file` and `Reading configuration data` lines of `ssh -vvv -G`.
 - A busy process not taken for ended: a full listen queue refusing the check (see "Process and lifetime"; the retries are tested on Linux).
 - Harness setup: whether Claude Code (Seatbelt) and pi enforce the shipped settings; see the release check below (#19).
-
-### Include arguments ssh may expand differently
-
-Approved by the Operator on 2026-12-15. Changes the `Include` rule in "Config file", which until then describes the current behavior. Today the check expands every `Include` argument itself, copying ssh's glob, including the cases where it can differ from ssh. A file the check misses is a file whose `User` or `IdentityFile` it does not see.
-
-- **Given** an `Include` argument that the check cannot be sure to expand as ssh does **Then** the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes, and naming the argument, the reason, and the file and line of the `Include`. It fails whether or not any file matches, and also for an `Include` in a block that does not apply to the alias. Such an argument holds any of:
-  - a character class in a bracket set (`[[:alpha:]]`): ssh's classes depend on the locale;
-  - a `/` inside a bracket set (`[a/b]`);
-  - a `[` with no closing `]`;
-  - a backslash;
-  - a `..` path part.
-  Example: `Include conf.d/[[:alpha:]]*.conf` fails the check, with or without a matching file.
-  Example: `Include ../shared/config` fails the check.
-- **Given** a glob part (one holding `*`, `?` or a bracket set) is matched against a folder that holds a name with a byte outside ASCII (an accented letter, or a name that is not valid UTF-8) **Then** the check fails the same way: ssh may match such names differently.
-  Example: `Include conf.d/*.conf` with `~/.ssh/conf.d/café.conf` present fails the check.
-- ssh's glob differs between platforms: on Linux OpenSSH uses its own copy of OpenBSD's, and on macOS it may use the system's. The check therefore accepts only globs that every glob reads the same way. **Given** a glob that is not one of these **Then** the check fails the same way. An accepted glob:
-  - has its glob characters (`*`, `?`, `[`) in the last part of the path only;
-  - holds only ASCII letters, digits, `.`, `_`, `-`, `*`, `?`, and bracket sets listing ASCII letters and digits only (no ranges such as `[a-z]`, no `!` or `^` negation);
-  - holds no `**`, does not start its last part with `.`, and does not end with `/`;
-  - is not under a home folder whose path holds `*`, `?`, `[`, a backslash, or a character outside ASCII.
-  Example: `Include conf.d/*.conf` and `Include conf.d/host-[ab]?.conf` are accepted; `Include */config`, `Include conf.d/[a-c].conf`, `Include conf.d/[!a].conf` and `Include conf.d/.*` fail the check.
-- **Given** an accepted glob matches a folder, or a plain path names one **Then** the check fails the same way: ssh may read a folder differently on another platform.
-- OpenSSH 10.2 expands `~`, and a path relative to `~/.ssh`, under `$HOME`; other ssh builds use the home folder of the Operator's account instead. **Given** `$HOME` differs from that home folder, and an `Include` argument starts with `~` or is relative **Then** the check fails the same way, naming both folders.
-- An `Include` argument with `%` tokens, environment variables (`${…}`) or `~user` is still not expanded by the check; the rules above do not apply to it.
-- Unchanged: a plain path naming a file, or an accepted glob matching only files, is checked as today.
 
 ### Release check: harness setup
 
