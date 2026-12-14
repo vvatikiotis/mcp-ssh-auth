@@ -342,15 +342,17 @@ const errorResult = (message: string): CallToolResult => ({
 });
 
 /**
- * Start the MCP server: read the config file and set up the control socket folder, once. If either
- * fails, the MCP server still starts and every tool call fails with that error.
+ * Start the MCP server: set up the control socket folder (which also cleans up after processes that ended without
+ * closing their Connections) and read the config file, once. If either fails, the MCP server still starts and every
+ * tool call fails with that error; a config file problem is reported first.
  */
 export async function startMcpServer(options: McpServerOptions): Promise<McpServerHandle> {
+  const controlDirResult = await Effect.runPromise(Effect.result(makeControlDir(options.controlDir)));
   const started = await Effect.runPromise(
     Effect.result(
       Effect.gen(function* () {
         const config = yield* loadConfig(options.configFile);
-        const controlDir = yield* makeControlDir(options.controlDir);
+        const controlDir = yield* Effect.fromResult(controlDirResult);
         const ssh = {
           ...(options.sshConfigFile === undefined ? {} : { file: options.sshConfigFile }),
           scannedFile: options.sshConfigFile ?? join(userInfo().homedir, ".ssh", "config"),
@@ -422,6 +424,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
     close: async () => {
       await server.close();
       if (Result.isSuccess(started)) await Effect.runPromise(started.success.connections.closeAll());
+      if (Result.isSuccess(controlDirResult)) await Effect.runPromise(controlDirResult.success.remove());
     },
   };
 }

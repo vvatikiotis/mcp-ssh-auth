@@ -1,9 +1,10 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { ALIVE_SOCKET } from "../src/control-dir.ts";
 import { startMcpServer } from "../src/server.ts";
 
 export interface FixtureOptions {
@@ -37,6 +38,10 @@ export interface Fixture {
   readonly home: string;
   readonly configFile: string;
   readonly controlDir: string;
+  /** The MCP server process's own subfolder of the control socket folder, where its sockets are. */
+  readonly socketDir: string;
+  /** The names of the Connections' sockets in `socketDir`: everything there but the alive socket. */
+  readonly sockets: () => Promise<string[]>;
   /** The MCP server's working directory: local transfer paths must be inside it. */
   readonly workDir: string;
   readonly client: Client;
@@ -82,6 +87,9 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
     ...(options.apiTimeoutMs === undefined ? {} : { apiTimeoutMs: options.apiTimeoutMs }),
   });
+  // The control socket folder is new, so the only subfolder in it is this MCP server's (none if it is unusable).
+  const subfolders = await readdir(controlDir).catch(() => []);
+  const socketDir = subfolders.length === 1 ? join(controlDir, subfolders[0]!) : controlDir;
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "test", version: "0" });
@@ -92,6 +100,8 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     home,
     configFile,
     controlDir,
+    socketDir,
+    sockets: async () => (await readdir(socketDir)).filter((name) => name !== ALIVE_SOCKET),
     workDir,
     client,
     callTool: async (name, args = {}, signal) =>

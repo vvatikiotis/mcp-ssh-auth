@@ -2,7 +2,7 @@
  * api_write with a bearer API profile. As in api-get.test.ts, the local test sshd is the Host and a small HTTP server
  * on its loopback is the API; it records each request's method, path, headers and body.
  */
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -96,7 +96,7 @@ describe("api_write on a bearer API profile", () => {
     expect(textOf(result)).toBe("content_type is set but there is no body. Nothing was sent.");
     expect(api.seen).toEqual([]);
     expect(await pass.runs()).toEqual([]);
-    expect(await readdir(f.controlDir)).toHaveLength(1);
+    expect(await f.sockets()).toHaveLength(1);
   });
 });
 
@@ -144,7 +144,7 @@ describe("path checks, responses and Withheld output as api_get", () => {
     expect(textOf(denied)).toBe("path '/Admin/x' is blocked by deny_paths entry '/admin/**'. Nothing was sent.");
     expect(api.seen).toEqual([]);
     expect(await pass.runs()).toEqual([]);
-    expect(await readdir(f.controlDir)).toHaveLength(1);
+    expect(await f.sockets()).toHaveLength(1);
 
     await f.callTool("api_write", { profile: "app", method: "PATCH", path: "/users/./7//x?y=1", body: "{}" });
     expect(api.seen.map((r) => r.url)).toEqual(["/users/7/x?y=1"]);

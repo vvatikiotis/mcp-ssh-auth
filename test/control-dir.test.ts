@@ -1,17 +1,26 @@
-import { chmod, mkdir, mkdtemp, rm, stat, symlink } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { controlDirPath, makeControlDir } from "../src/control-dir.ts";
+import { ALIVE_SOCKET, BUILDING_PREFIX, type ControlDir, controlDirPath, makeControlDir } from "../src/control-dir.ts";
 
 let base: string;
+const made: ControlDir[] = [];
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-test-"));
 });
 afterEach(async () => {
+  for (const dir of made.splice(0)) await Effect.runPromise(dir.remove());
   await rm(base, { recursive: true, force: true });
 });
+
+const make = async (path: string) => {
+  const dir = await Effect.runPromise(makeControlDir(path));
+  made.push(dir);
+  return dir;
+};
 
 const modeOf = async (path: string) => (await stat(path)).mode & 0o777;
 
@@ -24,7 +33,7 @@ describe("control socket folder", () => {
     const path = join(base, "control");
     const oldUmask = process.umask(0o000);
     try {
-      await Effect.runPromise(makeControlDir(path));
+      await make(path);
     } finally {
       process.umask(oldUmask);
     }
@@ -35,7 +44,7 @@ describe("control socket folder", () => {
     const path = join(base, "control");
     await mkdir(path);
     await chmod(path, 0o755);
-    await Effect.runPromise(makeControlDir(path));
+    await make(path);
     expect(await modeOf(path)).toBe(0o700);
   });
 
@@ -49,18 +58,97 @@ describe("control socket folder", () => {
 
   test("socket names change each time the MCP server starts", async () => {
     const path = join(base, "control");
-    const first = await Effect.runPromise(makeControlDir(path));
-    const second = await Effect.runPromise(makeControlDir(path));
-    const names = new Set([first.socketPath(), first.socketPath(), second.socketPath(), second.socketPath()]);
+    const first = await make(path);
+    const second = await make(path);
+    const names = new Set([
+      first.controlSocketPath(),
+      first.forwardSocketPath(),
+      second.controlSocketPath(),
+      second.forwardSocketPath(),
+    ]);
     expect(names.size).toBe(4);
   });
 
   test("socket paths fit the 104-byte macOS limit, with /private and ssh's temporary suffix", async () => {
-    const dir = await Effect.runPromise(makeControlDir(join(base, "control")));
+    const dir = await make(join(base, "control"));
     const longestUid = controlDirPath(4294967295);
-    const name = dir.socketPath().slice(join(base, "control").length);
-    // ssh first binds `<ControlPath>.<16 random characters>`, then renames it; sun_path holds 103 bytes and a NUL.
-    const worst = `/private${longestUid}${name}.XXXXXXXXXXXXXXXX`;
-    expect(Buffer.byteLength(worst)).toBeLessThanOrEqual(103);
+    for (const socket of [dir.controlSocketPath(), dir.forwardSocketPath(), join(dir.subfolder, ALIVE_SOCKET)]) {
+      const name = socket.slice(join(base, "control").length);
+      // ssh first binds `<ControlPath>.<16 random characters>`, then renames it; sun_path holds 103 bytes and a NUL.
+      const worst = `/private${longestUid}${name}.XXXXXXXXXXXXXXXX`;
+      expect(Buffer.byteLength(worst)).toBeLessThanOrEqual(103);
+    }
+  });
+});
+
+describe("the subfolder of one MCP server process", () => {
+  test("is a folder in the control socket folder with a random name and mode 0700, holding every socket", async () => {
+    const path = join(base, "control");
+    const oldUmask = process.umask(0o000);
+    let dir: ControlDir;
+    try {
+      dir = await make(path);
+    } finally {
+      process.umask(oldUmask);
+    }
+    expect(await readdir(path)).toEqual([dir.subfolder.slice(path.length + 1)]);
+    expect(await modeOf(dir.subfolder)).toBe(0o700);
+    expect(dir.controlSocketPath().startsWith(`${dir.subfolder}/`)).toBe(true);
+    expect(dir.forwardSocketPath().startsWith(`${dir.subfolder}/`)).toBe(true);
+    const other = await make(path);
+    expect(other.subfolder).not.toBe(dir.subfolder);
+  });
+
+  test("is removed, with everything in it, when the process exits", async () => {
+    const path = join(base, "control");
+    const dir = await make(path);
+    made.pop();
+    await Effect.runPromise(dir.remove());
+    expect(await readdir(path)).toEqual([]);
+  });
+
+  test("of a running process is left alone by a process that starts", async () => {
+    const path = join(base, "control");
+    const first = await make(path);
+    await make(path);
+    expect((await stat(first.subfolder)).isDirectory()).toBe(true);
+    expect((await stat(join(first.subfolder, ALIVE_SOCKET))).isSocket()).toBe(true);
+  });
+
+  test("of a process that ended is removed by a process that starts", async () => {
+    const path = join(base, "control");
+    const first = await make(path);
+    // A process that was killed: its alive socket file is left behind, and nothing listens on it.
+    const dead = join(path, "deadProcessName01");
+    await mkdir(dead, { mode: 0o700 });
+    const bind = `import socket; socket.socket(socket.AF_UNIX).bind(${JSON.stringify(join(dead, ALIVE_SOCKET))})`;
+    expect(spawnSync("python3", ["-c", bind]).status).toBe(0);
+    expect((await stat(join(dead, ALIVE_SOCKET))).isSocket()).toBe(true);
+    // A process that ended before its alive socket existed.
+    const gone = join(path, "goneProcessName01");
+    await mkdir(gone, { mode: 0o700 });
+    const second = await make(path);
+    expect((await readdir(path)).sort()).toEqual(
+      [first.subfolder, second.subfolder].map((s) => s.slice(path.length + 1)).sort(),
+    );
+  });
+});
+
+describe("processes that start at the same time", () => {
+  test("never take each other's subfolder for one of a process that ended", async () => {
+    const path = join(base, "control");
+    await make(path);
+    const dirs = await Promise.all(Array.from({ length: 20 }, () => make(path)));
+    for (const dir of dirs) expect((await stat(join(dir.subfolder, ALIVE_SOCKET))).isSocket()).toBe(true);
+    expect(await readdir(path)).toHaveLength(21);
+  });
+
+  test("a subfolder still being built, before its alive socket listens, is left alone", async () => {
+    const path = join(base, "control");
+    await mkdir(path, { mode: 0o700 });
+    const building = join(path, `${BUILDING_PREFIX}buildingName0001`);
+    await mkdir(building, { mode: 0o700 });
+    await make(path);
+    expect((await stat(building)).isDirectory()).toBe(true);
   });
 });

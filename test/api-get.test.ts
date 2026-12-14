@@ -2,7 +2,7 @@
  * api_get with a bearer API profile. The local test sshd is the Host; a small HTTP server on its loopback is the
  * API. The MCP server gets the Credential from a fake `pass` (`pass_path`) that prints a chosen entry.
  */
-import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -118,10 +118,10 @@ describe("header and basic API profiles", () => {
   });
 });
 
-/** The forward sockets in the control socket folder: every entry that is not the master's control socket. */
-const socketsIn = async (dir: string) => {
-  const entries = await readdir(dir);
-  return Promise.all(entries.map(async (name) => ({ name, socket: (await stat(join(dir, name))).isSocket() })));
+/** The sockets in the MCP server's subfolder of the control socket folder, but for the alive socket. */
+const socketsIn = async (f: Fixture) => {
+  const entries = await f.sockets();
+  return Promise.all(entries.map(async (name) => ({ name, socket: (await stat(join(f.socketDir, name))).isSocket() })));
 };
 
 describe("a Credential that cannot be sent in an HTTP header", () => {
@@ -156,19 +156,19 @@ describe("the forward", () => {
   test("the first call opens it as a Unix socket in the control socket folder; later calls reuse it; it closes with the Connection", async () => {
     const { f } = await start();
     await connect(f);
-    const before = await socketsIn(f.controlDir);
+    const before = await socketsIn(f);
     expect(before).toHaveLength(1); // the master's control socket
 
     expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nok");
-    const after = await socketsIn(f.controlDir);
+    const after = await socketsIn(f);
     expect(after).toHaveLength(2);
     expect(after.every((s) => s.socket)).toBe(true);
 
     expect(textOf(await f.callTool("api_get", { profile: "app", path: "/b" }))).toBe("HTTP 200 OK\nok");
-    expect(await socketsIn(f.controlDir)).toEqual(after);
+    expect(await socketsIn(f)).toEqual(after);
 
     await f.callTool("ssh_close", { host: "vm1" });
-    expect(await readdir(f.controlDir)).toEqual([]);
+    expect(await f.sockets()).toEqual([]);
   });
 
   test("without an open Connection the call fails with the usual rule, and nothing is sent", async () => {
@@ -190,7 +190,7 @@ describe("the forward", () => {
     expect(textOf(result)).toBe("API profile 'nope' is not in the config file. Nothing was sent.");
     expect(api.seen).toEqual([]);
     expect(await pass.runs()).toEqual([]);
-    expect(await readdir(f.controlDir)).toHaveLength(1);
+    expect(await f.sockets()).toHaveLength(1);
   });
 });
 
@@ -203,7 +203,7 @@ describe("path checks", () => {
     expect(textOf(result)).toBe("path must start with '/'. Nothing was sent.");
     expect(api.seen).toEqual([]);
     expect(await pass.runs()).toEqual([]);
-    expect(await readdir(f.controlDir)).toHaveLength(1);
+    expect(await f.sockets()).toHaveLength(1);
   });
 
   test("the profile's deny_paths block a path, after `..` and encoded dots are resolved, and nothing is sent", async () => {
@@ -250,11 +250,11 @@ test("a Connection closed after its idle time leaves no forward socket behind", 
   const { f } = await start({ fixture: { idleTimeout: "2s" } });
   await connect(f);
   await f.callTool("api_get", { profile: "app", path: "/a" });
-  expect(await readdir(f.controlDir)).toHaveLength(2);
+  expect(await f.sockets()).toHaveLength(2);
   await new Promise((r) => setTimeout(r, 3_500));
   const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ connection_open: boolean }>;
   expect(hosts[0]?.connection_open).toBe(false);
-  expect(await readdir(f.controlDir)).toEqual([]);
+  expect(await f.sockets()).toEqual([]);
 });
 
 describe("API profiles are checked at start", () => {
