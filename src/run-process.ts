@@ -1,0 +1,93 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { Effect } from "effect";
+import { TailBuffer } from "./tail-buffer.ts";
+
+/** Combined stdout and stderr keep only their last 1 MB, so a long run cannot exhaust memory. */
+export const KEPT_OUTPUT_BYTES = 1_048_576;
+/** After SIGTERM to the process group, SIGKILL follows this long after. */
+const KILL_GRACE_MS = 3_000;
+/** After the child exits, wait this long for its pipes to close before giving up on them. */
+const PIPE_GRACE_MS = 500;
+
+export interface RunResult {
+  /** The exit code; `null` when a signal ended the process. */
+  readonly code: number | null;
+  /** stdout and stderr combined: the last KEPT_OUTPUT_BYTES. */
+  readonly out: string;
+  /** True if `out` lost its beginning. */
+  readonly outTruncated: boolean;
+  /** The last KEPT_OUTPUT_BYTES of stderr alone. */
+  readonly stderr: string;
+  readonly timedOut: boolean;
+}
+
+export interface RunOptions {
+  readonly env: NodeJS.ProcessEnv;
+  readonly timeoutMs?: number;
+}
+
+/** Signal the child's whole process group (it runs detached, as its leader). ESRCH: already gone. */
+const killGroup = (child: ChildProcess, signal: NodeJS.Signals) => {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {}
+};
+
+/**
+ * Run a program and collect its output. The child leads its own process group, so a timeout or an
+ * interruption (the tool call was aborted) also ends its children. The Effect ends when the child exits,
+ * plus a short grace for the pipes, even if a surviving grandchild still holds them open.
+ */
+export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: RunOptions): Effect.Effect<RunResult> =>
+  Effect.callback<RunResult>((resume) => {
+    const child = spawn(cmd, args, { env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const out = new TailBuffer(KEPT_OUTPUT_BYTES);
+    const stderr = new TailBuffer(KEPT_OUTPUT_BYTES);
+    let timedOut = false;
+    let settled = false;
+    let graceTimer: NodeJS.Timeout | undefined;
+    let killTimer: NodeJS.Timeout | undefined;
+    const terminate = () => {
+      killGroup(child, "SIGTERM");
+      killTimer = setTimeout(() => killGroup(child, "SIGKILL"), KILL_GRACE_MS);
+      killTimer.unref();
+    };
+    const timer =
+      options.timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true;
+            terminate();
+          }, options.timeoutMs);
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resume(Effect.succeed({ code, out: out.text(), outTruncated: out.truncated, stderr: stderr.text(), timedOut }));
+    };
+    child.stdout.on("data", (d: Buffer) => out.push(d));
+    child.stderr.on("data", (d: Buffer) => {
+      stderr.push(d);
+      out.push(d);
+    });
+    child.on("error", (error) => {
+      stderr.push(Buffer.from(`${error.message}\n`));
+      out.push(Buffer.from(`${error.message}\n`));
+      finish(null);
+    });
+    child.on("exit", (code) => {
+      graceTimer = setTimeout(() => finish(code), PIPE_GRACE_MS);
+    });
+    child.on("close", (code) => finish(code));
+    return Effect.sync(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      terminate();
+    });
+  });

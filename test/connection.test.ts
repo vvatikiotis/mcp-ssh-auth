@@ -1,0 +1,503 @@
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { type AddressInfo, createServer } from "node:net";
+import { basename, join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
+import { startSshd, type TestSshd } from "./sshd.ts";
+
+let sshd: TestSshd;
+beforeAll(async () => {
+  sshd = await startSshd();
+});
+afterAll(async () => {
+  await sshd.stop();
+});
+
+let fixture: Fixture | undefined;
+afterEach(async () => {
+  await fixture?.close();
+  fixture = undefined;
+});
+
+const start = async (options: Partial<FixtureOptions> = {}) => {
+  fixture = await startFixture({
+    config: "hosts:\n  vm1: { sudo: false }\n",
+    sshConfig: sshd.hostBlock("vm1"),
+    ...options,
+  });
+  return fixture;
+};
+
+describe("key-only Connection", () => {
+  test("ssh_connect opens a Connection, ssh_run runs commands on it, ssh_close closes it", async () => {
+    const f = await start();
+    const connected = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
+    expect(connected.isError).toBeFalsy();
+    expect(textOf(connected)).toMatch(/^Connected to 'vm1' as /);
+
+    const ran = await f.callTool("ssh_run", { host: "vm1", command: "echo hello; id -un" });
+    expect(ran.isError).toBeFalsy();
+    expect(textOf(ran)).toBe(`hello\n${sshd.user}\n[exit 0]`);
+
+    const closed = await f.callTool("ssh_close", { host: "vm1" });
+    expect(closed.isError).toBeFalsy();
+    expect(textOf(closed)).toBe("Closed the Connection to 'vm1'.");
+
+    const after = await f.callTool("ssh_run", { host: "vm1", command: "true" });
+    expect(after.isError).toBe(true);
+    expect(textOf(after)).toBe(
+      "No Connection to 'vm1' is open. Call ssh_connect (or ssh_connect_root for a root Login user) first.",
+    );
+  });
+});
+
+/** Nothing was connected: no master socket in the control socket folder, and ssh_hosts shows none open. */
+const expectNoConnection = async (f: Fixture) => {
+  expect(await readdir(f.controlDir)).toEqual([]);
+  const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ connection_open: boolean }>;
+  expect(hosts.every((h) => !h.connection_open)).toBe(true);
+};
+
+describe("ssh_connect refuses without connecting", () => {
+  test("a Host not in the Allowlist", async () => {
+    const f = await start({ sshConfig: sshd.hostBlock("vm1") + sshd.hostBlock("other") });
+    const result = await f.callTool("ssh_connect", { host: "other", address: sshd.address });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("'other' is not in the Allowlist.");
+    await expectNoConnection(f);
+  });
+
+  test("an alias with no User: never the local username", async () => {
+    const f = await start({ sshConfig: sshd.hostBlock("vm1", { user: null }) });
+    const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `~/.ssh/config sets no User for 'vm1'. Not connecting: ssh would fall back to the local username '${sshd.user}'. The Operator adds 'User <name>' to its Host block.`,
+    );
+    await expectNoConnection(f);
+  });
+
+  test("an address that differs from ssh -G, naming both values", async () => {
+    const f = await start();
+    const result = await f.callTool("ssh_connect", { host: "vm1", address: "127.0.0.2:22" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `REFUSED: address '127.0.0.2:22' differs from ~/.ssh/config, where ssh -G gives '${sshd.address}' for 'vm1'. Not connecting.`,
+    );
+    await expectNoConnection(f);
+  });
+
+  test("a via given when ~/.ssh/config has none", async () => {
+    const f = await start();
+    const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address, via: "bastion" });
+    expect(textOf(result)).toBe(
+      "REFUSED: via 'bastion' differs from ~/.ssh/config, where ssh -G gives absent (ProxyJump or ProxyCommand) for 'vm1'. Not connecting.",
+    );
+    await expectNoConnection(f);
+  });
+
+  test("a via left out when ~/.ssh/config sets a ProxyJump", async () => {
+    const f = await start({ sshConfig: sshd.hostBlock("vm1", { extra: "  ProxyJump bastion" }) });
+    const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
+    expect(textOf(result)).toBe(
+      "REFUSED: via absent differs from ~/.ssh/config, where ssh -G gives 'bastion' (ProxyJump or ProxyCommand) for 'vm1'. Not connecting.",
+    );
+    await expectNoConnection(f);
+  });
+
+  test("a via that differs from the ProxyCommand", async () => {
+    const f = await start({ sshConfig: sshd.hostBlock("vm1", { extra: "  ProxyCommand nc %h %p" }) });
+    const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address, via: "nc other 22" });
+    expect(textOf(result)).toBe(
+      "REFUSED: via 'nc other 22' differs from ~/.ssh/config, where ssh -G gives 'nc %h %p' (ProxyJump or ProxyCommand) for 'vm1'. Not connecting.",
+    );
+    await expectNoConnection(f);
+  });
+
+  test("a Login user named root, pointing to ssh_connect_root", async () => {
+    const f = await start({ sshConfig: sshd.hostBlock("vm1", { user: "root" }) });
+    const result = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("'vm1' logs in as root. Not connecting: use ssh_connect_root for a root Login user.");
+    await expectNoConnection(f);
+  });
+});
+
+const connect = (f: Fixture, host = "vm1") => f.callTool("ssh_connect", { host, address: sshd.address });
+
+describe("login rules", () => {
+  test("an unknown host key fails ssh_connect", async () => {
+    const f = await start({ sshConfig: sshd.hostBlock("vm1", { knownHosts: sshd.emptyKnownHosts }) });
+    const result = await connect(f);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/^Login to 'vm1' as '.+' failed: .*Host key verification failed\./s);
+    await expectNoConnection(f);
+  });
+
+  test("a changed host key fails ssh_connect", async () => {
+    const f = await start({ sshConfig: sshd.hostBlock("vm1", { knownHosts: sshd.wrongKnownHosts }) });
+    const result = await connect(f);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/REMOTE HOST IDENTIFICATION HAS CHANGED/);
+    await expectNoConnection(f);
+  });
+
+  test("StrictHostKeyChecking no in ~/.ssh/config does not accept an unknown host key", async () => {
+    const f = await start({
+      sshConfig: sshd.hostBlock("vm1", { knownHosts: sshd.emptyKnownHosts, extra: "  StrictHostKeyChecking no" }),
+    });
+    expect((await connect(f)).isError).toBe(true);
+    await expectNoConnection(f);
+  });
+
+  test("a key-only Host whose key is refused says so", async () => {
+    const f = await start({ sshConfig: sshd.hostBlock("vm1", { identityFile: sshd.otherKey }) });
+    const result = await connect(f);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `Login to 'vm1' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
+        "'vm1' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.",
+    );
+    await expectNoConnection(f);
+  });
+
+  test("a Host with keys refused and no pass entry says no password was offered", async () => {
+    const f = await start({
+      sshConfig:
+        sshd.hostBlock("vm1", { identityFile: false }) + `Host *\n  IdentityFile ${sshd.otherKey}\n  IdentitiesOnly yes\n`,
+    });
+    const result = await connect(f);
+    expect(textOf(result)).toBe(
+      `Login to 'vm1' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
+        `The keys were refused, and no pass entry <…>/vm1/${sshd.user} exists, so no password was offered.`,
+    );
+    await expectNoConnection(f);
+  });
+
+  test("a Host whose own block sets no IdentityFile logs in with keys", async () => {
+    const f = await start({
+      sshConfig:
+        sshd.hostBlock("vm1", { identityFile: false }) + `Host *\n  IdentityFile ${sshd.clientKey}\n  IdentitiesOnly yes\n`,
+    });
+    expect(textOf(await connect(f))).toMatch(/^Connected to 'vm1'/);
+  });
+
+  test("no agent forwarding, LocalCommand or RemoteCommand from ~/.ssh/config", async () => {
+    const agentDir = await mkdtemp("/tmp/sst-agent.");
+    const agentSocket = join(agentDir, "agent");
+    const agent = spawn("/usr/bin/ssh-agent", ["-D", "-a", agentSocket], { stdio: "ignore" });
+    const savedSock = process.env.SSH_AUTH_SOCK;
+    try {
+      for (let i = 0; i < 100 && !existsSync(agentSocket); i++) await new Promise((r) => setTimeout(r, 20));
+      process.env.SSH_AUTH_SOCK = agentSocket;
+      const marker = join(agentDir, "local-command-ran");
+      const f = await start({
+        sshConfig: sshd.hostBlock("vm1", {
+          extra: [
+            "  ForwardAgent yes",
+            "  PermitLocalCommand yes",
+            `  LocalCommand touch ${marker}`,
+            `  RemoteCommand touch ${join(agentDir, "remote-command-ran")}`,
+          ].join("\n"),
+        }),
+      });
+      expect(textOf(await connect(f))).toMatch(/^Connected to 'vm1'/);
+      const ran = await f.callTool("ssh_run", { host: "vm1", command: 'echo "agent=${SSH_AUTH_SOCK:-none}"' });
+      expect(textOf(ran)).toBe("agent=none\n[exit 0]");
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(join(agentDir, "remote-command-ran"))).toBe(false);
+    } finally {
+      if (savedSock === undefined) delete process.env.SSH_AUTH_SOCK;
+      else process.env.SSH_AUTH_SOCK = savedSock;
+      agent.kill("SIGTERM");
+      await rm(agentDir, { recursive: true, force: true });
+    }
+  });
+
+  test("ssh_connect times out after 10 s on a Host that never answers, saying so", async () => {
+    // A TCP server that accepts and never sends the SSH banner.
+    const silent = createServer(() => {});
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    const port = (silent.address() as AddressInfo).port;
+    try {
+      const f = await start({
+        sshConfig: `Host vm1\n  HostName 127.0.0.1\n  Port ${port}\n  User ${sshd.user}\n  IdentityFile ${sshd.clientKey}\n  UserKnownHostsFile ${sshd.knownHosts}\n`,
+      });
+      const started = Date.now();
+      const result = await f.callTool("ssh_connect", { host: "vm1", address: `127.0.0.1:${port}` });
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toMatch(new RegExp(`^Login to 'vm1' as '${sshd.user}' failed: timed out after 10 s\\.`));
+      expect(elapsed).toBeGreaterThan(9_000);
+      expect(elapsed).toBeLessThan(12_000);
+      await expectNoConnection(f);
+    } finally {
+      silent.close();
+    }
+  });
+});
+
+const hostsEntry = async (f: Fixture, host = "vm1") => {
+  const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ host: string; connection_open: boolean }>;
+  return hosts.find((h) => h.host === host);
+};
+
+/** The master's control socket: the only file in the control socket folder. */
+const controlSocket = async (f: Fixture) => {
+  const names = await readdir(f.controlDir);
+  expect(names).toHaveLength(1);
+  return join(f.controlDir, names[0]!);
+};
+
+/** Whether a master answers on the socket, asked from outside the MCP server. */
+const masterAnswers = (socket: string) =>
+  spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${socket}`, "x"]).status === 0;
+
+describe("Connection lifetime", () => {
+  test("a second ssh_connect reports the open Connection and opens nothing", async () => {
+    const f = await start();
+    await connect(f);
+    const socket = await controlSocket(f);
+    const again = await connect(f);
+    expect(again.isError).toBeFalsy();
+    expect(textOf(again)).toBe(
+      `A Connection to 'vm1' is already open (Login user ${sshd.user}, address ${sshd.address}). Nothing was opened.`,
+    );
+    expect(await readdir(f.controlDir)).toEqual([basename(socket)]);
+  });
+
+  test("a concurrent ssh_connect while one is being opened is refused", async () => {
+    const f = await start();
+    const [first, second] = await Promise.all([connect(f), connect(f)]);
+    expect(textOf(first)).toMatch(/^Connected to 'vm1'/);
+    expect(second.isError).toBe(true);
+    expect(textOf(second)).toBe(
+      "REFUSED: a Connection to 'vm1' is being opened by another call. Only one Connection per Host; retry after it completes.",
+    );
+  });
+
+  test("ssh_hosts shows whether a Connection is open", async () => {
+    const f = await start();
+    expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
+    await connect(f);
+    expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
+    await f.callTool("ssh_close", { host: "vm1" });
+    expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
+  });
+
+  test("ssh_close with no open Connection says so", async () => {
+    const f = await start();
+    const result = await f.callTool("ssh_close", { host: "vm1" });
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe("No Connection to 'vm1' is open; nothing to close.");
+  });
+
+  test("ssh_close ends the master", async () => {
+    const f = await start();
+    await connect(f);
+    const socket = await controlSocket(f);
+    expect(masterAnswers(socket)).toBe(true);
+    await f.callTool("ssh_close", { host: "vm1" });
+    expect(masterAnswers(socket)).toBe(false);
+    expect(await readdir(f.controlDir)).toEqual([]);
+  });
+
+  test("a Connection closes after the idle time; ssh_hosts does not keep it alive", async () => {
+    const f = await start({ idleTimeout: "3s" });
+    await connect(f);
+    const socket = await controlSocket(f);
+    // Ask ssh_hosts every 500 ms: if asking touched the master, its idle timer would restart each time.
+    for (let i = 0; i < 9; i++) {
+      await hostsEntry(f);
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    await new Promise((r) => setTimeout(r, 500));
+    expect(masterAnswers(socket)).toBe(false);
+    expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
+    const ran = await f.callTool("ssh_run", { host: "vm1", command: "true" });
+    expect(textOf(ran)).toBe(
+      "No Connection to 'vm1' is open. Call ssh_connect (or ssh_connect_root for a root Login user) first.",
+    );
+    expect(textOf(await connect(f))).toMatch(/^Connected to 'vm1'/);
+  });
+
+  test("using a Connection restarts its idle time", async () => {
+    const f = await start({ idleTimeout: "2s" });
+    await connect(f);
+    for (let i = 0; i < 4; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      expect(textOf(await f.callTool("ssh_run", { host: "vm1", command: "true" }))).toBe("[exit 0]");
+    }
+  });
+
+  test("Connections close when the MCP server exits", async () => {
+    const f = await start();
+    await connect(f);
+    const socket = await controlSocket(f);
+    expect(masterAnswers(socket)).toBe(true);
+    await f.close();
+    fixture = undefined;
+    expect(masterAnswers(socket)).toBe(false);
+  });
+});
+
+describe("vanished Connection", () => {
+  test("a Connection that vanished before the call fails it and never logs in again", async () => {
+    const f = await start();
+    await connect(f);
+    const socket = await controlSocket(f);
+    // Kill the master without letting it clean up: its socket file stays behind.
+    const pid = Number(/pid=(\d+)/.exec(spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${socket}`, "x"], { encoding: "utf8" }).stderr)?.[1]);
+    process.kill(pid, "SIGKILL");
+    const logins = await authCount();
+    const ran = await f.callTool("ssh_run", { host: "vm1", command: "echo ran" });
+    expect(ran.isError).toBe(true);
+    expect(textOf(ran)).toBe(
+      "The Connection to 'vm1' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.",
+    );
+    expect(await authCount()).toBe(logins);
+    expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
+    expect(textOf(await connect(f))).toMatch(/^Connected to 'vm1'/);
+  });
+
+  test("a Connection that vanishes during a call fails it", async () => {
+    const f = await start();
+    await connect(f);
+    const socket = await controlSocket(f);
+    const running = f.callTool("ssh_run", { host: "vm1", command: "sleep 3; echo done" });
+    await new Promise((r) => setTimeout(r, 500));
+    spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "exit", "-o", `ControlPath=${socket}`, "x"]);
+    const ran = await running;
+    expect(ran.isError).toBe(true);
+    expect(textOf(ran)).not.toContain("done");
+  });
+});
+
+/** How many logins the test sshd accepted so far, from its log. */
+const authCount = async () => {
+  const log = await readFile(join(sshd.dir, "sshd.log"), "utf8").catch(() => "");
+  return log.split("\n").filter((l) => /Accepted /.test(l)).length;
+};
+
+describe("ssh_run", () => {
+  const run = (f: Fixture, command: string, extra: Record<string, unknown> = {}) =>
+    f.callTool("ssh_run", { host: "vm1", command, ...extra });
+
+  test("a command starting with - is the remote command, never an ssh option", async () => {
+    const f = await start();
+    await connect(f);
+    const result = await run(f, "-V");
+    // The remote shell got it (`sh -c -V`); ssh itself would have printed its version.
+    expect(textOf(result)).toMatch(/^\S*sh: -V: invalid option/);
+    expect(textOf(result)).not.toMatch(/OpenSSH/);
+    expect(result.isError).toBe(true);
+  });
+
+  test("combined stdout and stderr, then [exit N]; a non-zero exit is an error", async () => {
+    const f = await start();
+    await connect(f);
+    const result = await run(f, "echo out; echo err >&2; exit 3");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("out\nerr\n[exit 3]");
+  });
+
+  test("output with no final newline still ends with [exit N] on its own line", async () => {
+    const f = await start();
+    await connect(f);
+    expect(textOf(await run(f, "printf abc"))).toBe("abc\n[exit 0]");
+  });
+
+  test.each([[0], [121], [1.5], [-5], ["60"], [null]])("timeout %j fails without running, naming the range", async (timeout) => {
+    const f = await start();
+    await connect(f);
+    const marker = join(sshd.dir, `ran-${Math.random()}`);
+    const result = await run(f, `touch ${marker}`, { timeout });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `timeout must be a whole number of seconds from 1 to 120; got ${JSON.stringify(timeout)}. Nothing was run.`,
+    );
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("timeout 120 is allowed", async () => {
+    const f = await start();
+    await connect(f);
+    expect(textOf(await run(f, "true", { timeout: 120 }))).toBe("[exit 0]");
+  });
+
+  test("a timeout kills the local client and is an error", async () => {
+    const f = await start();
+    await connect(f);
+    const started = Date.now();
+    const result = await run(f, "echo begun; sleep 10; echo late", { timeout: 1 });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      "begun\n[timed out after 1 s; the local ssh client was killed, the remote command may still be running]",
+    );
+    // The Connection is still usable.
+    expect(textOf(await run(f, "echo again"))).toBe("again\n[exit 0]");
+  });
+
+  test("more than 2000 lines: the last 2000 reach the agent, with the truncation stated first", async () => {
+    const f = await start();
+    await connect(f);
+    const text = textOf(await run(f, "seq 1 5000"));
+    const lines = text.split("\n");
+    expect(lines[0]).toBe("[Output truncated: showing the last 2000 lines (10000 bytes) of 5000 lines (23893 bytes)]");
+    expect(lines[1]).toBe("3001");
+    expect(lines.at(-2)).toBe("5000");
+    expect(lines.at(-1)).toBe("[exit 0]");
+  });
+
+  test("more than 50 KB: the last 50 KB reach the agent", async () => {
+    const f = await start();
+    await connect(f);
+    // 1000 lines of 101 bytes.
+    const text = textOf(await run(f, "for i in $(seq 1 1000); do printf '%0100d\\n' $i; done"));
+    const [notice, ...rest] = text.split("\n");
+    expect(notice).toBe("[Output truncated: showing the last 507 lines (51200 bytes) of 1000 lines (101000 bytes)]");
+    expect(Buffer.byteLength(rest.slice(0, -1).join("\n") + "\n")).toBe(51200);
+    expect(rest.at(-2)).toBe(`${"0".repeat(96)}1000`);
+  });
+
+  test("more than 1 MB: only the last 1 MB is kept, and the result says so", async () => {
+    const f = await start();
+    await connect(f);
+    const text = textOf(await run(f, "head -c 3000000 /dev/zero | tr '\\0' x; echo; seq 1 3"));
+    expect(text.split("\n")[0]).toBe(
+      "[Output truncated: showing the last 4 lines (51200 bytes); the MCP server kept only the last 1 MB of the output]",
+    );
+    expect(text.endsWith("\n1\n2\n3\n[exit 0]")).toBe(true);
+  });
+});
+
+describe("tool list and arguments", () => {
+  test("ssh_connect, ssh_run and ssh_close are listed without readOnlyHint", async () => {
+    const f = await start();
+    const { tools } = await f.client.listTools();
+    for (const name of ["ssh_connect", "ssh_run", "ssh_close"]) {
+      const tool = tools.find((t) => t.name === name);
+      expect(tool, name).toBeDefined();
+      expect(tool?.annotations?.readOnlyHint, name).toBeUndefined();
+    }
+  });
+
+  test("a missing argument fails the call without connecting", async () => {
+    const f = await start();
+    const result = await f.callTool("ssh_connect", { host: "vm1" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe('Invalid arguments for ssh_connect: Missing key at ["address"]');
+    await expectNoConnection(f);
+  });
+
+  test("an unknown argument fails the call", async () => {
+    const f = await start();
+    await connect(f);
+    const result = await f.callTool("ssh_run", { host: "vm1", command: "true", sudo: true });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe('Invalid arguments for ssh_run: Expected no excess property at ["sudo"]');
+  });
+});

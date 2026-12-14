@@ -15,11 +15,14 @@ export interface FixtureOptions {
   readonly passEntries?: ReadonlyArray<string>;
   /** Runs before the MCP server starts, with the paths it will use. */
   readonly beforeStart?: (paths: { readonly controlDir: string }) => Promise<void>;
+  /** ssh's `ControlPersist` value for Connections, instead of 30 minutes. */
+  readonly idleTimeout?: string;
 }
 
 export interface Fixture {
   readonly dir: string;
   readonly configFile: string;
+  readonly controlDir: string;
   readonly client: Client;
   readonly callTool: (name: string, args?: Record<string, unknown>) => Promise<CallToolResult>;
   readonly close: () => Promise<void>;
@@ -44,7 +47,13 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
 
   const controlDir = join(dir, "control");
   await options.beforeStart?.({ controlDir });
-  const server = await startMcpServer({ configFile, sshConfigFile, passStore, controlDir });
+  const server = await startMcpServer({
+    configFile,
+    sshConfigFile,
+    passStore,
+    controlDir,
+    ...(options.idleTimeout === undefined ? {} : { idleTimeout: options.idleTimeout }),
+  });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: "test", version: "0" });
@@ -53,6 +62,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
   return {
     dir,
     configFile,
+    controlDir,
     client,
     callTool: async (name, args = {}) => (await client.callTool({ name, arguments: args })) as CallToolResult,
     close: async () => {
