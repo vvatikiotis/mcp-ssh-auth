@@ -26,6 +26,19 @@ export interface ApiOptions {
 export interface Api {
   /** `api_get`: `GET path` on the profile. */
   readonly get: (profile: string, path: string) => Effect.Effect<ToolResult, ToolError>;
+  /** `api_write`: `method path` on the profile, with an optional text body. */
+  readonly write: (request: ApiWrite) => Effect.Effect<ToolResult, ToolError>;
+}
+
+export type WriteMethod = "POST" | "PUT" | "PATCH" | "DELETE";
+
+export interface ApiWrite {
+  readonly profile: string;
+  readonly method: WriteMethod;
+  readonly path: string;
+  readonly body?: string;
+  /** The body's `Content-Type`; `application/json` when a body has none. */
+  readonly contentType?: string;
 }
 
 /** What one call sends to prove itself, and every form of a secret that must never reach the agent. */
@@ -40,6 +53,12 @@ const authorize = (auth: ApiAuth, credential: string): Authorization => {
       return { headers: { Authorization: `Bearer ${credential}` }, secrets: [credential] };
   }
 };
+
+/**
+ * Added to every `api_write` failure after the request may have reached the API. An aborted call gets no result
+ * (MCP sends none for a cancelled request), so the `api_write` description says it too.
+ */
+const MAY_HAVE_APPLIED = "The API may still have applied the change; check before repeating it.";
 
 /** Media types that are never text, whatever the bytes look like. */
 const BINARY_TYPES = /^(image|audio|video|font)\/|^application\/(octet-stream|pdf|zip|gzip|x-tar|x-7z-compressed|x-bzip2|vnd\.[^;]*\+zip)\b/i;
@@ -106,7 +125,13 @@ export const makeApi = (options: ApiOptions): Api => {
       );
     });
 
-  const call = (name: string, method: string, path: string) =>
+  /** A body and its `Content-Type`, sent only by `api_write`. */
+  interface Payload {
+    readonly body: string;
+    readonly contentType: string;
+  }
+
+  const call = (name: string, method: string, path: string, payload?: Payload) =>
     Effect.gen(function* () {
       const profile = yield* profileOf(name);
       const { baseUrl } = profile;
@@ -125,22 +150,21 @@ export const makeApi = (options: ApiOptions): Api => {
           socketPath,
           method,
           path: requestPath(baseUrl, checked.path),
-          headers: { Host: baseUrl.host, ...headers },
+          headers: { Host: baseUrl.host, ...(payload && { "Content-Type": payload.contentType }), ...headers },
+          ...(payload && { body: payload.body }),
           timeoutMs: options.requestTimeoutMs,
         }),
       );
       if (sent._tag === "Failure") {
         const error: HttpError = sent.failure;
         if (leaked(secrets, [[error.message, false]])) return yield* withhold(profile);
-        if (!options.connections.isOpen(profile.host)) {
-          return yield* new ToolError({
-            message: `The Connection to '${profile.host}' vanished; the request to API profile '${name}' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection.`,
-          });
-        }
-        return yield* new ToolError({
-          message: error.timedOut
+        const failure = !options.connections.isOpen(profile.host)
+          ? `The Connection to '${profile.host}' vanished; the request to API profile '${name}' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection.`
+          : error.timedOut
             ? `The request to API profile '${name}' timed out after ${options.requestTimeoutMs / 1000} s.`
-            : `The request to API profile '${name}' failed: ${error.message}`,
+            : `The request to API profile '${name}' failed: ${error.message}`;
+        return yield* new ToolError({
+          message: method === "GET" ? failure : `${failure.replace(/\.?$/, ".")} ${MAY_HAVE_APPLIED}`,
         });
       }
       const response = sent.success;
@@ -158,5 +182,13 @@ export const makeApi = (options: ApiOptions): Api => {
       return { text: `${statusLine}\n${output.text}`, isError: response.status >= 400 };
     });
 
-  return { get: (profile, path) => call(profile, "GET", path) };
+  return {
+    get: (profile, path) => call(profile, "GET", path),
+    write: ({ profile, method, path, body, contentType }) =>
+      body === undefined && contentType !== undefined
+        ? Effect.fail(new ToolError({ message: "content_type is set but there is no body. Nothing was sent." }))
+        : contentType !== undefined && /[^\x20-\x7e]/.test(contentType)
+          ? Effect.fail(new ToolError({ message: "content_type must hold only printable ASCII characters. Nothing was sent." }))
+          : call(profile, method, path, body === undefined ? undefined : { body, contentType: contentType ?? "application/json" }),
+  };
 };
