@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { resolve } from "node:path";
 import { Data, Effect } from "effect";
@@ -117,6 +117,10 @@ const inclusionsOf = (stderr: string): Inclusion[] =>
     parseOnly: m[5] !== undefined,
   }));
 
+/** Whether ssh's debug output names `file` as a config file it read (`debug1: Reading configuration data <file>`). */
+const readsFile = (stderr: string, file: string): boolean =>
+  [...stderr.matchAll(/^debug1: Reading configuration data (.+)$/gm)].some((m) => resolve(m[1]!) === resolve(file));
+
 /** Whether ssh's name of an including file is this file; ssh cuts the name to 200 bytes. */
 const namesFile = (parent: string, file: string): boolean =>
   parent === file || (Buffer.byteLength(parent) >= 197 && file.startsWith(parent.replace(/\uFFFD$/, "")));
@@ -152,19 +156,135 @@ const includeArgs = (line: string): string[] | undefined => {
   return rest === undefined ? undefined : argvSplit(rest);
 };
 
-/**
- * The path an `Include` argument names, as ssh expands it: `~` is `$HOME`, and a relative path is in `~/.ssh`.
- * Undefined for a glob, and for a path ssh expands further (tokens, environment variables, `~user`).
- */
-const literalIncludePath = (arg: string): string | undefined => {
-  if (/[*?[%]/.test(arg) || arg.includes("${")) return undefined;
-  const home = process.env.HOME ?? userInfo().homedir;
-  if (arg === "~" || arg.startsWith("~/")) return resolve(home, arg.slice(2));
-  if (arg.startsWith("~")) return undefined;
-  return arg.startsWith("/") ? resolve(arg) : resolve(home, ".ssh", arg);
+/** One character of a glob, and whether a backslash made it literal. */
+interface GlobChar {
+  readonly c: string;
+  readonly quoted: boolean;
+}
+
+/** The character classes of a glob set (`[[:alpha:]]`), in ASCII: code point ranges. */
+const CHAR_CLASSES: Record<string, ReadonlyArray<readonly [number, number]>> = {
+  alnum: [[0x30, 0x39], [0x41, 0x5a], [0x61, 0x7a]],
+  alpha: [[0x41, 0x5a], [0x61, 0x7a]],
+  blank: [[0x09, 0x09], [0x20, 0x20]],
+  cntrl: [[0x00, 0x1f], [0x7f, 0x7f]],
+  digit: [[0x30, 0x39]],
+  graph: [[0x21, 0x7e]],
+  lower: [[0x61, 0x7a]],
+  print: [[0x20, 0x7e]],
+  punct: [[0x21, 0x2f], [0x3a, 0x40], [0x5b, 0x60], [0x7b, 0x7e]],
+  space: [[0x09, 0x0d], [0x20, 0x20]],
+  upper: [[0x41, 0x5a]],
+  xdigit: [[0x30, 0x39], [0x41, 0x46], [0x61, 0x66]],
 };
 
-const exists = (path: string) => Effect.promise(() => lstat(path).then(() => true, () => false));
+const regExpChar = (c: string) => `\\u{${c.codePointAt(0)!.toString(16)}}`;
+
+/**
+ * One segment of a glob (no `/`), as ssh's glob reads it: `*`, `?`, and a set in brackets (`!` negates it; ranges and
+ * character classes), with a backslash making the next character literal; no braces, and `**` is `*`. `magic` is
+ * false for a segment that is a plain name (`literal`); `pattern` is undefined for a segment that matches nothing.
+ */
+const globSegment = (segment: string): { magic: boolean; literal: string; pattern?: RegExp } => {
+  const chars: GlobChar[] = [];
+  const all = Array.from(segment);
+  for (let i = 0; i < all.length; i++) {
+    const quoted = all[i] === "\\" && i + 1 < all.length;
+    chars.push({ c: quoted ? all[++i]! : all[i]!, quoted });
+  }
+  const is = (ch: GlobChar | undefined, c: string) => ch !== undefined && !ch.quoted && ch.c === c;
+  let source = "";
+  let magic = false;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (is(ch, "*")) [source, magic] = [`${source}.*`, true];
+    else if (is(ch, "?")) [source, magic] = [`${source}.`, true];
+    else if (!is(ch, "[")) source += regExpChar(ch.c);
+    else {
+      let j = i + 1;
+      const negated = is(chars[j], "!");
+      if (negated) j++;
+      if (j >= chars.length || !chars.slice(j + 1).some((next) => is(next, "]"))) {
+        source += regExpChar("[");
+        continue;
+      }
+      magic = true;
+      const ranges: Array<readonly [number, number]> = [];
+      let c = chars[j++];
+      do {
+        if (c === undefined) return { magic, literal: "" };
+        if (is(c, "[") && is(chars[j], ":")) {
+          // A character class, `[:name:]`; an unknown name makes the whole glob match nothing.
+          while (is(c, "[") && is(chars[j], ":")) {
+            const rest = chars.slice(j + 1);
+            const colon = rest.findIndex((next) => next.c === ":");
+            if (colon < 0 || rest[colon + 1]?.c !== "]") break;
+            const named = CHAR_CLASSES[rest.slice(0, colon).map((next) => next.c).join("")];
+            if (named === undefined) return { magic, literal: "" };
+            ranges.push(...named);
+            j += colon + 3;
+            c = chars[j++];
+          }
+          if (c === undefined) return { magic, literal: "" };
+          if (is(c, "]")) break;
+        }
+        const from = c.c.codePointAt(0)!;
+        if (is(chars[j], "-") && chars[j + 1] !== undefined && !is(chars[j + 1], "]")) {
+          ranges.push([from, chars[j + 1]!.c.codePointAt(0)!]);
+          j += 2;
+        } else {
+          ranges.push([from, from]);
+        }
+        c = chars[j++];
+      } while (!is(c, "]"));
+      const members = ranges
+        .filter(([from, to]) => from <= to)
+        .map(([from, to]) => `${regExpChar(String.fromCodePoint(from))}-${regExpChar(String.fromCodePoint(to))}`);
+      source += `[${negated ? "^" : ""}${members.join("")}]`;
+      i = j - 1;
+    }
+  }
+  return {
+    magic,
+    literal: chars.map((ch) => ch.c).join(""),
+    pattern: new RegExp(`^${source}$`, "su"),
+  };
+};
+
+/**
+ * The paths that exist and that an `Include` argument names, as ssh expands it: `~` is `$HOME`, a relative path is in
+ * `~/.ssh`, and a glob gives the paths it matches, as ssh's glob does: a name starting with `.` only for a pattern
+ * starting with `.` (and `.` and `..` then too), a folder too, and only folders for a pattern ending in `/`. Each
+ * path is as ssh names it, `..` kept. Empty for a path ssh expands further (tokens, environment variables, `~user`).
+ */
+const includePaths = async (arg: string): Promise<string[]> => {
+  if (arg.includes("%") || arg.includes("${")) return [];
+  const home = process.env.HOME ?? userInfo().homedir;
+  let path: string;
+  if (arg === "~" || arg.startsWith("~/")) path = `${home}/${arg.slice(1).replace(/^\/+/, "")}`;
+  else if (arg.startsWith("~")) return [];
+  else path = arg.startsWith("/") ? arg : `${home}/.ssh/${arg}`;
+  const [root, ...segments] = path.split("/");
+  let paths = [root!];
+  for (const segment of segments) {
+    const { magic, literal, pattern } = globSegment(segment);
+    if (!magic) {
+      paths = paths.map((parent) => `${parent}/${literal}`);
+      continue;
+    }
+    if (pattern === undefined) return [];
+    const matches: string[] = [];
+    for (const parent of paths) {
+      const names = [".", "..", ...(await readdir(parent || "/").catch(() => []))];
+      const hidden = segment.startsWith(".");
+      const matched = names.filter((name) => (hidden || !name.startsWith(".")) && pattern.test(name));
+      matches.push(...matched.map((name) => `${parent}/${name}`));
+    }
+    paths = matches;
+  }
+  const exist = await Promise.all(paths.map((p) => lstat(p).then(() => true, () => false)));
+  return paths.filter((_, index) => exist[index]);
+};
 
 /**
  * True if a `Host`/`Match` block naming the alias sets the keyword (uncommented). With `includeWildcard`, `Host *`
@@ -172,11 +292,13 @@ const exists = (path: string) => Effect.promise(() => lstat(path).then(() => tru
  * with optional spaces around it (`Host=vm8`, `User = egov`). Each `Include` is followed as ssh followed it
  * (`inclusions`): the lines of an included file before its first `Host`/`Match` belong to the block holding the
  * `Include`, a `Host`/`Match` line in it starts a block that ends with that file, and nothing counts in a file that ssh
- * included from a block that does not apply to the alias. Fails if an `Include` names an existing path without
- * wildcards that ssh did not report including: then the scan cannot know what ssh read.
+ * included from a block that does not apply to the alias. Fails if an `Include` names an existing path, or a glob
+ * matching one, that ssh did not report including, or if the scanned file has an `Include` and ssh's debug output does
+ * not name it as read (`scannedFileRead`): then the scan cannot know what ssh read.
  */
 const blockSets = (
   scannedFile: string,
+  scannedFileRead: boolean,
   inclusions: ReadonlyArray<Inclusion>,
   alias: string,
   keyword: string,
@@ -203,6 +325,11 @@ const blockSets = (
           const wildcard = includeWildcard && header[1]?.toLowerCase() === "host" && tokens.includes("*");
           inBlock = !parseOnly && (tokens.includes(alias) || wildcard);
         } else if (include) {
+          if (depth === 0 && !scannedFileRead) {
+            return yield* new SshResolveError({
+              message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh's debug output has changed (it does not say it read ${file}), so the MCP server cannot know what ssh read.`,
+            });
+          }
           // ssh's files for this Include come next; each is scanned, so that the next Include finds its own files.
           const fromHere = (inc: Inclusion | undefined): inc is Inclusion =>
             inc?.depth === depth && inc.line === index + 1 && namesFile(inc.parent, file);
@@ -212,8 +339,9 @@ const blockSets = (
             reported.add(resolve(inc.file));
             if (yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly)) found = true;
           }
-          for (const path of include.flatMap((arg) => literalIncludePath(arg) ?? [])) {
-            if (!reported.has(path) && (yield* exists(path))) {
+          const paths = yield* Effect.promise(() => Promise.all(include.map(includePaths)));
+          for (const path of paths.flat().map((named) => resolve(named))) {
+            if (!reported.has(path)) {
               return yield* new SshResolveError({
                 message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh did not report ${path}, which exists (Include at ${file} line ${index + 1}).`,
               });
@@ -233,6 +361,9 @@ export const resolveHost = (alias: string, options: SshConfigOptions): Effect.Ef
   Effect.gen(function* () {
     const { stdout: out, stderr } = yield* sshG(alias, options);
     const inclusions = inclusionsOf(stderr);
+    const scannedFileRead = readsFile(stderr, options.scannedFile);
+    const scannedFileSets = (keyword: string, includeWildcard: boolean) =>
+      blockSets(options.scannedFile, scannedFileRead, inclusions, alias, keyword, includeWildcard);
     const loginUser = valueOf(out, "user") ?? "";
     const proxyJump = valueOf(out, "proxyjump");
     const via = proxyJump ?? valueOf(out, "proxycommand");
@@ -243,8 +374,7 @@ export const resolveHost = (alias: string, options: SshConfigOptions): Effect.Ef
       hostname,
       route: via === undefined ? { address } : { address, via },
       jumpHosts: jumpHostsOf(proxyJump),
-      explicitUser:
-        loginUser !== options.localUser || (yield* blockSets(options.scannedFile, inclusions, alias, "User", true)),
-      keyOnly: yield* blockSets(options.scannedFile, inclusions, alias, "IdentityFile", false),
+      explicitUser: loginUser !== options.localUser || (yield* scannedFileSets("User", true)),
+      keyOnly: yield* scannedFileSets("IdentityFile", false),
     };
   });
