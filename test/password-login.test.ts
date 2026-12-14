@@ -4,9 +4,9 @@
  * and how long it takes. One test reads a real entry with the real `pass` and a throwaway gpg keyring.
  */
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
 import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
@@ -130,6 +130,44 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
       expect(textOf(ran)).toBe("pwuser\n[exit 0]");
       for (const text of [hosts, textOf(connected), textOf(ran)]) expect(text).not.toContain(PWUSER_PASSWORD);
     });
+
+    /** A `gpg2` from another install, which pass would prefer over `gpg`: it leaves a marker and fails. */
+    const decoyGpg2 = async () => {
+      const folder = await mkdtemp(join(scratch, "other-install-"));
+      const marker = join(folder, "gpg2-ran");
+      await writeFile(join(folder, "gpg2"), `#!/bin/sh\ntouch '${marker}'\nexit 2\n`, { mode: 0o755 });
+      return { folder, ran: () => existsSync(marker) };
+    };
+
+    /** Login (the askpass helper reads the entry) and sudo (the MCP server reads it) both need the Credential. */
+    const loginAndSudo = async (f: Fixture) => {
+      expect(textOf(await connect(f))).toMatch(/^Connected to 'dpw' as pwuser .*login: password from pass entry/);
+      expect(textOf(await f.callTool("ssh_run_sudo", { host: "dpw", command: "id -u" }))).toBe("0\n[exit 0]");
+    };
+
+    test("a gpg2 on the fixed PATH is never run: pass runs gpg_path", async () => {
+      const decoy = await decoyGpg2();
+      fixture = await startFixture({
+        config: `hosts:\n  dpw: { sudo: true }\npass_store: ${passStore.store}\npass_path: /usr/bin/pass\ngpg_path: ${passStore.gpgPath}\n`,
+        sshConfig: sshd.hostBlock("dpw", "pwuser") + onlyTestKey(),
+        gpgAgentConf: GUI_PINENTRY,
+        searchFolders: [decoy.folder, "/usr/bin", "/bin"],
+      });
+      await loginAndSudo(fixture);
+      expect(decoy.ran()).toBe(false);
+    });
+
+    test("a gpg2 on the fixed PATH is never run: pass runs the first gpg found", async () => {
+      const decoy = await decoyGpg2();
+      fixture = await startFixture({
+        config: `hosts:\n  dpw: { sudo: true }\npass_store: ${passStore.store}\n`,
+        sshConfig: sshd.hostBlock("dpw", "pwuser") + onlyTestKey(),
+        gpgAgentConf: GUI_PINENTRY,
+        searchFolders: [dirname(passStore.gpgPath), decoy.folder, "/usr/bin", "/bin"],
+      });
+      await loginAndSudo(fixture);
+      expect(decoy.ran()).toBe(false);
+    });
   });
 
   test("answers the `<user>@<host>'s password:` prompt when keyboard-interactive is off", async () => {
@@ -139,7 +177,7 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
     expect(await pass.runs()).toBe(1);
   });
 
-  test("pass runs with only HOME, the fixed PATH (gpg_path's folder first) and PASSWORD_STORE_DIR", async () => {
+  test("pass runs with only HOME, the fixed PATH (the private gpg folder, then gpg_path's folder) and PASSWORD_STORE_DIR", async () => {
     const pass = await fakePass(`${PWUSER_PASSWORD}\\n`);
     const gpgFolder = await mkdtemp(join(scratch, "gpg-"));
     await writeFile(join(gpgFolder, "gpg"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
@@ -149,8 +187,12 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
     expect(await pass.env()).toEqual([
       `HOME=${f.home}`,
       `PASSWORD_STORE_DIR=${join(f.dir, "password-store")}`,
-      `PATH=${gpgFolder}:${passFolder}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
+      `PATH=${join(f.socketDir, "gpg")}:${gpgFolder}:${passFolder}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
     ]);
+    // The private folder: only this user can use it, and gpg and gpg2 in it both lead to gpg_path.
+    expect((await stat(join(f.socketDir, "gpg"))).mode & 0o777).toBe(0o700);
+    expect(await readlink(join(f.socketDir, "gpg", "gpg"))).toBe(join(gpgFolder, "gpg"));
+    expect(await readlink(join(f.socketDir, "gpg", "gpg2"))).toBe(join(gpgFolder, "gpg"));
   });
 
   test("one password attempt: a wrong password fails the login after one read", async () => {
