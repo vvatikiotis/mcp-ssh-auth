@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { connectVm1, fakePass, startApiFixture } from "./api-server.ts";
+import { connectExampleHost4, fakePass, startApiFixture } from "./api-server.ts";
 import { type Fixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
@@ -91,7 +91,7 @@ afterEach(async () => {
 });
 
 const profile = (name: string, baseUrl: string, caFile?: string) =>
-  `  ${name}:\n    host: vm1\n    base_url: ${baseUrl}\n    auth: { type: bearer, entry: api/${name} }\n    deny_paths: []\n` +
+  `  ${name}:\n    host: example-host-4\n    base_url: ${baseUrl}\n    auth: { type: bearer, entry: api/${name} }\n    deny_paths: []\n` +
   (caFile === undefined ? "" : `    ca_file: ${caFile}\n`);
 
 /** Start the MCP server with `api` (indented under `api:`); `files` runs with the config file's folder first. */
@@ -103,7 +103,7 @@ const start = async (api: string, files?: (configDir: string) => Promise<void>) 
       await files?.(configDir);
     },
   });
-  await connectVm1(fixture, sshd);
+  await connectExampleHost4(fixture, sshd);
   return { f: fixture, pass };
 };
 

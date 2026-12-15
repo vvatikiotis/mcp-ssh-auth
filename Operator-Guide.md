@@ -21,13 +21,13 @@ The MCP server takes each Host's address, port, Login user and Route from `~/.ss
 Set `User` in the Host's own block or in a `Host *` block. Without one, ssh would log in as the local username, so the MCP server refuses the Host:
 
 ```text
-~/.ssh/config sets no User for 'egov-ldap1'. Not connecting: ssh would fall back to the local username 'vassilis'. The Operator adds 'User <name>' to its Host block.
+~/.ssh/config sets no User for 'example-host'. Not connecting: ssh would fall back to the local username 'example-user'. The Operator adds 'User <name>' to its Host block.
 ```
 
 ```sshconfig
-Host egov-ldap1
-  HostName 10.1.2.3
-  User egov
+Host example-host
+  HostName 192.0.2.10
+  User example-user
 ```
 
 ### Key-only Hosts
@@ -35,15 +35,15 @@ Host egov-ldap1
 A Host whose own block sets `IdentityFile` is key-only: password login is off, and its `pass` entry is never read for login. An `IdentityFile` in a `Host *` block does not count. Every other Host tries keys first, then the password from its `pass` entry, if it has one (SPEC.md, "Reading Credentials").
 
 ```sshconfig
-Host egov-sys-VM-8
-  HostName 10.1.2.8
-  User egov
-  IdentityFile ~/.ssh/id_vm8
+Host example-host-2
+  HostName 192.0.2.12
+  User example-user
+  IdentityFile ~/.ssh/id_example-host-2
 ```
 
 ### `Keyword=value` lines
 
-ssh accepts `=` between a keyword and its value, with or without spaces around it. So does the MCP server: `Host=vm8`, `User = egov` and `IdentityFile= ~/.ssh/id_vm8` read the same as the forms with spaces only.
+ssh accepts `=` between a keyword and its value, with or without spaces around it. So does the MCP server: `Host=example-host-2`, `User = example-user` and `IdentityFile= ~/.ssh/id_example-host-2` read the same as the forms with spaces only.
 
 ### New host keys
 
@@ -57,7 +57,7 @@ Accepted:
 
 | `Include` argument | Example |
 |---|---|
-| A plain path to a file. A relative path is in `~/.ssh`. | `Include hosts/egov.conf`, `Include ~/.ssh/hosts/egov.conf`, `Include /Users/vassilis/ssh/egov.conf` |
+| A plain path to a file. A relative path is in `~/.ssh`. | `Include hosts/example-user.conf`, `Include ~/.ssh/hosts/example-user.conf`, `Include /Users/example-user/ssh/example-user.conf` |
 | A glob in the last part of the path, of ASCII letters, digits, `.`, `_`, `-`, `*`, `?` and bracket sets that list ASCII letters and digits | `Include conf.d/*.conf`, `Include conf.d/host-[ab]?.conf` |
 | A path with `%` tokens, environment variables (`${…}`) or `~user`. The MCP server does not expand these; it relies on ssh's list. | `Include ~/.ssh/%h.conf` |
 
@@ -65,7 +65,7 @@ Refused, and what to write instead:
 
 | Refused | Example | Write instead |
 |---|---|---|
-| A `..` path part | `Include ../shared/config` | The absolute path: `Include /Users/vassilis/shared/config` |
+| A `..` path part | `Include ../shared/config` | The absolute path: `Include /Users/example-user/shared/config` |
 | A backslash | `Include conf.d/a\*.conf` | Rename the file so it needs no backslash |
 | A glob character outside the last path part | `Include */config` | One plain path per file, or move the files into one folder: `Include conf.d/*.conf` |
 | A trailing `/` | `Include conf.d/*/` | Name files, not folders |
@@ -78,7 +78,7 @@ Refused, and what to write instead:
 | A `[` with no closing `]`, or a `/` inside a bracket set | `Include conf.d/[a.conf` | Rename the file, or use a plain path |
 | A plain path that names a folder, or a glob that matches one (links followed) | `Include conf.d` | Name the files: `Include conf.d/*.conf`, and keep folders out of the names the glob matches |
 | A glob matched in a folder holding a name outside ASCII (an accented letter, or a name that is not valid UTF-8) | `Include conf.d/*.conf` with `conf.d/café.conf` present | Rename or move that file, even if the glob does not match it |
-| A path starting with `~`, or relative, when `$HOME` is not the home folder of the Operator's account (ssh builds differ in which one they use) | `Include hosts/egov.conf` with `HOME=/tmp/h` | The absolute path, or start the harness with `HOME` set to the account's home folder |
+| A path starting with `~`, or relative, when `$HOME` is not the home folder of the Operator's account (ssh builds differ in which one they use) | `Include hosts/example-user.conf` with `HOME=/tmp/h` | The absolute path, or start the harness with `HOME` set to the account's home folder |
 
 ### Error messages
 

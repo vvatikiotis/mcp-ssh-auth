@@ -26,8 +26,8 @@ Verified on 2026-12-14 on Linux (Ubuntu, OpenSSH 10.2), branch `review/open-limi
 ### Platform and Operators
 
 - Version 1 runs on macOS only.
-- Each **Operator** installs the MCP server on their own machine. The Operators are Vassilis, who uses it from pi and Claude Code, and a few colleagues, who use it from Claude Code only. Vassilis is the only Operator who uses pi.
-- The colleagues run Linux and Windows, so they start using it in the next version (see "Linux and Windows" under "Proposed").
+- Each **Operator** installs the MCP server on their own machine. One **Operator** uses it from pi and Claude Code; the other **Operators** use it from Claude Code only.
+- The other **Operators** run Linux and Windows, so they start using it in the next version (see "Linux and Windows" under "Proposed").
 
 ### Process and lifetime
 
@@ -60,17 +60,17 @@ See ADR 0002.
 - The MCP server reads `~/.config/ssh-secrets-mcp/config.yaml`, and every `ca_file` it names, once, at start. **Given** one of them changes while the MCP server runs **Then** nothing changes until the MCP server restarts.
 - The file holds the **Allowlist**, the API profiles, and the optional `pass_store`, `pass_path` and `gpg_path` (see "Reading Credentials"). Only the Operator edits it (see "Harness setup").
 - **Given** the file is missing, is not valid YAML, its `hosts:` section is bad, or `pass_store`, `pass_path` or `gpg_path` is set but bad (not absolute, missing, or for `pass_path` and `gpg_path` not executable) **Then** the MCP server still starts, and every tool call fails with one error naming the file, the field (if any) and the problem, ending "Fix the file and restart the MCP server." Only the first problem found is reported.
-  Example: "/Users/vassilis/.config/ssh-secrets-mcp/config.yaml: hosts.egov-ldap1.sudo: missing. Fix the file and restart the MCP server."
+  Example: "/Users/example-user/.config/ssh-secrets-mcp/config.yaml: hosts.example-host.sudo: missing. Fix the file and restart the MCP server."
 - **Given** the file has a key the MCP server does not know, at the top level or in a Host entry (for example a typo such as `pass_stor`) **Then** that is a bad file, as above; it is never ignored.
 - **Given** an Allowlist alias that does not match `^[A-Za-z0-9_][A-Za-z0-9._-]*$` (it starts with `-`, or holds a wildcard, `@` or a space) **Then** the `hosts:` section is bad.
 - **Given** the `hosts:` section is good but an API profile is bad (an unknown `auth.type`, a missing or wrong field, a `host` not in the Allowlist, a `ca_file` on an `http` base URL, or a `ca_file` outside `~/.config/ssh-secrets-mcp/`, missing, unreadable or not a valid PEM certificate) **Then** the SSH tools and the other API profiles work as usual, and every call on that profile fails with an error naming the profile, the field and the problem.
-  Example: "API profile 'vm8-app' is not usable: /Users/vassilis/.config/ssh-secrets-mcp/config.yaml: api.vm8-app.auth.name: 'Authorization' is not allowed for type header. Fix the file and restart the MCP server."
+  Example: "API profile 'example-host-2-app' is not usable: /Users/example-user/.config/ssh-secrets-mcp/config.yaml: api.example-host-2-app.auth.name: 'Authorization' is not allowed for type header. Fix the file and restart the MCP server."
 - Allowlist entry: the alias, and whether sudo is allowed on it (`sudo`, required; a missing `sudo` makes the `hosts:` section bad). Example:
 
   ```yaml
   hosts:
-    egov-sys-VM-8: { sudo: true }
-    egov-ldap1: { sudo: false }
+    example-host-2: { sudo: true }
+    example-host: { sudo: false }
   ```
 
 - The Allowlist does not hold the address or **Route**. These come from `~/.ssh/config` (through `ssh -G`); see "Connecting".
@@ -87,17 +87,17 @@ See ADR 0002.
   - **Given** an accepted glob matches a folder, or a plain path names one (links followed) **Then** the check fails the same way: ssh may read a folder differently on another platform.
   - OpenSSH 10.2 expands `~`, and a path relative to `~/.ssh`, under `$HOME`; other ssh builds use the home folder of the Operator's account instead. **Given** `$HOME` differs from that home folder, and an `Include` argument starts with `~` or is relative **Then** the check fails the same way, naming both folders.
   - An `Include` argument with `%` tokens, environment variables (`${…}`) or `~user` gets no check of its own: ssh's report covers it while its debug output keeps its format, and the rule above covers a change of format.
-- ssh accepts `=` between a keyword and its value, with or without spaces around it. **Given** a `Host`, `Match`, `User` or `IdentityFile` line in that form (`Host=vm8`, `User = egov`, `IdentityFile= ~/.ssh/id_vm8`) **Then** the check reads it as the same line written with spaces only.
-  Example: `Host=vm8` followed by `IdentityFile=~/.ssh/id_vm8`: `ssh_hosts` reports vm8 as key-only, and `ssh_connect` does not offer a password.
-  Example: `Host=vm8` followed by `User=egov`: vm8 has an explicit `User`.
+- ssh accepts `=` between a keyword and its value, with or without spaces around it. **Given** a `Host`, `Match`, `User` or `IdentityFile` line in that form (`Host=example-host-2`, `User = example-user`, `IdentityFile= ~/.ssh/id_example-host-2`) **Then** the check reads it as the same line written with spaces only.
+  Example: `Host=example-host-2` followed by `IdentityFile=~/.ssh/id_example-host-2`: `ssh_hosts` reports example-host-2 as key-only, and `ssh_connect` does not offer a password.
+  Example: `Host=example-host-2` followed by `User=example-user`: example-host-2 has an explicit `User`.
 - API profile entry: the Host it is reached from, the base URL as seen from that Host, the authentication method, the `pass` entry of its Credential, a list of blocked paths (`deny_paths`, required; `[]` when nothing is blocked, and a missing key makes the profile bad), and for `https` only an optional `ca_file` (see "Calling a REST API"). Example:
 
   ```yaml
   api:
-    vm8-app:
-      host: egov-sys-VM-8                # must be in the Allowlist
+    example-host-2-app:
+      host: example-host-2                # must be in the Allowlist
       base_url: http://localhost:8080
-      auth: { type: bearer, entry: egov/egov-sys-VM-8/api/vm8-app }
+      auth: { type: bearer, entry: example-user/example-host-2/api/example-host-2-app }
       deny_paths: ["/admin/secrets/**"]
   ```
 
@@ -105,14 +105,14 @@ See ADR 0002.
 
   ```yaml
   api:
-    vm8-keycloak:
-      host: egov-sys-VM-8
+    example-host-2-keycloak:
+      host: example-host-2
       base_url: http://localhost:8080
       auth:
         type: client_credentials
         token_path: /realms/master/protocol/openid-connect/token
         client_id: ssh-secrets-mcp
-        entry: egov/egov-sys-VM-8/api/vm8-keycloak
+        entry: example-user/example-host-2/api/example-host-2-keycloak
       deny_paths: ["/admin/realms/*/clients/*/client-secret"]
   ```
 
@@ -126,7 +126,7 @@ See ADR 0002.
 - `pass` has no terminal, so gpg-agent can ask for the gpg passphrase only through a GUI pinentry: `pinentry-mac`, set as `pinentry-program` in `~/.gnupg/gpg-agent.conf`. **Given** gpg-agent uses a terminal pinentry (`pinentry-tty`, `pinentry-curses`) **Then** reading an entry fails at once with an error saying a GUI pinentry is required, rather than waiting for the timeout.
 - Finding `pass` and `gpg`: the MCP server takes the first one found in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, in that order; it never uses the Operator's `PATH`. The optional config keys `pass_path` and `gpg_path` (absolute paths) replace the search. `gpg` is used only by `pass`, which runs it by name from the fixed `PATH`, and prefers any `gpg2` it finds there over `gpg`. The fixed `PATH` therefore starts with a private folder of the MCP server, inside its subfolder of the control socket folder, in which `gpg` and `gpg2` both lead to the chosen `gpg` (`gpg_path`, or else the first one found). **Given** a `gpg2` from another install in a folder on the fixed `PATH` **Then** `pass` still runs the chosen `gpg`. **Given** `pass` or `gpg` is not found **Then** every tool that needs a Credential fails, naming the folders searched.
 - **Given** an entry whose first line is empty **Then** the call fails with an error naming the entry; nothing is sent.
-- The SSH/sudo entry of a Host is any entry in the `pass` store whose name is `<alias>/<login-user>` or ends with `/<alias>/<login-user>` (for example `egov-sys-VM-8/egov` or `egov/egov-sys-VM-8/egov`). **Given** two or more such entries **Then** the call fails with "ambiguous", listing them. **Given** none **Then** login uses keys only, and sudo is unavailable.
+- The SSH/sudo entry of a Host is any entry in the `pass` store whose name is `<alias>/<login-user>` or ends with `/<alias>/<login-user>` (for example `example-host-2/example-user` or `example-user/example-host-2/example-user`). **Given** two or more such entries **Then** the call fails with "ambiguous", listing them. **Given** none **Then** login uses keys only, and sudo is unavailable.
 - An API profile names its entry explicitly in the config file.
 - Reading an entry times out after 60 s and is cancelled when the tool call is aborted. That time is never counted in a tool's own timeout.
 
@@ -173,7 +173,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - **Given** `host` is not in the Allowlist **Then** `ssh_connect` fails with "'<host>' is not in the Allowlist", without connecting.
 - **Given** `~/.ssh/config` sets no `User` for the alias **Then** it fails and says so. It never falls back to the local username.
 - **Given** `address` differs from `hostname:port` of `ssh -G`, or `via` differs from its `ProxyJump`/`ProxyCommand` (including one given and the other absent) **Then** it fails, naming both values, without connecting.
-  Example: config `HostName 10.1.2.3`, call `ssh_connect(host: "egov-sys-VM-8", address: "10.1.2.3:22")` connects; `address: "10.1.2.4:22"` fails.
+  Example: config `HostName 192.0.2.10`, call `ssh_connect(host: "example-host-2", address: "192.0.2.10:22")` connects; `address: "192.0.2.11:22"` fails.
 - **Given** the values match **Then** the MCP server opens one master connection for that Host and Login user. Login, password delivery and host key rules:
   - Key-only Host (its own `Host` block sets `IdentityFile`): password and keyboard-interactive login are off; `pass` is not read for login.
   - Other Hosts: keys first; the entry is read only if the Host asks for a password; one password attempt.
@@ -265,7 +265,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 #### Path checks
 
 - **Given** `path` does not start with `/`, or contains a control character (including a newline) or a space **Then** the call fails without sending anything.
-  Example: `"/users\noutput = /home/egov/.ssh/authorized_keys"` is refused.
+  Example: `"/users\noutput = /home/example-user/.ssh/authorized_keys"` is refused.
   Example: `"@evil.example/"` is refused. Without the leading `/` it would make `http://localhost:8080@evil.example/` and send the request to another host; that is why the leading `/` is required.
 - After the URL is built, its scheme, host and port must equal those of `base_url`; otherwise the call fails without sending anything. This is a backstop: once `path` starts with `/`, no known input changes the host.
 - The MCP server normalises `path` before matching `deny_paths`, and sends the normalised path: it turns each `\` into `/`, merges repeated `/`, and resolves `..` and percent-encoded dots. Many web servers treat `\` and `//` as `/`, so without this a path could get past `deny_paths` and still reach what they block.
@@ -291,7 +291,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
   - `client_credentials`: the client secret, `base64(urlencode(client_id):urlencode(secret))`, and the Access token.
 - The check covers the response body and the error text, of both the token response and the API response. A successful token response never reaches the agent; a failed one does only if it passes the check.
 - The truncation rule of "Withheld output" applies to every form.
-- **Given** a response leaked a Credential or Access token **Then** the call fails as in "Withheld output", and that API profile is blocked until the MCP server process restarts. Every later call on it fails, for example: "API profile 'vm8-keycloak' is blocked after a leaked Credential or Access token, until the MCP server restarts." The SSH Connection stays open, and other profiles are not affected.
+- **Given** a response leaked a Credential or Access token **Then** the call fails as in "Withheld output", and that API profile is blocked until the MCP server process restarts. Every later call on it fails, for example: "API profile 'example-host-2-keycloak' is blocked after a leaked Credential or Access token, until the MCP server restarts." The SSH Connection stays open, and other profiles are not affected.
 
 ### Withheld output
 
@@ -362,7 +362,7 @@ None.
 
 ### Linux and Windows
 
-Local support for Claude Code on Linux and Windows, for colleagues, planned for the next version. Its design must revisit:
+Local support for Claude Code on Linux and Windows, for the other **Operators**, planned for the next version. Its design must revisit:
 
 - the sandbox: bubblewrap on Linux; on Windows, whether Claude Code has one;
 - the control socket folder and its path length limit;

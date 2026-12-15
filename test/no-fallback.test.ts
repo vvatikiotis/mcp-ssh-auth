@@ -43,12 +43,12 @@ describe.each([
 ])("a remote command through a missing master, on %s", (_name, extra) => {
   test("fails without connecting to the Host or a jump host", async () => {
     const config = join(dir, `ssh_config_${Math.random().toString(36).slice(2)}`);
-    await writeFile(config, sshd.hostBlock("jump") + sshd.hostBlock("vm1", { extra: extra.replace("CONFIG", config) }));
+    await writeFile(config, sshd.hostBlock("jump") + sshd.hostBlock("example-host-4", { extra: extra.replace("CONFIG", config) }));
     const before = await seen();
     const result = await Effect.runPromise(
       runProcess(
         SSH_BIN,
-        remoteArgs({ configFile: config, controlPath: join(dir, "no-such-socket"), loginUser: sshd.user, alias: "vm1" }, "echo ran"),
+        remoteArgs({ configFile: config, controlPath: join(dir, "no-such-socket"), loginUser: sshd.user, alias: "example-host-4" }, "echo ran"),
         { env: sshEnv(), timeoutMs: 15_000 },
       ),
     );

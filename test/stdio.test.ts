@@ -210,8 +210,8 @@ describe("Connections of an MCP server process that was killed", () => {
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-test-"));
     await mkdir(join(dir, "password-store"));
-    await writeFile(join(dir, "config.yaml"), "hosts:\n  vm1: { sudo: false }\n");
-    await writeFile(join(dir, "ssh_config"), sshd.hostBlock("vm1"));
+    await writeFile(join(dir, "config.yaml"), "hosts:\n  example-host-4: { sudo: false }\n");
+    await writeFile(join(dir, "ssh_config"), sshd.hostBlock("example-host-4"));
     options = {
       configFile: join(dir, "config.yaml"),
       sshConfigFile: join(dir, "ssh_config"),
@@ -232,15 +232,15 @@ describe("Connections of an MCP server process that was killed", () => {
 
   const startServer = () => spawnServer([testServer, JSON.stringify(options)], process.env);
 
-  /** Start an MCP server process and open a Connection to vm1; returns it with its subfolder and control socket. */
+  /** Start an MCP server process and open a Connection to example-host-4; returns it with its subfolder and control socket. */
   const startConnected = async () => {
     const before = new Set(await readdir(options.controlDir));
     const server = await startServer();
     const connected = await server.request("tools/call", {
       name: "ssh_connect",
-      arguments: { host: "vm1", address: sshd.address },
+      arguments: { host: "example-host-4", address: sshd.address },
     });
-    expect(connected.result).toMatchObject({ content: [{ type: "text", text: expect.stringMatching(/^Connected to 'vm1'/) }] });
+    expect(connected.result).toMatchObject({ content: [{ type: "text", text: expect.stringMatching(/^Connected to 'example-host-4'/) }] });
     const [name] = (await readdir(options.controlDir)).filter((n) => !before.has(n));
     const subfolder = join(options.controlDir, name!);
     const sockets = (await readdir(subfolder)).filter((n) => n !== ALIVE_SOCKET);
@@ -288,7 +288,7 @@ describe("Connections of an MCP server process that was killed", () => {
     const first = await startConnected();
     await startServer();
     expect(masterAnswers(first.socket)).toBe(true);
-    const ran = await first.request("tools/call", { name: "ssh_run", arguments: { host: "vm1", command: "echo still here" } });
+    const ran = await first.request("tools/call", { name: "ssh_run", arguments: { host: "example-host-4", command: "echo still here" } });
     expect(ran.result).toEqual({ content: [{ type: "text", text: "still here\n[exit 0]" }] });
     expect((await readdir(options.controlDir)).length).toBe(2);
   });

@@ -13,7 +13,7 @@ export interface FixtureOptions {
   readonly config: string | null;
   /** Contents of the ssh config file that `ssh -G` reads. */
   readonly sshConfig?: string;
-  /** Names of entries in the `pass` store, e.g. `egov/vm8/egov`. */
+  /** Names of entries in the `pass` store, e.g. `example-user/example-host-2/example-user`. */
   readonly passEntries?: ReadonlyArray<string>;
   /** Runs before the MCP server starts, with the paths it will use (`configDir`: the config file's folder). */
   readonly beforeStart?: (paths: { readonly controlDir: string; readonly configDir: string }) => Promise<void>;

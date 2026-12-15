@@ -24,7 +24,7 @@ describe("what path may hold", () => {
 
   test("a control character (including a newline) or a space, anywhere in path or its query, is refused", () => {
     const reason = "path must not contain a control character or a space.";
-    expect(refusedBy("/users\noutput = /home/egov/.ssh/authorized_keys")).toBe(reason); // spec example
+    expect(refusedBy("/users\noutput = /home/example-user/.ssh/authorized_keys")).toBe(reason); // spec example
     for (const path of ["/a b", "/a?q=x y", "/a\tb", "/a\rb", "/a\u0000", "/a\u007f", "/a\u0085"]) {
       expect(refusedBy(path), JSON.stringify(path)).toBe(reason);
     }

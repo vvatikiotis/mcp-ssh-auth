@@ -81,19 +81,19 @@ export async function fakePass(dir: string, output: string) {
 }
 
 /**
- * An MCP server whose Allowlist holds `vm1` (the test sshd), whose `pass` is `passPath`, and whose `api:` section is
+ * An MCP server whose Allowlist holds `example-host-4` (the test sshd), whose `pass` is `passPath`, and whose `api:` section is
  * `api` (indented under it). Not connected yet.
  */
 export const startApiFixture = (sshd: TestSshd, passPath: string, api: string, options: Partial<FixtureOptions> = {}) =>
   startFixture({
-    config: `hosts:\n  vm1: { sudo: false }\npass_path: ${passPath}\napi:\n${api}`,
-    sshConfig: sshd.hostBlock("vm1"),
+    config: `hosts:\n  example-host-4: { sudo: false }\npass_path: ${passPath}\napi:\n${api}`,
+    sshConfig: sshd.hostBlock("example-host-4"),
     gpgAgentConf: GUI_PINENTRY,
     ...options,
   });
 
-/** Open the Connection to `vm1`. */
-export const connectVm1 = async (f: Fixture, sshd: TestSshd) => {
-  const connected = await f.callTool("ssh_connect", { host: "vm1", address: sshd.address });
-  expect(textOf(connected)).toMatch(/^Connected to 'vm1'/);
+/** Open the Connection to `example-host-4`. */
+export const connectExampleHost4 = async (f: Fixture, sshd: TestSshd) => {
+  const connected = await f.callTool("ssh_connect", { host: "example-host-4", address: sshd.address });
+  expect(textOf(connected)).toMatch(/^Connected to 'example-host-4'/);
 };
