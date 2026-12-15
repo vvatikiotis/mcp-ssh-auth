@@ -1,6 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
@@ -125,6 +126,75 @@ describe("MCP server over stdio", () => {
     const code = await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve("still running"), 3000))]);
     expect(code).toBe(0);
   });
+});
+
+describe("a home folder the MCP server does not start in", () => {
+  let refusedHome: string;
+  afterEach(async () => {
+    await rm(refusedHome, { recursive: true, force: true });
+  });
+
+  /** Whether a process answers on this alive socket. */
+  const aliveAnswers = (socket: string) =>
+    new Promise<boolean>((resolve) => {
+      const conn = connect(socket);
+      conn.on("connect", () => {
+        conn.destroy();
+        resolve(true);
+      });
+      conn.on("error", () => resolve(false));
+    });
+
+  /**
+   * Start `src/main.ts` with HOME set to `home`, send it an MCP `initialize`, and wait for it to exit. HOME is a
+   * temporary folder, so no real config file is read. The control socket folder is the real one; only its entries are
+   * read, before and after: subfolders that appeared meanwhile and that no running process answers on were left by
+   * this process (a running MCP server of another test run answers on its own).
+   */
+  const runWithHome = async (home: string) => {
+    const controlDir = controlDirPath(process.getuid?.() ?? -1);
+    const before = new Set(await readdir(controlDir).catch(() => []));
+    const proc = spawn(process.execPath, [main], { env: { ...process.env, HOME: home }, stdio: "pipe" });
+    children.push(proc);
+    let stdout = "";
+    let stderr = "";
+    proc.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    proc.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    proc.stdin.on("error", () => {});
+    const exited = new Promise<number | null>((resolve) => proc.on("close", (code) => resolve(code)));
+    const initialize = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } },
+    };
+    proc.stdin.write(`${JSON.stringify(initialize)}\n`);
+    const code = await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve("still running"), 5000))]);
+    const appeared = (await readdir(controlDir).catch(() => [])).filter((name) => !before.has(name));
+    const left: string[] = [];
+    for (const name of appeared) {
+      if (!(await aliveAnswers(join(controlDir, name, ALIVE_SOCKET)))) left.push(name);
+    }
+    return { code, stdout, stderr, left };
+  };
+
+  test.each([
+    ["[", "a glob character", "ssh-secrets-mcp-test-home[x]-"],
+    ["é", "a character outside ASCII", "ssh-secrets-mcp-test-josé-"],
+  ])(
+    "a HOME holding '%s' (%s): the MCP server writes one error to stderr and exits",
+    async (char, what, prefix) => {
+      refusedHome = await mkdtemp(join(tmpdir(), prefix));
+      const { code, stdout, stderr, left } = await runWithHome(refusedHome);
+      expect(code).not.toBe("still running");
+      expect(code).not.toBe(0);
+      expect(stderr).toBe(
+        `ssh-secrets-mcp cannot run with the home folder ${refusedHome}: its path holds '${char}', ${what}, which ssh may expand differently from platform to platform.\n`,
+      );
+      expect(stdout).toBe("");
+      expect(left).toEqual([]);
+    },
+  );
 });
 
 describe("Connections of an MCP server process that was killed", () => {

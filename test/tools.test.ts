@@ -574,27 +574,6 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       });
     });
 
-    test.each(["conf.d/*.conf", "~/conf.d/*.conf"])(
-      "a glob under a home folder holding a [ fails the check (%s)",
-      async (arg) => {
-        const home = join(inc, "home[x]");
-        await files({ "home[x]/.ssh/conf.d/a.conf": "", "home[x]/conf.d/a.conf": "" });
-        await withAccountHome(home, async () => {
-          const entry = await listVm8(`${vm8}  User ${me}\n  Include ${arg}\n`);
-          const reason = `a glob expanded under the home folder ${home}, whose path holds *, ?, [, a backslash or a character outside ASCII`;
-          expect(entry?.problem).toBe(mayDiffer(arg, reason, join(fixture!.dir, "ssh_config"), 4));
-        });
-      },
-    );
-
-    test("a plain path, or an absolute glob, is checked as usual under a home folder holding a [", async () => {
-      await withAccountHome(join(inc, "home[x]"), async () => {
-        const entry = await listVm8(`${vm8}  User ${me}\n  Include missing.conf ~/missing.conf ${inc}/*.conf\n`);
-        expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
-        expect(entry).not.toHaveProperty("problem");
-      });
-    });
-
     test.each([
       ["a folder", async () => files({ "conf.d/a.conf": "", "conf.d/sub/x.conf": "" })],
       [
