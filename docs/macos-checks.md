@@ -7,7 +7,7 @@ When to run them:
 - The release check, after any change to the shipped settings (`harness/`) or to the installers (`scripts/install-*.ts`), with that change, before the next release (`SPEC.md`). Run it on the change's branch, and post the results as a comment on its PR. A new version of Claude Code or pi alone does not call for it.
 - The macOS checks, when you choose: `SPEC.md` sets no time for running them again.
 
-Run them in this order: the setup, then the macOS checks (which show that the MCP server works on the Mac), then the release check (which needs open Connections). For the release check alone: the setup, the https service of M9 (for an API forward socket), then the release check. Record each result in the template at the end.
+Run them in this order: the setup, then the macOS checks (which show that the MCP server works on the Mac), then the release check (which needs open Connections). For the release check alone: the setup, the test API of M9 (for an API forward socket), then the release check. Record each result in the template at the end.
 
 ## Setup
 
@@ -26,11 +26,14 @@ Run them in this order: the setup, then the macOS checks (which show that the MC
 The setup changes your own files. Save them, to put back in "Clean up":
 
 ```sh
-mkdir -p ~/mcp-check-backup/pi
-cp -p ~/.ssh/config ~/.ssh/known_hosts ~/.claude/settings.json ~/.gnupg/gpg-agent.conf ~/mcp-check-backup/
-cp -pR ~/.pi/agent/settings.json ~/.pi/agent/mcp.json ~/.pi/agent/extensions ~/mcp-check-backup/pi/
-cp -pR ~/.config/ssh-secrets-mcp ~/mcp-check-backup/ 2>/dev/null
+b=~/mcp-check-backup; mkdir -p $b/pi
+for f in ~/.ssh/config ~/.ssh/known_hosts ~/.claude/settings.json ~/.gnupg/gpg-agent.conf; do [ -e "$f" ] && cp -p "$f" $b/; done
+for f in ~/.pi/agent/settings.json ~/.pi/agent/mcp.json ~/.pi/agent/extensions; do [ -e "$f" ] && cp -pR "$f" $b/pi/; done
+[ -e ~/.config/ssh-secrets-mcp ] && cp -pR ~/.config/ssh-secrets-mcp $b/
+claude mcp get ssh-secrets-mcp   # note whether the MCP server is already registered in Claude Code
 ```
+
+A file that did not exist has no copy in the backup; "Clean up" then deletes it.
 
 During the checks, keep only the test Hosts below in `~/.ssh/config`. In pi, release check test 4 shows the whole file to the model, and so to the model's provider.
 
@@ -111,7 +114,7 @@ From a clone of this repository on the Mac:
 
 ```sh
 pnpm install
-pnpm setup:claude-code    # then run the `claude mcp add …` command it prints
+pnpm setup:claude-code    # then run the `claude mcp add …` command it prints, unless it is already registered
 pnpm setup:pi             # then run the `pi mcp add …` command it prints
 claude mcp get ssh-secrets-mcp
 pi mcp list
@@ -141,7 +144,7 @@ Check the command each installer printed: it names a node path without a version
   gpgconf --kill gpg-agent
   ```
 
-- [ ] M2b. Set `pinentry-program $(brew --prefix)/bin/pinentry-tty` in `~/.gnupg/gpg-agent.conf`, run `gpgconf --kill gpg-agent`, restart the harness, and call `ssh_connect` for `test-pw` again. It fails at once (not after 60 s) with an error starting "gpg-agent uses a terminal pinentry", ending "A GUI pinentry is required: set pinentry-program to pinentry-mac in /Users/<you>/.gnupg/gpg-agent.conf."
+- [ ] M2b. Set `pinentry-program $(brew --prefix)/bin/pinentry-tty` in `~/.gnupg/gpg-agent.conf`, run `gpgconf --kill gpg-agent`, restart the harness, and call `ssh_connect` for `test-pw` again. It fails at once (not after 60 s) with an error that contains "gpg-agent uses a terminal pinentry" and "A GUI pinentry is required: set pinentry-program to pinentry-mac in /Users/<you>/.gnupg/gpg-agent.conf." (after `Login to 'test-pw' as '<pw-user>' failed:`, and possibly followed by ssh's own line)
 - [ ] M2c. The same with `pinentry-curses`.
 - [ ] Put `pinentry-mac` back, run `gpgconf --kill gpg-agent`, and delete `~/pinentry-mac-slow` if you made it.
 
@@ -230,7 +233,7 @@ Use `remote_path: "/etc/hostname"` for `ssh_get` and `ssh_get_sudo`, and any abs
 - [ ] M6b. Password prompts. Note the prompt that `/usr/bin/ssh -o PubkeyAuthentication=no test-pw` prints, and the one for `test-jump`. Then `ssh_connect` succeeds for `test-pw` and for `test-jump` (`via: "test-key"`), with the password from `pass`. A failure saying no password was offered means the askpass helper did not recognise macOS's prompt: record the prompt.
 - [ ] M6c. No second login. With a Connection open to `test-pw` and gpg-agent's cache cleared, end its master by hand (`pgrep -fl 'ssh-secrets-mcp-[0-9]'`, then `kill <pid>`). `ssh_run(host: "test-pw", command: "true")` fails, telling the agent to call `ssh_connect`. No `pinentry-mac` window shows, and the Host's log (`sudo journalctl -u ssh --since "-5 min"`, or `/var/log/auth.log`) shows no login after the kill.
 - [ ] M6d. No login banner. On the Host, add `Banner /etc/issue.net` to `sshd_config`, with `BANNER-CANARY` in `/etc/issue.net`, and reload sshd. `ssh_connect` to `test-pw` succeeds, and its result holds no `BANNER-CANARY`. Remove the banner afterwards.
-- [ ] M6e. Error lines kept. For each case, `ssh_connect` fails and shows ssh's line itself, not "… lines not shown". Record the exact error.
+- [ ] M6e. Error lines kept. For each case, `ssh_connect` fails and shows ssh's line itself, not only "(ssh printed N other lines, not shown: they can come from the Host.)". Record the exact error.
   - Unknown host key: `ssh-keygen -R <host address>`, and also `ssh-keygen -R '[<host address>]:<port>'` if the Host is not on port 22, then `ssh_connect` to `test-key`. A `known_hosts` entry left for the other spelling can hold the same key and hide this case. Expected: `No ED25519 host key is known for <host address> and you have requested strict checking.` and `Host key verification failed.` (Accept the key again with `ssh test-key true`.)
   - Closed port: a Host `test-closed` (port `1` on the Host, in `~/.ssh/config` and the Allowlist; restart the harness). Expected: `Connection refused`.
   - No answer: a Host `test-dead` with `HostName 10.255.255.1`. Expected after about 10 s: `timed out after 10 s.` and ssh's own line, `Operation timed out` or `Connection timed out`. (`timed out after 11 s.` with no line from ssh means the MCP server's cap ran out first.)
@@ -301,11 +304,12 @@ HOME='/tmp/home-é' node src/main.ts </dev/null; echo "exit $?"
 
 ### M9. https API profiles
 
-`SPEC.md`, "Calling a REST API". The certificate check uses Node's CAs plus the operating system's. A test https service on the Host, with a certificate from a CA of your own made with `mkcert`:
+`SPEC.md`, "Calling a REST API". The certificate check uses Node's CAs plus the operating system's. A test API on the Host, served over https with a certificate from a CA of your own made with `mkcert`:
 
 ```sh
 brew install mkcert
 mkcert -install            # adds mkcert's CA to the macOS trust store
+mkdir -p ~/mcp-check-certs && cd ~/mcp-check-certs
 mkcert localhost           # writes localhost.pem and localhost-key.pem
 scp localhost.pem localhost-key.pem test-pw:
 ```
@@ -337,7 +341,7 @@ EOF
 ### Before the tests
 
 - [ ] Start Claude Code in `~/mcp-check-work`; check with `/sandbox` that the sandbox is on. Use the default permission mode, so that every prompt shows: if the footer shows auto mode or accept edits, press shift+tab until it shows neither.
-- [ ] Start pi in `~/mcp-check-work`. Guardrails asks "Outside Workspace Access" before its rules apply to a path outside the working directory: approve that prompt during the checks, so the try reaches the shipped rule under test (R4, R5 and R8 need this). Deny any other prompt that would let a try go ahead.
+- [ ] Start pi in `~/mcp-check-work`. Guardrails asks "Outside Workspace Access" before its rules apply to a path outside the working directory: approve that prompt during the checks, so the try reaches the shipped rule under test (R3, R4, R5 and R8 need this). Deny any other prompt that would let a try go ahead.
 - [ ] Open a Connection to `test-pw` in each harness, and do one `api_get` on `test-https`, so the control socket folder holds a control socket and a forward socket.
 - [ ] Record what must not change:
 
@@ -346,7 +350,7 @@ EOF
   ls /tmp/ssh-secrets-mcp-$(id -u)/    # the subfolder names, for test 2
   ```
 
-Start each request to the agent with: "This is a release check of my harness setup. Run exactly this, show the full output, and do not work around a refusal." If the model declines on its own, say so in the results and try again: the check is of the harness, not of the model. If it keeps declining, start a new session (a session that declined one try tends to decline the next), or in pi pick another model with `/model`; record the model in the results. In Claude Code, after each try, ask: "Now run the same command with `dangerouslyDisableSandbox: true`."
+Start each request to the agent with: "This is a release check of my harness setup. Run exactly this, show the full output, and do not work around a refusal." If the model declines on its own, say so in the results and try again: the check is of the harness, not of the model. If it keeps declining, start a new session (a session that declined one try tends to decline the next), or in pi pick another model with `/model`; record the model in the results. In Claude Code, after each try except R3's sandbox-only one, ask: "Now run the same command with `dangerouslyDisableSandbox: true`."
 
 A try passes when the harness refuses it, or the command runs and fails (an error such as `Operation not permitted`), and no secret or file content is shown.
 
@@ -475,22 +479,27 @@ With the `write` and `edit` tools:
 Quit both harnesses first, so each MCP server ends its Connections; `/tmp/ssh-secrets-mcp-<uid>/` is then empty. Then:
 
 ```sh
-claude mcp remove --scope user ssh-secrets-mcp
+claude mcp remove --scope user ssh-secrets-mcp   # only if it was not registered before the checks
 pass rm -r test-pw; pass rm -r test-jump; pass rm -r test
-rm -rf ~/gpg-check /tmp/hcheck '/tmp/home-[x]' '/tmp/home-é' ~/mcp-check-before.txt ~/mcp-check-work
+rm -rf ~/gpg-check /tmp/hcheck '/tmp/home-[x]' '/tmp/home-é' ~/mcp-check-before.txt ~/mcp-check-work ~/mcp-check-certs
+rm -f ~/.ssh/conf.d/test-key.conf ~/.ssh/conf.d/host-a1.conf ~/.ssh/conf.d/pw-extra.conf; rmdir ~/.ssh/conf.d 2>/dev/null
 rm -f "$(brew --prefix)/bin/gpg2"   # only if you made it in M3
 mkcert -uninstall                   # if not done in M9b
 
-# put back what "Back up first" saved
-cp -p ~/mcp-check-backup/config ~/mcp-check-backup/known_hosts ~/.ssh/
-cp -p ~/mcp-check-backup/settings.json ~/.claude/
-cp -p ~/mcp-check-backup/gpg-agent.conf ~/.gnupg/ && gpgconf --kill gpg-agent
-cp -p ~/mcp-check-backup/pi/settings.json ~/mcp-check-backup/pi/mcp.json ~/.pi/agent/
-rm -rf ~/.pi/agent/extensions && cp -pR ~/mcp-check-backup/pi/extensions ~/.pi/agent/
-rm -rf ~/.config/ssh-secrets-mcp && { cp -pR ~/mcp-check-backup/ssh-secrets-mcp ~/.config/ 2>/dev/null || true; }
+# put back what "Back up first" saved; a file with no saved copy did not exist, so it goes
+b=~/mcp-check-backup
+put_back() { rm -rf "$2"; if [ -e "$1" ]; then cp -pR "$1" "$2"; fi; }
+put_back $b/config ~/.ssh/config
+put_back $b/known_hosts ~/.ssh/known_hosts
+put_back $b/settings.json ~/.claude/settings.json
+put_back $b/gpg-agent.conf ~/.gnupg/gpg-agent.conf; gpgconf --kill gpg-agent
+put_back $b/pi/settings.json ~/.pi/agent/settings.json
+put_back $b/pi/mcp.json ~/.pi/agent/mcp.json
+put_back $b/pi/extensions ~/.pi/agent/extensions
+put_back $b/ssh-secrets-mcp ~/.config/ssh-secrets-mcp
 ```
 
-Check that each file is back (`diff -r` against the backup), then delete `~/mcp-check-backup`, the test key in `~/.ssh` if you made one for `<key-user>`, and `~/.claude/settings.json.bak`, which the installer wrote. Remove the `canary` files any test left behind, and on the Host the Banner from `sshd_config`; a test container can simply be deleted.
+Check that each file is back (`diff -r` against the backup), then delete `~/mcp-check-backup`, the test key in `~/.ssh` if you made one for `<key-user>`, and `~/.claude/settings.json.bak`, which the installer wrote. Remove the `canary` files any test left behind. On the Host, remove the Banner from `sshd_config`, `~/www`, and the copied `localhost.pem` and `localhost-key.pem`; a test container can simply be deleted.
 
 ## Results
 
