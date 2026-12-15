@@ -12,8 +12,16 @@
 
 - Use each concept's glossary term, every time, in every doc. Bold marks glossary terms only, plus the **Given**/**When**/**Then**/**And** keywords that the `behavior-specification` skill asks for.
 - Name tools as the threat model in `SPEC.md` does: _the MCP server's tools_ and _the harness's tools_.
-- Every change ripples. When a rule, name or value changes, find every passage in `SPEC.md`, `GLOSSARY.md`, `Operator-Guide.md`, `docs/macos-checks.md`, `docs/adr/` and this file that restates or depends on it, and update them in the same edit. The edit is done when a search of all of them for the old wording finds only what you meant to keep.
+- Every approved change ripples. When the **Operator** approves a change to a rule, name or value, find every passage in `SPEC.md`, `GLOSSARY.md`, `Operator-Guide.md`, `docs/macos-checks.md`, `docs/adr/` and this file that restates or depends on it, and update them in the same edit. The edit is done when a search of all of them for the old wording finds only what you meant to keep.
 - Before committing a change to these docs, run `pnpm docs:check`. It reports, with file and line, the banned phrases listed in `scripts/docs-check.ts`, bold words that are neither glossary terms nor the keywords above, and links or quoted section names (`see "Heading"`, `in "Heading"`) that match no heading. To run it before every commit that touches these docs: `git config core.hooksPath scripts/git-hooks`.
+
+## Decisions
+
+The **Operator** decides what the MCP server does; agents propose.
+
+- Change `SPEC.md`, `GLOSSARY.md`, `Operator-Guide.md` and `docs/adr/` only to write down a change the **Operator** approved. Anything else you would change there, a `pnpm docs:check` fix included, is a decision to confirm.
+- When the code needs a choice that `SPEC.md` does not settle, make the smallest choice that fits the spec and record it as a decision to confirm.
+- Decisions to confirm go in the PR body. Tickets close only when the **Operator** merges the PR, except a wayfinding ticket whose answer needs no decision from the **Operator**. See `docs/agents/decisions.md`.
 
 ## Agent skills
 
