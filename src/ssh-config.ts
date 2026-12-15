@@ -165,11 +165,11 @@ const skipped = (arg: string): boolean =>
  * set runs from `[` (and `!`) to the first `]` after its first member, as in ssh's glob. ssh's glob differs between
  * platforms, so a glob (an argument holding `*`, `?` or `[`) passes only if every platform's glob reads it the same
  * way: glob characters in its last part only, which does not start with `.`; only ASCII letters, digits, `.`, `_`, `-`,
- * `*`, `?`, `/`, a leading `~` and bracket sets of letters and digits; no `**`, no trailing `/`; and, when it is
- * expanded under the home folder `home`, a home folder with none of `*`, `?`, `[`, a backslash or a character
- * outside ASCII.
+ * `*`, `?`, `/`, a leading `~` and bracket sets of letters and digits; no `**`, no trailing `/`. The home folder a
+ * glob may be expanded under holds none of `*`, `?`, `[`, a backslash or a character outside ASCII: the MCP server
+ * does not start in such a home folder (`homeFolderProblem`).
  */
-const mayDiffer = (arg: string, home: string): string | undefined => {
+const mayDiffer = (arg: string): string | undefined => {
   if (arg.includes("\\")) return "a backslash";
   if (arg.split("/").includes("..")) return "a .. path part";
   for (let i = 0; i < arg.length; i++) {
@@ -201,10 +201,6 @@ const mayDiffer = (arg: string, home: string): string | undefined => {
   // A leading ~ is the home folder; the bracket sets have passed.
   const other = /[^A-Za-z0-9._\-*?/]/u.exec(arg.replace(/^~(?=\/)/, "").replace(/\[[A-Za-z0-9]+\]/g, ""));
   if (other) return `a character other than an ASCII letter, a digit, ., _, -, *, ? or / ('${other[0]}')`;
-  // A glob starting with ~/ or relative to ~/.ssh is expanded under the home folder.
-  if (!arg.startsWith("/") && /[*?[\\]|[^\x00-\x7f]/u.test(home)) {
-    return `a glob expanded under the home folder ${home}, whose path holds *, ?, [, a backslash or a character outside ASCII`;
-  }
   return undefined;
 };
 
@@ -307,7 +303,7 @@ const blockSets = (
                 message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' is expanded under the home folder, and $HOME (${home}) is not the home folder of the Operator's account (${accountHome}), which ssh may use instead ${at}.`,
               });
             }
-            const reason = mayDiffer(arg, home);
+            const reason = mayDiffer(arg);
             if (reason !== undefined) {
               return yield* new SshResolveError({
                 message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' holds ${reason}, which ssh may expand differently ${at}.`,
