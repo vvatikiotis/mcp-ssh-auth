@@ -37,11 +37,25 @@ async function writeSettings(settings: unknown) {
   await writeFile(settingsFile(), JSON.stringify(settings));
 }
 
+/** This user's control socket folder, in both spellings: the installer adds them to the shipped sandbox.denyWrite. */
+const controlSocketFolders = () => [`/tmp/ssh-secrets-mcp-${process.getuid!()}`, `/private/tmp/ssh-secrets-mcp-${process.getuid!()}`];
+
 test("with no user settings and no config file, installs the shipped settings at user level", async () => {
   const result = install();
   expect(result.stderr).toBe("");
   expect(result.status).toBe(0);
-  expect(await installed()).toEqual(await shipped());
+  const ship = await shipped();
+  ship.sandbox.filesystem.denyWrite.push(...controlSocketFolders());
+  expect(await installed()).toEqual(ship);
+});
+
+test("this user's control socket folder is read-only: for sandboxed commands, and for the file tools in every user's", async () => {
+  expect(install().status).toBe(0);
+  const after = await installed();
+  expect(after.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(controlSocketFolders()));
+  expect(after.permissions.deny).toEqual(
+    expect.arrayContaining(["Edit(//tmp/ssh-secrets-mcp-*/**)", "Edit(//private/tmp/ssh-secrets-mcp-*/**)"]),
+  );
 });
 
 test("prints the command that registers the MCP server at user level as ssh-secrets-mcp", () => {

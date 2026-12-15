@@ -22,6 +22,7 @@ import {
   readPassKeys,
   writeAtomically,
 } from "./install-shared.ts";
+import { controlDirPath } from "../src/control-dir.ts";
 
 const repo = join(import.meta.dirname, "..");
 
@@ -42,11 +43,15 @@ function merge(existing: Json | undefined, shipped: Json): Json {
   return shipped;
 }
 
-/** The settings that `keys` add to the shipped ones. Permission rules spell an absolute path with `//`. */
-function settingsFor(keys: PassKeys): Json {
+/**
+ * The settings that `keys` and this user add to the shipped ones. Permission rules spell an absolute path with `//`.
+ * The control socket folder holds the uid, so the sandbox gets it here (`/private/tmp` is where macOS's `/tmp` leads);
+ * the shipped `Edit` rules cover it for every uid.
+ */
+function settingsFor(keys: PassKeys, uid: number): Json {
   const deny: string[] = [];
   const denyRead: string[] = [];
-  const denyWrite: string[] = [];
+  const denyWrite: string[] = [controlDirPath(uid), `/private${controlDirPath(uid)}`];
   if (keys.pass_store) {
     denyRead.push(keys.pass_store);
     deny.push(`Read(/${keys.pass_store}/**)`, `Edit(/${keys.pass_store}/**)`);
@@ -125,7 +130,9 @@ async function main() {
   const keys = await readPassKeys(join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"));
   const existing = current === undefined ? undefined : parseJsonFile(target, current);
   checkExisting(target, existing);
-  const merged = merge(merge(existing, shipped), settingsFor(keys));
+  const uid = process.getuid?.();
+  if (uid === undefined) throw new InstallError("ssh-secrets-mcp needs a POSIX system (macOS).");
+  const merged = merge(merge(existing, shipped), settingsFor(keys, uid));
   check(target, merged, shippedAllowRead(shipped));
   await mkdir(dirname(target), { recursive: true });
   if (current !== undefined) await writeFile(`${target}.bak`, current);

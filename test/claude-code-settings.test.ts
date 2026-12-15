@@ -77,6 +77,8 @@ test("the file tools cannot write the read-only places, nor read or write the de
     expect.arrayContaining([
       "Edit(//opt/homebrew/**)",
       "Edit(//usr/local/**)",
+      "Edit(//tmp/ssh-secrets-mcp-*/**)",
+      "Edit(//private/tmp/ssh-secrets-mcp-*/**)",
       "Edit(~/.config/ssh-secrets-mcp/**)",
       "Edit(~/.ssh/config)",
       "Read(~/.password-store/**)",

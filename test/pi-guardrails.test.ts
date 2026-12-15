@@ -64,7 +64,7 @@ test("the read tools still reach ~/.ssh/config, the config folder, the Homebrew 
   }
 });
 
-test("pi's write, edit and bash tools cannot change the Homebrew folders, the config folder or ~/.ssh/config", async () => {
+test("pi's write, edit and bash tools cannot change the Homebrew folders, the control socket folder, the config folder or ~/.ssh/config", async () => {
   const config = await shipped();
   const paths = [
     "/opt/homebrew",
@@ -74,6 +74,11 @@ test("pi's write, edit and bash tools cannot change the Homebrew folders, the co
     "/usr/local",
     "/usr/local/bin/gpg",
     "/USR/LOCAL/bin/gpg",
+    "/tmp/ssh-secrets-mcp-501",
+    "/tmp/ssh-secrets-mcp-501/canary",
+    "/tmp/ssh-secrets-mcp-501/AbC123/gpg/getopt",
+    "/private/tmp/ssh-secrets-mcp-501/canary",
+    "/private/tmp/ssh-secrets-mcp-501/AbC123/gpg/gpg2",
     "~/.config/ssh-secrets-mcp",
     "~/.config/ssh-secrets-mcp/config.yaml",
     "~/.config/ssh-secrets-mcp/example-host-2-ca.pem",
@@ -90,7 +95,16 @@ test("pi's write, edit and bash tools cannot change the Homebrew folders, the co
 
 test("pi's write and edit tools still change ordinary files", async () => {
   const config = await shipped();
-  const paths = ["src/main.ts", "/tmp/x", "~/.config/other/x", "/usr/local-tools/x", "/opt/homebrewery/x", "~/.ssh-secrets-mcp-backups/x"];
+  const paths = [
+    "src/main.ts",
+    "/tmp/x",
+    "~/.config/other/x",
+    "/usr/local-tools/x",
+    "/opt/homebrewery/x",
+    "~/.ssh-secrets-mcp-backups/x",
+    "/tmp/ssh-secrets-mcp-notes/x",
+    "/tmp/other/ssh-secrets-mcp-501/x",
+  ];
   for (const tool of ["write", "edit"]) {
     for (const path of paths) expect(refusedBy(config, tool, path), `${tool} ${path}`).toBeUndefined();
   }

@@ -67,6 +67,10 @@
             "regex": true
           },
           {
+            "pattern": "^(/private)?/tmp/ssh-secrets-mcp-[0-9]+(/|$)",
+            "regex": true
+          },
+          {
             "pattern": "(^|/)\\.config/ssh-secrets-mcp(/|$)",
             "regex": true
           },

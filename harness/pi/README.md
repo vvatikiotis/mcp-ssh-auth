@@ -12,7 +12,7 @@ The shipped pi setup (SPEC.md, "Harness setup" and "Tools and default approvals"
   The `_sudo` tools and `ssh_connect_root` offer only allow once and deny, and the `ssh_connect_root` prompt starts with "ROOT LOGIN: every ssh_run on this Connection runs as root without a prompt." Tools marked "allow" run without a prompt. Any of the MCP server's tools that this extension does not know prompts like an "ask" tool. Without a UI to ask (print or JSON mode), every "ask" tool is blocked.
 - `guardrails.json`, rules for the guardrails package (`@aliou/pi-guardrails`), merged into `~/.pi/agent/extensions/guardrails.json`:
   - `noAccess` (all of pi's tools, `bash` included) for `~/.password-store`, `~/.gnupg` and `~/.ssh`, except `~/.ssh/config`;
-  - `readOnly` (`write`, `edit` and `bash`) for `/opt/homebrew`, `/usr/local`, `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`;
+  - `readOnly` (`write`, `edit` and `bash`) for `/opt/homebrew`, `/usr/local`, the control socket folder (`/tmp/ssh-secrets-mcp-<uid>`, also under macOS's `/private/tmp`), `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`;
   - `readOnly` for `~/.pi/agent/extensions/` (the approval extension and `guardrails.json`), `~/.pi/agent/settings.json`, `~/.pi/agent/mcp.json` and every `.pi/` folder under the working directory, so the agent cannot switch off the approval prompts or the rules, or override a rule by its id from a project's `.pi/extensions/guardrails.json`. Change them by hand. In a pi session started inside one of these folders, `bash` commands naming files there are refused;
   - `permissionGate.autoDenyPatterns` that refuse `bash` commands that run `pass`, decrypt with `gpg`, or match the regex `ssh-secrets-mcp-[0-9]` (the control socket folder, also under macOS's `/private/tmp`).
 
