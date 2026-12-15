@@ -93,7 +93,7 @@ describe("pass_store, pass_path and gpg_path", () => {
     ["pass_store a file", "pass_store: /bin/sh\n", "pass_store: '/bin/sh' does not exist or is not a folder"],
     ["pass_path not absolute", "pass_path: bin/pass\n", "pass_path: must be an absolute path"],
     ["pass_path missing", "pass_path: /nonexistent/pass\n", "pass_path: '/nonexistent/pass' does not exist"],
-    ["pass_path not executable", "pass_path: /etc/hostname\n", "pass_path: '/etc/hostname' is not an executable file"],
+    ["pass_path not executable", "pass_path: /etc/hosts\n", "pass_path: '/etc/hosts' is not an executable file"],
     ["gpg_path a folder", "gpg_path: /usr/bin\n", "gpg_path: '/usr/bin' is not an executable file"],
     ["gpg_path missing", "gpg_path: /nonexistent/gpg\n", "gpg_path: '/nonexistent/gpg' does not exist"],
   ])("%s fails every tool call, naming the field and the problem", async (_name, extra, problem) => {
@@ -621,12 +621,18 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       expect(entry?.problem).toBe(mayDiffer(`${inc}/conf.d/../a.conf`, "a .. path part", `${inc}/other.conf`, 1));
     });
 
-    test.each([
+    test.for([
       ["an accented letter", Buffer.from("café.conf")],
       ["a name that is not valid UTF-8", Buffer.from([0x61, 0xff, 0x2e, 0x63, 0x6f, 0x6e, 0x66])],
-    ])("a glob part matched against a folder holding %s fails the check", async (_, name) => {
+    ] as const)("a glob part matched against a folder holding %s fails the check", async ([, name], { skip }) => {
       await files({ "conf.d/a.conf": "" });
-      await writeFile(Buffer.concat([Buffer.from(`${inc}/conf.d/`), name]), "");
+      try {
+        await writeFile(Buffer.concat([Buffer.from(`${inc}/conf.d/`), name]), "");
+      } catch (error) {
+        // APFS (macOS) refuses a name that is not valid UTF-8, so no such folder can exist there.
+        if ((error as NodeJS.ErrnoException).code === "EILSEQ") return skip("the file system refuses names that are not valid UTF-8");
+        throw error;
+      }
       const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/conf.d/*.conf\n`);
       expect(entry?.problem).toBe(
         `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh may match the Include argument '${inc}/conf.d/*.conf' differently against ${inc}/conf.d, which holds a name outside ASCII (Include at ${join(fixture!.dir, "ssh_config")} line 4).`,

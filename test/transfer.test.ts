@@ -29,6 +29,7 @@ const slowFlag = () => join(fakeBin, "slow");
 
 beforeAll(async () => {
   hostDir = await realpath(await mkdtemp("/tmp/sst-host.")); // /private/tmp on macOS
+  group = execFileSync("ls", ["-ld", hostDir], { encoding: "utf8" }).trim().split(/\s+/)[3]!;
   hostHome = join(hostDir, "home");
   fakeBin = join(hostDir, "bin");
   hostTmp = join(hostDir, "tmp");
@@ -37,15 +38,21 @@ beforeAll(async () => {
   await mkdir(hostTmp);
   // sha256sum and cat sleep while the flag file names them, so a test can stop a transfer half way.
   for (const name of ["sha256sum", "cat"]) {
+    // Where the real tool is: /usr/bin/cat and /usr/bin/sha256sum on Linux, /bin/cat and /sbin/sha256sum on macOS.
+    const real = execFileSync("/bin/sh", ["-c", `command -v ${name}`], {
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+    }).trim();
     await writeFile(
       join(fakeBin, name),
       [
         "#!/bin/sh",
         `if [ -f ${slowFlag()} ]; then`,
-        "  in=$(readlink /proc/$$/fd/0 2>/dev/null)",
+        // The file on its stdin: /proc on Linux, lsof on macOS, which has no /proc.
+        "  in=$(readlink /proc/$$/fd/0 2>/dev/null || /usr/sbin/lsof -a -p $$ -d 0 -Fn 2>/dev/null | sed -n 's/^n//p')",
         `  if grep -qxF "${name}" ${slowFlag()} || grep -qxF "${name} $in" ${slowFlag()}; then sleep 10; fi`,
         "fi",
-        `exec /usr/bin/${name} "$@"`,
+        `exec ${real} "$@"`,
         "",
       ].join("\n"),
       { mode: 0o755 },
@@ -68,8 +75,11 @@ afterEach(async () => {
   if (remote) await rm(remote, { recursive: true, force: true });
 });
 
-/** The current user's primary group: the group of files the local test sshd's Login user creates. */
-const group = execFileSync("id", ["-gn"], { encoding: "utf8" }).trim();
+/**
+ * The group of files the local test sshd's Login user creates under hostDir: the user's primary group on Linux, the
+ * folder's group on macOS (wheel, from /tmp). hostDir's own group is that group on both.
+ */
+let group: string;
 
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 

@@ -507,8 +507,9 @@ describe("ssh_run", () => {
     const f = await start();
     await connect(f);
     const result = await run(f, "-V");
-    // The remote shell got it (`sh -c -V`); ssh itself would have printed its version.
-    expect(textOf(result)).toMatch(/^\S*sh: -V: invalid option/);
+    // The remote shell got it (`sh -c -V`); ssh itself would have printed its version. The test sshd runs the login
+    // shell: bash and dash refuse -V as an option, zsh takes it as -c's missing argument.
+    expect(textOf(result)).toMatch(/^\S*sh: (?:-V: invalid option|string expected after -c)/);
     expect(textOf(result)).not.toMatch(/OpenSSH/);
     expect(result.isError).toBe(true);
   });
