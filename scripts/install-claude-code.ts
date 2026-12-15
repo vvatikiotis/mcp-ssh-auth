@@ -20,6 +20,7 @@ import {
   parseJsonFile,
   readIfExists,
   readPassKeys,
+  stableNodePath,
   writeAtomically,
 } from "./install-shared.ts";
 import { controlDirPath } from "../src/control-dir.ts";
@@ -139,7 +140,7 @@ async function main() {
   await writeAtomically(target, `${JSON.stringify(merged, null, 2)}\n`);
   console.log(`Installed the ssh-secrets-mcp settings in ${target}.`);
   console.log("Register the MCP server at user level (once):");
-  console.log(`  claude mcp add --scope user ssh-secrets-mcp -- ${process.execPath} ${join(repo, "src", "main.ts")}`);
+  console.log(`  claude mcp add --scope user ssh-secrets-mcp -- ${await stableNodePath(process.execPath)} ${join(repo, "src", "main.ts")}`);
 }
 
 try {

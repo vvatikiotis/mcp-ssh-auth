@@ -22,6 +22,7 @@ import {
   parseJsonFile,
   readIfExists,
   readPassKeys,
+  stableNodePath,
   writeAtomically,
 } from "./install-shared.ts";
 
@@ -140,7 +141,7 @@ async function main() {
   console.log("Install the guardrails package, if pi does not have it yet (once):");
   console.log("  pi install npm:@aliou/pi-guardrails");
   console.log("Register the MCP server at user level (once):");
-  console.log(`  pi mcp add ssh-secrets-mcp -- ${process.execPath} ${join(repo, "src", "main.ts")}`);
+  console.log(`  pi mcp add ssh-secrets-mcp -- ${await stableNodePath(process.execPath)} ${join(repo, "src", "main.ts")}`);
   console.log("Then restart pi, or run /reload in it.");
 }
 
