@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -54,7 +54,8 @@ export interface Fixture {
 
 /** An MCP server in this process, with its config file, ssh config and `pass` store in a temporary folder. */
 export async function startFixture(options: FixtureOptions): Promise<Fixture> {
-  const dir = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-test-"));
+  // Resolved: on macOS /tmp is a symlink to /private/tmp, and the MCP server reports resolved paths.
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-test-")));
   const configFile = join(dir, "config", "config.yaml");
   const sshConfigFile = join(dir, "ssh_config");
   const passStore = join(dir, "password-store");
