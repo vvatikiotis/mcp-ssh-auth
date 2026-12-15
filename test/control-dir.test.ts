@@ -2,7 +2,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, utimes } from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { Effect } from "effect";
@@ -12,7 +11,8 @@ import { ALIVE_SOCKET, BUILDING_PREFIX, type ControlDir, controlDirPath, makeCon
 let base: string;
 const made: ControlDir[] = [];
 beforeEach(async () => {
-  base = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-test-"));
+  // In /tmp, not tmpdir(): macOS's tmpdir() is too long a path for a Unix socket.
+  base = await mkdtemp("/tmp/ssh-secrets-mcp-test-");
 });
 afterEach(async () => {
   for (const dir of made.splice(0)) await Effect.runPromise(dir.remove());
