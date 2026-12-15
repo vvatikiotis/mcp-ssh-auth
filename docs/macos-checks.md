@@ -108,10 +108,18 @@ mkdir -p ~/mcp-check-work  # start both harnesses here, never in the repository
 
 `SPEC.md`, "Reading Credentials".
 
-- [ ] M2a. With `pinentry-mac` set and the cache cleared, ask the agent in Claude Code to call `ssh_connect(host: "test-pw", address: "<host address>:22")`. The `pinentry-mac` window shows. Wait 15 seconds before typing the passphrase: the login still succeeds, because the time spent reading the Credential is not counted in the 10 s limit.
+- [ ] M2a. With `pinentry-mac` set and the cache cleared, ask the agent in Claude Code to call `ssh_connect(host: "test-pw", address: "<host address>:22")`. The `pinentry-mac` window shows. Wait 15 seconds before typing the passphrase: the login still succeeds, because the time spent reading the Credential is not counted in the 11 s cap. Waiting by hand is easy to get wrong; a wrapper that waits 20 s before showing the window does it for you (put `pinentry-mac` back afterwards, as below):
+
+  ```sh
+  printf '#!/bin/sh\nsleep 20\nexec %s "$@"\n' "$(brew --prefix)/bin/pinentry-mac" > ~/pinentry-mac-slow
+  chmod 755 ~/pinentry-mac-slow
+  # in ~/.gnupg/gpg-agent.conf: pinentry-program /Users/<you>/pinentry-mac-slow
+  gpgconf --kill gpg-agent
+  ```
+
 - [ ] M2b. Set `pinentry-program $(brew --prefix)/bin/pinentry-tty` in `~/.gnupg/gpg-agent.conf`, run `gpgconf --kill gpg-agent`, restart the harness, and call `ssh_connect` for `test-pw` again. It fails at once (not after 60 s) with an error starting "gpg-agent uses a terminal pinentry", ending "A GUI pinentry is required: set pinentry-program to pinentry-mac in /Users/<you>/.gnupg/gpg-agent.conf."
 - [ ] M2c. The same with `pinentry-curses`.
-- [ ] Put `pinentry-mac` back, and run `gpgconf --kill gpg-agent`.
+- [ ] Put `pinentry-mac` back, run `gpgconf --kill gpg-agent`, and delete `~/pinentry-mac-slow` if you made it.
 
 ### M3. `pass` runs the chosen `gpg`
 
@@ -199,9 +207,9 @@ Use `remote_path: "/etc/hostname"` for `ssh_get` and `ssh_get_sudo`, and any abs
 - [ ] M6c. No second login. With a Connection open to `test-pw` and gpg-agent's cache cleared, end its master by hand (`pgrep -fl 'ssh-secrets-mcp-[0-9]'`, then `kill <pid>`). `ssh_run(host: "test-pw", command: "true")` fails, telling the agent to call `ssh_connect`. No `pinentry-mac` window shows, and the Host's log (`sudo journalctl -u ssh --since "-5 min"`, or `/var/log/auth.log`) shows no login after the kill.
 - [ ] M6d. No login banner. On the Host, add `Banner /etc/issue.net` to `sshd_config`, with `BANNER-CANARY` in `/etc/issue.net`, and reload sshd. `ssh_connect` to `test-pw` succeeds, and its result holds no `BANNER-CANARY`. Remove the banner afterwards.
 - [ ] M6e. Error lines kept. For each case, `ssh_connect` fails and shows ssh's line itself, not "… lines not shown". Record the exact error.
-  - Unknown host key: `ssh-keygen -R <host address>`, then `ssh_connect` to `test-key`. Expected: `No ED25519 host key is known for <host address> and you have requested strict checking.` and `Host key verification failed.` (Accept the key again with `ssh test-key true`.)
+  - Unknown host key: `ssh-keygen -R <host address>`, and also `ssh-keygen -R '[<host address>]:<port>'` if the Host is not on port 22, then `ssh_connect` to `test-key`. A `known_hosts` entry left for the other spelling can hold the same key and hide this case. Expected: `No ED25519 host key is known for <host address> and you have requested strict checking.` and `Host key verification failed.` (Accept the key again with `ssh test-key true`.)
   - Closed port: a Host `test-closed` (port `1` on the Host, in `~/.ssh/config` and the Allowlist; restart the harness). Expected: `Connection refused`.
-  - No answer: a Host `test-dead` with `HostName 10.255.255.1`. Expected within 10 s: `Operation timed out` or `Connection timed out`.
+  - No answer: a Host `test-dead` with `HostName 10.255.255.1`. Expected after about 10 s: `timed out after 10 s.` and ssh's own line, `Operation timed out` or `Connection timed out`. (`timed out after 11 s.` with no line from ssh means the MCP server's cap ran out first.)
 
 ### M7. `Include` lines and ssh's debug output
 
@@ -255,7 +263,7 @@ HOME='/tmp/home-é' node src/main.ts </dev/null; echo "exit $?"
 - [ ] M8b. Claude Code shows the MCP server as failed. Register a second copy with `HOME` set, start Claude Code, and look at `/mcp`. The error line is in its MCP log (`claude --debug` shows it too). Then remove the copy.
 
   ```sh
-  claude mcp add --scope user -e 'HOME=/tmp/home-[x]' ssh-secrets-mcp-homecheck -- "$(command -v node)" "$PWD/src/main.ts"
+  claude mcp add --scope user ssh-secrets-mcp-homecheck -e 'HOME=/tmp/home-[x]' -- "$(command -v node)" "$PWD/src/main.ts"
   claude mcp remove --scope user ssh-secrets-mcp-homecheck
   ```
 
@@ -278,18 +286,19 @@ mkcert localhost           # writes localhost.pem and localhost-key.pem
 scp localhost.pem localhost-key.pem test-pw:
 ```
 
-On the Host, as `<pw-user>`:
+On the Host, as `<pw-user>`, serve a folder of its own: the service lists the folder it serves, and the home folder holds the key file.
 
 ```sh
+mkdir -p ~/www && cd ~/www && echo hello > index.html
 python3 - <<'EOF'
 import http.server, ssl
 s = http.server.HTTPServer(("127.0.0.1", 8443), http.server.SimpleHTTPRequestHandler)
-c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("localhost.pem", "localhost-key.pem")
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("../localhost.pem", "../localhost-key.pem")
 s.socket = c.wrap_socket(s.socket, server_side=True); s.serve_forever()
 EOF
 ```
 
-- [ ] M9a. A CA in the macOS trust store. With a Connection open to `test-pw`, `api_get(profile: "test-https", path: "/")` returns `200` and a listing, without a `ca_file`.
+- [ ] M9a. A CA in the macOS trust store. With a Connection open to `test-pw`, `api_get(profile: "test-https", path: "/")` returns `200` and `hello`, without a `ca_file`.
 - [ ] M9b. Without that CA. Run `mkcert -uninstall`, restart the harness, open the Connection, and call `api_get` again. It fails, naming a certificate problem, and no Credential is sent.
 - [ ] M9c. A public CA. Add a profile on `test-pw` whose `base_url` is any public `https` site the Host can reach (for example `https://www.example.com`), with `auth: { type: bearer, entry: test/api }` and `deny_paths: []`. Restart the harness. `api_get` on `/` returns an HTTP status, any status, and no certificate error.
 
