@@ -140,7 +140,9 @@ const KEY_TYPE = "(?:RSA|DSA|ECDSA|ED25519|ECDSA-SK|ED25519-SK|XMSS)(?:-CERT)?";
 /** Why a host name did not resolve: getaddrinfo's messages on glibc, musl and macOS. */
 const RESOLVE_ERROR =
   "(?:Name or service not known|Temporary failure in name resolution|No address associated with hostname|Non-recoverable failure in name resolution|Address family for hostname not supported|Name does not resolve|Try again|nodename nor servname provided, or not known)";
-const CONNECT_ERROR = "(?:Connection refused|Connection timed out|Operation timed out|No route to host|Network is unreachable)";
+/** Why connect() failed. macOS reports a reset during connect() here; Linux reports it after, in kex_exchange_identification. */
+const CONNECT_ERROR =
+  "(?:Connection refused|Connection timed out|Operation timed out|No route to host|Network is unreachable|Connection reset by peer)";
 /** ssh's literal for the peer of a ProxyCommand or ProxyJump, which has no address. */
 const PEER = String.raw`(?:UNKNOWN|(?<host>\S+)) port (?<port>\d{1,5})`;
 
