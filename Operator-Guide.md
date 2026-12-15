@@ -2,6 +2,16 @@
 
 What the Operator sets up by hand for the MCP server to work, and what to do when it refuses a Host. `SPEC.md` is the authority on behavior; this guide says how to meet it. Installing the harness setup is in `harness/claude-code/README.md` and `harness/pi/README.md`.
 
+## Home folder
+
+The MCP server does not start when the path of `$HOME`, or of the home folder of the Operator's account, holds `*`, `?`, `[`, a backslash, or a character outside ASCII (an accented letter, for example): ssh expands `~` under that folder, and globs read such characters differently from platform to platform (SPEC.md, "Process and lifetime"). The harness then shows the MCP server as failed, and its log holds one line:
+
+```text
+ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é', a character outside ASCII, which ssh may expand differently from platform to platform.
+```
+
+Neither absolute paths nor plain `Include` paths get around it. Use an account whose home folder path holds none of these characters, and leave `HOME` set to it.
+
 ## `~/.ssh/config`
 
 The MCP server takes each Host's address, port, Login user and Route from `~/.ssh/config`, through `ssh -G` (SPEC.md, "Connecting"). It also reads the file itself, with every file it includes, to see which Host blocks set `User` and `IdentityFile` (SPEC.md, "Config file"). When it cannot be sure what ssh reads, it refuses the Host rather than guess: `ssh_hosts` shows the problem in that Host's entry, and `ssh_connect` fails with it. Only the Operator edits `~/.ssh/config`; the harness setup keeps the agent from changing it.
@@ -68,7 +78,6 @@ Refused, and what to write instead:
 | A `[` with no closing `]`, or a `/` inside a bracket set | `Include conf.d/[a.conf` | Rename the file, or use a plain path |
 | A plain path that names a folder, or a glob that matches one (links followed) | `Include conf.d` | Name the files: `Include conf.d/*.conf`, and keep folders out of the names the glob matches |
 | A glob matched in a folder holding a name outside ASCII (an accented letter, or a name that is not valid UTF-8) | `Include conf.d/*.conf` with `conf.d/café.conf` present | Rename or move that file, even if the glob does not match it |
-| A glob starting with `~/`, or relative, when the home folder's path holds `*`, `?`, `[`, a backslash or a letter outside ASCII | `Include conf.d/*.conf` under `/Users/josé` | One plain path per file: a glob's whole path, home folder included, must use the accepted characters |
 | A path starting with `~`, or relative, when `$HOME` is not the home folder of the Operator's account (ssh builds differ in which one they use) | `Include hosts/egov.conf` with `HOME=/tmp/h` | The absolute path, or start the harness with `HOME` set to the account's home folder |
 
 ### Error messages

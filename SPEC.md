@@ -4,7 +4,7 @@ A local **MCP server** that lets an agent run commands on remote **Hosts**, tran
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: implemented and tested on Linux; macOS checks are pending (#19, #20), and so is one approved change (see "A home folder the MCP server does not start in"). No coverage gaps are open; two proposals are (see "Proposed").
+Status: implemented and tested on Linux; macOS checks are pending (#19, #20). No coverage gaps are open; two proposals are (see "Proposed").
 
 ## Design rule: API-agnostic
 
@@ -34,6 +34,9 @@ Verified on 2026-12-14 on Linux (Ubuntu, OpenSSH 10.2), branch `review/open-limi
 See ADR 0002.
 
 - **Given** a harness starts the MCP server **Then** it runs as a local process on the Operator's machine and talks to the harness over stdio. It opens no network port.
+- **Given** the path of `$HOME`, or of the home folder of the Operator's account, holds `*`, `?`, `[`, a backslash, or a character outside ASCII **When** a harness starts the MCP server **Then** it does not start: it writes one error to stderr naming the folder and the character, and exits with a non-zero status, before it reads the config file or opens a Connection. The harness shows the MCP server as failed; its log holds the error. ssh expands `~`, and the paths relative to `~/.ssh`, under one of these folders (see "Config file"), and a glob reads such characters differently from platform to platform.
+  Example: `HOME=/Users/josé`: "ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é', a character outside ASCII, which ssh may expand differently from platform to platform."
+- This is the only problem that stops the MCP server from starting. Every other one (a bad config file, an unusable control socket folder) lets it start and fails each tool call.
 - Each harness starts its own MCP server process. **Given** two harnesses (or two windows) use the MCP server **Then** each process has its own **Connections** and its own approvals; while both run, neither can use or close the other's Connections.
 - **When** the harness exits and the MCP server process ends **Then** all its Connections close. Nothing keeps running in the background.
 - **Given** an MCP server process ended without closing its Connections (it was killed with `SIGKILL`, or crashed) **When** an MCP server process next starts **Then** it closes those Connections and removes their sockets. It never closes the Connections of a process that is still running.
@@ -77,7 +80,7 @@ See ADR 0002.
   - `ssh -vvv -G` names the config file it reads (OpenSSH 10.2 prints `debug1: Reading configuration data <file>`). **Given** `~/.ssh/config` has an `Include` line, and ssh's debug output does not name `~/.ssh/config` as read **Then** the check fails for that Host, saying ssh's debug output has changed, so the MCP server cannot know what ssh read. **Given** `~/.ssh/config` has no `Include` line **Then** a missing `Reading configuration data` line changes nothing.
   - **Given** an `Include` argument that the check cannot be sure to expand as ssh does **Then** the check fails for that Host the same way, naming the argument, the reason, and the file and line of the `Include`. It fails whether or not any file matches, and also for an `Include` in a block that does not apply to the alias. A file the check missed would be a file whose `User` or `IdentityFile` it does not see, so it fails rather than guess. Such an argument holds any of: a character class in a bracket set (`[[:alpha:]]`; ssh's classes depend on the locale), a `/` inside a bracket set, a `[` with no closing `]`, a backslash, or a `..` path part.
     Example: `Include conf.d/[[:alpha:]]*.conf` fails the check, with or without a matching file. So does `Include ../shared/config`.
-  - ssh's glob differs between platforms: on Linux OpenSSH uses its own copy of OpenBSD's, and on macOS it may use the system's. The check therefore accepts only globs that every glob reads the same way; any other glob fails the check the same way. An accepted glob has its glob characters (`*`, `?`, `[`) in the last part of the path only; holds only ASCII letters, digits, `.`, `_`, `-`, `*`, `?`, and bracket sets listing ASCII letters and digits only (no ranges such as `[a-z]`, no `!` or `^` negation); holds no `**`; does not start its last part with `.`; does not end with `/`; and is not under a home folder whose path holds `*`, `?`, `[`, a backslash, or a character outside ASCII.
+  - ssh's glob differs between platforms: on Linux OpenSSH uses its own copy of OpenBSD's, and on macOS it may use the system's. The check therefore accepts only globs that every glob reads the same way; any other glob fails the check the same way. An accepted glob has its glob characters (`*`, `?`, `[`) in the last part of the path only; holds only ASCII letters, digits, `.`, `_`, `-`, `*`, `?`, and bracket sets listing ASCII letters and digits only (no ranges such as `[a-z]`, no `!` or `^` negation); holds no `**`; does not start its last part with `.`; and does not end with `/`. (A home folder whose path holds such characters stops the MCP server from starting; see "Process and lifetime".)
     Example: `Include conf.d/*.conf` and `Include conf.d/host-[ab]?.conf` are accepted; `Include */config`, `Include conf.d/[a-c].conf`, `Include conf.d/[!a].conf` and `Include conf.d/.*` fail the check.
   - **Given** an accepted glob is matched in a folder that holds a name with a byte outside ASCII (an accented letter, or a name that is not valid UTF-8) **Then** the check fails the same way: ssh may match such names differently.
     Example: `Include conf.d/*.conf` with `~/.ssh/conf.d/café.conf` present fails the check.
@@ -335,16 +338,6 @@ Version 1 runs on macOS, but the tests ran on Linux. These parts of the behavior
 - Connecting, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, the error lines kept under `LogLevel=ERROR`, and the `Including file` and `Reading configuration data` lines of `ssh -vvv -G`.
 - A busy process not taken for ended: a full listen queue refusing the check (see "Process and lifetime"; the retries are tested on Linux).
 - Harness setup: whether Claude Code (Seatbelt) and pi enforce the shipped settings; see the release check below (#19).
-
-### A home folder the MCP server does not start in
-
-Approved by the Operator on 2026-12-15. Changes "Process and lifetime" and the `Include` rules in "Config file", which until then describe the current behavior. Today a home folder whose path holds glob characters or characters outside ASCII fails the check only for `Include` globs expanded under it; a plain path still passes.
-
-- The home folder is `$HOME`, and also the home folder of the Operator's account when the two differ. ssh expands `~` and the paths relative to `~/.ssh` under one of them (see "Config file"), and a glob reads such characters differently from platform to platform.
-- **Given** the path of either home folder holds `*`, `?`, `[`, a backslash, or a character outside ASCII **When** a harness starts the MCP server **Then** it does not start: it writes one error to stderr naming the folder and the character, and exits with a non-zero status, before it reads the config file or opens a Connection. The harness shows the MCP server as failed; its log holds the error.
-  Example: `HOME=/Users/josé`: "ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é', a character outside ASCII, which ssh may expand differently from platform to platform."
-- This is the only problem that stops the MCP server from starting. Every other one (a bad config file, an unusable control socket folder) lets it start and fails each tool call, as before.
-- The `Include` rule that refuses a glob under such a home folder goes, since the MCP server no longer runs there.
 
 ### Release check: harness setup
 
