@@ -26,12 +26,14 @@ function run() {
 
 test("prints one line per finding, with file, line and reason, and exits non-zero", async () => {
   await writeFile(join(root, "SPEC.md"), "# Spec\n\nA **Host** (see \"Nowhere\").\n");
+  await writeFile(join(root, "Operator-Guide.md"), "# Operator guide\n\nAsk the daemon.\n");
   await writeFile(join(root, "docs", "adr", "0001-x.md"), "# X\n\nThe server is **local**.\n");
-  // Not a checked doc: only SPEC.md, GLOSSARY.md, AGENTS.md and docs/adr/ are.
+  // Not a checked doc: only SPEC.md, GLOSSARY.md, AGENTS.md, Operator-Guide.md and docs/adr/ are.
   await writeFile(join(root, "docs", "agents", "notes.md"), "The server.\n");
   const result = run();
   expect(result.stdout.trim().split("\n")).toEqual([
     `SPEC.md:3: section "Nowhere" does not exist`,
+    `Operator-Guide.md:3: banned phrase "daemon": say "MCP server"`,
     `docs/adr/0001-x.md:3: banned phrase "server": say "MCP server"`,
     `docs/adr/0001-x.md:3: bold "local" is not a GLOSSARY.md term`,
   ]);
