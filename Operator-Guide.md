@@ -1,0 +1,87 @@
+# Operator Guide
+
+What the Operator sets up by hand for the MCP server to work, and what to do when it refuses a Host. `SPEC.md` is the authority on behavior; this guide says how to meet it. Installing the harness setup is in `harness/claude-code/README.md` and `harness/pi/README.md`.
+
+## `~/.ssh/config`
+
+The MCP server takes each Host's address, port, Login user and Route from `~/.ssh/config`, through `ssh -G` (SPEC.md, "Connecting"). It also reads the file itself, with every file it includes, to see which Host blocks set `User` and `IdentityFile` (SPEC.md, "Config file"). When it cannot be sure what ssh reads, it refuses the Host rather than guess: `ssh_hosts` shows the problem in that Host's entry, and `ssh_connect` fails with it. Only the Operator edits `~/.ssh/config`; the harness setup keeps the agent from changing it.
+
+### Every Host needs a `User`
+
+Set `User` in the Host's own block or in a `Host *` block. Without one, ssh would log in as the local username, so the MCP server refuses the Host:
+
+```text
+~/.ssh/config sets no User for 'egov-ldap1'. Not connecting: ssh would fall back to the local username 'vassilis'. The Operator adds 'User <name>' to its Host block.
+```
+
+```sshconfig
+Host egov-ldap1
+  HostName 10.1.2.3
+  User egov
+```
+
+### Key-only Hosts
+
+A Host whose own block sets `IdentityFile` is key-only: password login is off, and its `pass` entry is never read for login. An `IdentityFile` in a `Host *` block does not count. Every other Host tries keys first, then the password from its `pass` entry, if it has one (SPEC.md, "Reading Credentials").
+
+```sshconfig
+Host egov-sys-VM-8
+  HostName 10.1.2.8
+  User egov
+  IdentityFile ~/.ssh/id_vm8
+```
+
+### `Keyword=value` lines
+
+ssh accepts `=` between a keyword and its value, with or without spaces around it. So does the MCP server: `Host=vm8`, `User = egov` and `IdentityFile= ~/.ssh/id_vm8` read the same as the forms with spaces only.
+
+### New host keys
+
+`ssh_connect` fails on an unknown or changed host key. Check the key, then accept it by running `ssh <alias>` once by hand.
+
+### `Include` lines
+
+The MCP server needs to read every file ssh reads, to find the `User` and `IdentityFile` lines in it. It takes the list of included files from ssh's own debug output, and checks that list against the `Include` lines, expanded itself. ssh's glob differs between platforms (Linux and macOS), so the MCP server accepts only `Include` arguments that every ssh expands the same way. Any other argument fails the check, even when it matches no file, and even inside a Host block for another Host: one such line refuses every Host.
+
+Accepted:
+
+| `Include` argument | Example |
+|---|---|
+| A plain path to a file. A relative path is in `~/.ssh`. | `Include hosts/egov.conf`, `Include ~/.ssh/hosts/egov.conf`, `Include /Users/vassilis/ssh/egov.conf` |
+| A glob in the last part of the path, of ASCII letters, digits, `.`, `_`, `-`, `*`, `?` and bracket sets that list ASCII letters and digits | `Include conf.d/*.conf`, `Include conf.d/host-[ab]?.conf` |
+| A path with `%` tokens, environment variables (`${…}`) or `~user`. The MCP server does not expand these; it relies on ssh's list. | `Include ~/.ssh/%h.conf` |
+
+Refused, and what to write instead:
+
+| Refused | Example | Write instead |
+|---|---|---|
+| A `..` path part | `Include ../shared/config` | The absolute path: `Include /Users/vassilis/shared/config` |
+| A backslash | `Include conf.d/a\*.conf` | Rename the file so it needs no backslash |
+| A glob character outside the last path part | `Include */config` | One plain path per file, or move the files into one folder: `Include conf.d/*.conf` |
+| A trailing `/` | `Include conf.d/*/` | Name files, not folders |
+| `**` | `Include conf.d/**.conf` | `Include conf.d/*.conf` |
+| A last path part starting with `.` | `Include conf.d/.*` | Rename the files so they do not start with `.` |
+| A range in a bracket set | `Include conf.d/[a-c].conf` | List the characters: `Include conf.d/[abc].conf` |
+| A negated bracket set | `Include conf.d/[!a].conf` | A glob that matches only the files you mean, or one plain path per file |
+| A character class | `Include conf.d/[[:alpha:]]*.conf` | List the characters, or use `*` |
+| Another character in a glob: a space, `+`, `{`, a letter outside ASCII | `Include conf.d/café-*.conf` | Rename the files, or use plain paths |
+| A `[` with no closing `]`, or a `/` inside a bracket set | `Include conf.d/[a.conf` | Rename the file, or use a plain path |
+| A plain path that names a folder, or a glob that matches one (links followed) | `Include conf.d` | Name the files: `Include conf.d/*.conf`, and keep folders out of the names the glob matches |
+| A glob matched in a folder holding a name outside ASCII (an accented letter, or a name that is not valid UTF-8) | `Include conf.d/*.conf` with `conf.d/café.conf` present | Rename or move that file, even if the glob does not match it |
+| A glob starting with `~/`, or relative, when the home folder's path holds `*`, `?`, `[`, a backslash or a letter outside ASCII | `Include conf.d/*.conf` under `/Users/josé` | One plain path per file: a glob's whole path, home folder included, must use the accepted characters |
+| A path starting with `~`, or relative, when `$HOME` is not the home folder of the Operator's account (ssh builds differ in which one they use) | `Include hosts/egov.conf` with `HOME=/tmp/h` | The absolute path, or start the harness with `HOME` set to the account's home folder |
+
+### Error messages
+
+Each message names the Host. Those about an `Include` line end with the file and line of the `Include`.
+
+| Message starts with | Meaning | What to do |
+|---|---|---|
+| `~/.ssh/config sets no User for '<alias>'` | No `User` for the Host | Add `User <name>` to its Host block |
+| `ssh -G cannot resolve '<alias>'` | `ssh -G` failed for this Host; ssh's own reason follows | Fix what ssh reports. `ssh -G <alias>` shows the same error |
+| `Cannot tell which files ~/.ssh/config includes for '<alias>': the Include argument '<arg>' holds <reason>` | One of the refused forms above | Rewrite the `Include` as the table above says |
+| `… the Include argument '<arg>' names the folder …` or `… matches the folder …` | The `Include` reaches a folder | Name files instead |
+| `… ssh may match the Include argument '<arg>' differently against <folder>, which holds a name outside ASCII` | A name outside ASCII in a folder that a glob is matched in | Rename or move that file |
+| `… the Include argument '<arg>' is expanded under the home folder, and $HOME (…) is not the home folder of the Operator's account (…)` | `HOME` is set to another folder | Use absolute paths, or fix `HOME` |
+| `… ssh did not report <path>, which exists` | ssh's list of included files is missing a file that the `Include` names | Run `ssh -vvv -G <alias>` and look for an `Including file` line for that path. If ssh prints none, its debug output has changed: report it |
+| `… ssh's debug output has changed (it does not say it read <file>)` | This ssh does not print `Reading configuration data` lines, so the MCP server cannot tell what ssh read | Report it, with `ssh -V`. Until the MCP server handles that ssh, Hosts work only without `Include` lines: copy the included blocks into `~/.ssh/config` |

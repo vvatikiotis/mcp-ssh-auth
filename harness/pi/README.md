@@ -26,6 +26,8 @@ Known gap: guardrails matches text. A script assembled at run time can still ask
 
 Requires Node 22.18 or later (Node runs the TypeScript sources directly) and the dependencies installed with `pnpm install`.
 
+Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP server accepts; [Operator-Guide.md](../../Operator-Guide.md) says what that takes, and what to do when the MCP server refuses a Host.
+
 1. Install the guardrails package, if pi does not have it yet: `pi install npm:@aliou/pi-guardrails`.
 2. Write `~/.config/ssh-secrets-mcp/config.yaml` first if you set `pass_store`, `pass_path` or `gpg_path`: the installer reads them.
 3. Run `pnpm setup:pi` (or `node scripts/install-pi.ts`) from this repository. It:
