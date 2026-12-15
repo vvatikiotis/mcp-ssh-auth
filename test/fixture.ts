@@ -53,10 +53,10 @@ export interface Fixture {
 
 /** An MCP server in this process, with its config file, ssh config and `pass` store in a temporary folder. */
 export async function startFixture(options: FixtureOptions): Promise<Fixture> {
-  // In /tmp, not tmpdir(): macOS's tmpdir() is a long path under /var/folders, which makes the control sockets
-  // too long for a Unix socket. Resolved: on macOS /tmp is a symlink to /private/tmp, and the MCP server reports
-  // resolved paths.
-  const dir = await realpath(await mkdtemp("/tmp/ssh-secrets-mcp-test-"));
+  // In /tmp, not tmpdir(), and a short name: a Unix socket path holds at most 103 bytes on macOS (107 on Linux), and
+  // macOS's tmpdir() is a long path under /var/folders. Resolved: on macOS /tmp is a symlink to /private/tmp, and the
+  // MCP server reports resolved paths.
+  const dir = await realpath(await mkdtemp("/tmp/ssh-mcp-test-"));
   const configFile = join(dir, "config", "config.yaml");
   const sshConfigFile = join(dir, "ssh_config");
   const passStore = join(dir, "password-store");

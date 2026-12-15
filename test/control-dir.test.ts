@@ -12,7 +12,7 @@ let base: string;
 const made: ControlDir[] = [];
 beforeEach(async () => {
   // In /tmp, not tmpdir(): macOS's tmpdir() is too long a path for a Unix socket.
-  base = await mkdtemp("/tmp/ssh-secrets-mcp-test-");
+  base = await mkdtemp("/tmp/ssh-mcp-test-");
 });
 afterEach(async () => {
   for (const dir of made.splice(0)) await Effect.runPromise(dir.remove());
