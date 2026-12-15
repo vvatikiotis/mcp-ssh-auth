@@ -16,6 +16,8 @@ What it sets:
 
 Requires Node 22.18 or later (Node runs the TypeScript sources directly) and the dependencies installed with `pnpm install`.
 
+Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP server accepts; [Operator-Guide.md](../../Operator-Guide.md) says what that takes, and what to do when the MCP server refuses a Host.
+
 1. Write `~/.config/ssh-secrets-mcp/config.yaml` first if you set `pass_store`, `pass_path` or `gpg_path`: the installer reads them.
 2. Run `pnpm setup:claude-code` (or `node scripts/install-claude-code.ts`) from this repository. It merges `settings.json` into `~/.claude/settings.json`:
    - your other settings and rules stay; the shipped rules are added once; `sandbox.enabled` is set to `true`;
