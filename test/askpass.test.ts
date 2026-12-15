@@ -44,9 +44,9 @@ const ask = async (prompt: string, options: AskOptions = {}) => {
     env: {
       PATH: "/usr/bin:/bin",
       SOMETHING_ELSE: "from the harness",
-      SSH_SECRETS_MCP_EXPECT: "egov@10.1.2.3",
+      SSH_SECRETS_MCP_EXPECT: "example-user@192.0.2.10",
       SSH_SECRETS_MCP_PROXIED: options.proxied ? "1" : "",
-      SSH_SECRETS_MCP_ENTRY: "egov/vm8/egov",
+      SSH_SECRETS_MCP_ENTRY: "example-user/example-host-2/example-user",
       SSH_SECRETS_MCP_PASS: pass,
       SSH_SECRETS_MCP_PATH: "/opt/pass-folder:/usr/bin:/bin",
       SSH_SECRETS_MCP_HOME: "/home/operator",
@@ -65,10 +65,10 @@ const REFUSED = { code: 1, out: "" };
 
 describe("prompts", () => {
   test.each([
-    ["egov@10.1.2.3's password: "],
-    ["(egov@10.1.2.3) Password: "],
-    ["egov@10.1.2.3's PASSWORD:"],
-    ["(egov@10.1.2.3) password:\t "],
+    ["example-user@192.0.2.10's password: "],
+    ["(example-user@192.0.2.10) Password: "],
+    ["example-user@192.0.2.10's PASSWORD:"],
+    ["(example-user@192.0.2.10) password:\t "],
   ])("%j is answered with the first line of the entry", async (prompt) => {
     expect(await ask(prompt)).toMatchObject(answered("Secret-1\n"));
   });
@@ -79,22 +79,22 @@ describe("prompts", () => {
   });
 
   test("the expected prompts are answered with a proxy too", async () => {
-    expect(await ask("egov@10.1.2.3's password: ", { proxied: true })).toMatchObject(answered("Secret-1\n"));
+    expect(await ask("example-user@192.0.2.10's password: ", { proxied: true })).toMatchObject(answered("Secret-1\n"));
   });
 
   test.each([
-    ["another Login user", "root@10.1.2.3's password: "],
-    ["another host", "egov@10.1.2.4's password: "],
+    ["another Login user", "root@192.0.2.10's password: "],
+    ["another host", "example-user@192.0.2.11's password: "],
     ["a jump host", "(jump@bastion) Password: "],
-    ["a longer user", "xegov@10.1.2.3's password: "],
-    ["a regex match only", "egov@10a1b2c3's password: "],
+    ["a longer user", "xexample-user@192.0.2.10's password: "],
+    ["a regex match only", "example-user@10a1b2c3's password: "],
     ["a key passphrase", "Enter passphrase for key '/home/u/.ssh/id_ed25519': "],
     ["an OTP", "Verification code: "],
     ["a host key", "Are you sure you want to continue connecting (yes/no/[fingerprint])? "],
     ["a new password", "New password: "],
     ["a current password", "Current password: "],
-    ["text after the colon", "egov@10.1.2.3's password: extra"],
-    ["two lines", "egov@10.1.2.3's password:\nPassword: "],
+    ["text after the colon", "example-user@192.0.2.10's password: extra"],
+    ["two lines", "example-user@192.0.2.10's password:\nPassword: "],
   ])("%s gets no answer and reads nothing", async (_name, prompt) => {
     const pass = await fakePass("Secret-1\\n");
     expect(await ask(prompt, { pass: pass.file })).toMatchObject(REFUSED);
@@ -106,7 +106,7 @@ describe("reading the entry", () => {
   test("runs pass show by absolute path with only HOME, the fixed PATH and PASSWORD_STORE_DIR", async () => {
     const pass = await fakePass("Secret-1\\n");
     await ask("Password: ", { pass: pass.file });
-    expect(await readFile(join(pass.folder, "argv"), "utf8")).toBe("show\n--\negov/vm8/egov\n");
+    expect(await readFile(join(pass.folder, "argv"), "utf8")).toBe("show\n--\nexample-user/example-host-2/example-user\n");
     const env = (await readFile(join(pass.folder, "env"), "utf8"))
       .trim()
       .split("\n")
@@ -133,13 +133,13 @@ describe("reading the entry", () => {
   test("an empty first line sends nothing and reports an error naming the entry", async () => {
     const result = await ask("Password: ", { pass: (await fakePass("\\nafter-empty\\n")).file });
     expect(result).toMatchObject(REFUSED);
-    expect(result.err).toContain(`ssh-secrets-mcp ${TAG} error pass entry egov/vm8/egov has an empty first line; nothing was sent.\n`);
+    expect(result.err).toContain(`ssh-secrets-mcp ${TAG} error pass entry example-user/example-host-2/example-user has an empty first line; nothing was sent.\n`);
   });
 
   test("pass failing sends nothing and reports an error naming the entry", async () => {
     const result = await ask("Password: ", { pass: (await fakePass("partial\\n", 2)).file });
     expect(result).toMatchObject(REFUSED);
-    expect(result.err).toContain(`ssh-secrets-mcp ${TAG} error pass could not read entry egov/vm8/egov (exit 2).\n`);
+    expect(result.err).toContain(`ssh-secrets-mcp ${TAG} error pass could not read entry example-user/example-host-2/example-user (exit 2).\n`);
   });
 
   test("a failure set by the MCP server is reported instead of reading", async () => {
@@ -152,7 +152,7 @@ describe("reading the entry", () => {
 
   test("only one password attempt: a second prompt gets no answer", async () => {
     const once = join(await mkdtemp(join(dir, "once-")), "answered");
-    expect(await ask("(egov@10.1.2.3) Password: ", { once })).toMatchObject(answered("Secret-1\n"));
-    expect(await ask("egov@10.1.2.3's password: ", { once })).toMatchObject(REFUSED);
+    expect(await ask("(example-user@192.0.2.10) Password: ", { once })).toMatchObject(answered("Secret-1\n"));
+    expect(await ask("example-user@192.0.2.10's password: ", { once })).toMatchObject(REFUSED);
   });
 });

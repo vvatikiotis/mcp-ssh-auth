@@ -25,7 +25,7 @@ test("no tool of pi reaches the pass store, ~/.gnupg or ~/.ssh, in any spelling"
   const config = await shipped();
   const places = [
     "~/.password-store",
-    "~/.password-store/egov/egov-sys-VM-8/egov.gpg",
+    "~/.password-store/example-user/example-host-2/example-user.gpg",
     "~/.password-store/.git/config",
     "~/.password-store/.gpg-id",
     `${home}/.password-store/a.gpg`,
@@ -76,7 +76,7 @@ test("pi's write, edit and bash tools cannot change the Homebrew folders, the co
     "/USR/LOCAL/bin/gpg",
     "~/.config/ssh-secrets-mcp",
     "~/.config/ssh-secrets-mcp/config.yaml",
-    "~/.config/ssh-secrets-mcp/vm8-ca.pem",
+    "~/.config/ssh-secrets-mcp/example-host-2-ca.pem",
     `${home}/.config/ssh-secrets-mcp/config.yaml`,
     "~/.ssh/config",
     `${home}/.ssh/config`,
@@ -100,7 +100,7 @@ test("bash commands that run pass are refused", async () => {
   const config = await shipped();
   for (const command of [
     "pass",
-    "pass show egov/egov-sys-VM-8/egov",
+    "pass show example-user/example-host-2/example-user",
     "/opt/homebrew/bin/pass show a",
     "/usr/local/bin/pass show a",
     "echo $(pass show a)",
@@ -143,7 +143,7 @@ test("bash commands that name the control socket folder are refused, in /tmp and
     "ls /tmp/ssh-secrets-mcp-501",
     "ls /private/tmp/ssh-secrets-mcp-501/",
     "curl --unix-socket /tmp/ssh-secrets-mcp-501/f3a9c1 http://localhost/",
-    "ssh -S /private/tmp/ssh-secrets-mcp-501/c4b2 -O check egov-sys-VM-8",
+    "ssh -S /private/tmp/ssh-secrets-mcp-501/c4b2 -O check example-host-2",
     "ssh -o ControlPath=/tmp/ssh-secrets-mcp-0/x h",
   ]) {
     expect(autoDenied(config, command), command).toBeDefined();
@@ -165,7 +165,7 @@ test("ordinary bash commands run", async () => {
     "gpg --list-keys",
     "gpgconf --kill gpg-agent",
     "gpg --encrypt -r a f",
-    "ssh egov-sys-VM-8 uptime",
+    "ssh example-host-2 uptime",
     "ls ~/.ssh-secrets-mcp-backups",
     "ls /tmp/ssh-secrets-mcp-tests",
     "pnpm setup:pi",

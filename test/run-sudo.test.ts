@@ -61,14 +61,14 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     readonly passSleepS?: number;
   }
 
-  /** dpw logs in as pwuser (password), dkey as keyuser (key-only Host), droot as root (key). */
+  /** example-host-5 logs in as pwuser (password), dkey as keyuser (key-only Host), droot as root (key). */
   const start = async (options: StartOptions = {}) => {
     const pass = await fakePass(options.entry ?? `${PWUSER_PASSWORD}\nsecond line\n`, options.passSleepS);
     fixture = await startFixture({
-      config: `hosts:\n${options.hosts ?? "  dpw: { sudo: true }\n"}pass_path: ${pass.path}\n`,
+      config: `hosts:\n${options.hosts ?? "  example-host-5: { sudo: true }\n"}pass_path: ${pass.path}\n`,
       sshConfig:
-        sshd.hostBlock("dpw", "pwuser") + sshd.hostBlock("dkey", "keyuser", `  IdentityFile ${sshd.clientKey}`) + sshd.hostBlock("droot", "root") + onlyTestKey(),
-      passEntries: options.passEntries ?? ["egov/dpw/pwuser"],
+        sshd.hostBlock("example-host-5", "pwuser") + sshd.hostBlock("dkey", "keyuser", `  IdentityFile ${sshd.clientKey}`) + sshd.hostBlock("droot", "root") + onlyTestKey(),
+      passEntries: options.passEntries ?? ["example-user/example-host-5/pwuser"],
       gpgAgentConf: GUI_PINENTRY,
       ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
     });
@@ -79,26 +79,26 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
   const startKeyuser = (entry: string, options: Omit<StartOptions, "entry" | "hosts" | "passEntries"> = {}) =>
     start({ entry, hosts: "  dkey: { sudo: true }\n", passEntries: ["dkey/keyuser"], ...options });
 
-  const connect = async (f: Fixture, host = "dpw") => {
+  const connect = async (f: Fixture, host = "example-host-5") => {
     const result = await f.callTool("ssh_connect", { host, address: sshd.address });
     expect(textOf(result)).toMatch(new RegExp(`^Connected to '${host}'`));
   };
 
   const sudo = (f: Fixture, command: string, extra: Record<string, unknown> = {}) =>
-    f.callTool("ssh_run_sudo", { host: "dpw", command, ...extra });
+    f.callTool("ssh_run_sudo", { host: "example-host-5", command, ...extra });
 
   /** Whether a file exists on the Host, checked as the Login user of `host`. */
   const remoteFileExists = async (f: Fixture, host: string, file: string) =>
     textOf(await f.callTool("ssh_run", { host, command: `test -e ${file} && echo yes || echo no` })) === "yes\n[exit 0]";
 
   const WITHHELD =
-    "Output withheld: it contained a Credential or Access token used in this call. The Connection to 'dpw' was closed; call ssh_connect to open a new one.";
+    "Output withheld: it contained a Credential or Access token used in this call. The Connection to 'example-host-5' was closed; call ssh_connect to open a new one.";
 
-  /** The Connection to dpw is closed: ssh_hosts says so, and ssh_run needs ssh_connect first. */
+  /** The Connection to example-host-5 is closed: ssh_hosts says so, and ssh_run needs ssh_connect first. */
   const expectClosed = async (f: Fixture) => {
     const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ host: string; connection_open: boolean }>;
-    expect(hosts.find((h) => h.host === "dpw")?.connection_open).toBe(false);
-    expect(textOf(await f.callTool("ssh_run", { host: "dpw", command: "true" }))).toMatch(/^No Connection to 'dpw' is open/);
+    expect(hosts.find((h) => h.host === "example-host-5")?.connection_open).toBe(false);
+    expect(textOf(await f.callTool("ssh_run", { host: "example-host-5", command: "true" }))).toMatch(/^No Connection to 'example-host-5' is open/);
   };
 
   test("runs the command as root with the Login user's password from pass", async () => {
@@ -119,14 +119,14 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
   });
 
   test("sudo: false in the Allowlist entry fails without reading the entry or running", async () => {
-    const { f, pass } = await start({ hosts: "  dpw: { sudo: false }\n" });
+    const { f, pass } = await start({ hosts: "  example-host-5: { sudo: false }\n" });
     await connect(f);
     const readsAfterLogin = (await pass.runs()).length;
     const result = await sudo(f, "touch /tmp/sudo-false-ran");
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("sudo is not allowed on 'dpw': its Allowlist entry has sudo: false. Nothing was run.");
+    expect(textOf(result)).toBe("sudo is not allowed on 'example-host-5': its Allowlist entry has sudo: false. Nothing was run.");
     expect((await pass.runs()).length).toBe(readsAfterLogin);
-    expect(await remoteFileExists(f, "dpw", "/tmp/sudo-false-ran")).toBe(false);
+    expect(await remoteFileExists(f, "example-host-5", "/tmp/sudo-false-ran")).toBe(false);
   });
 
   test("no pass entry for the Login user fails with 'no pass entry', without running", async () => {
@@ -155,7 +155,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     const { f, pass } = await start();
     const result = await sudo(f, "true");
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toMatch(/^No Connection to 'dpw' is open\. Call ssh_connect/);
+    expect(textOf(result)).toMatch(/^No Connection to 'example-host-5' is open\. Call ssh_connect/);
     expect(await pass.runs()).toEqual([]);
   });
 
@@ -314,7 +314,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     let passStore: TestPassStore;
     beforeAll(async () => {
       passStore = await startPassStore();
-      passStore.insert("egov/dpw/pwuser", `${PWUSER_PASSWORD}\nsecond line\n`);
+      passStore.insert("example-user/example-host-5/pwuser", `${PWUSER_PASSWORD}\nsecond line\n`);
     }, 60_000);
     afterAll(async () => {
       await passStore?.stop();
@@ -322,8 +322,8 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
 
     test("runs through sudo with the first line of the Login user's entry", async () => {
       fixture = await startFixture({
-        config: `hosts:\n  dpw: { sudo: true }\npass_store: ${passStore.store}\npass_path: /usr/bin/pass\ngpg_path: ${passStore.gpgPath}\n`,
-        sshConfig: sshd.hostBlock("dpw", "pwuser") + onlyTestKey(),
+        config: `hosts:\n  example-host-5: { sudo: true }\npass_store: ${passStore.store}\npass_path: /usr/bin/pass\ngpg_path: ${passStore.gpgPath}\n`,
+        sshConfig: sshd.hostBlock("example-host-5", "pwuser") + onlyTestKey(),
         gpgAgentConf: GUI_PINENTRY,
       });
       await connect(fixture);

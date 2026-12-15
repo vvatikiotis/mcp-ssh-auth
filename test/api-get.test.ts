@@ -6,7 +6,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { connectVm1, fakePass, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
+import { connectExampleHost4, fakePass, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
 import { type Fixture, type FixtureOptions, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
@@ -35,7 +35,7 @@ afterEach(async () => {
 });
 
 interface StartOptions {
-  /** The `api:` section, indented under it; default: profile `app` on vm1, the test API on `localhost`. */
+  /** The `api:` section, indented under it; default: profile `app` on example-host-4, the test API on `localhost`. */
   readonly api?: string;
   /** What the fake pass prints; default: CREDENTIAL and a second line. */
   readonly entry?: string;
@@ -43,7 +43,7 @@ interface StartOptions {
 }
 
 const appProfile = () =>
-  `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: []\n`;
+  `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: []\n`;
 
 const start = async (options: StartOptions = {}) => {
   const pass = await fakePass(scratch, options.entry ?? `${CREDENTIAL}\nsecond line\n`);
@@ -51,7 +51,7 @@ const start = async (options: StartOptions = {}) => {
   return { f: fixture, pass };
 };
 
-const connect = (f: Fixture) => connectVm1(f, sshd);
+const connect = (f: Fixture) => connectExampleHost4(f, sshd);
 
 describe("api_get on a bearer API profile", () => {
   test("sends GET through the forward with base_url's Host header and the Credential, and returns status then body", async () => {
@@ -75,7 +75,7 @@ describe("api_get on a bearer API profile", () => {
 
 describe("header and basic API profiles", () => {
   const profileWith = (auth: string) =>
-    `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}\n    auth: ${auth}\n    deny_paths: []\n`;
+    `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: ${auth}\n    deny_paths: []\n`;
 
   test("header sends the Credential in the named header, and no Authorization", async () => {
     const { f } = await start({ api: profileWith("{ type: header, name: X-API-Key, entry: api/app }") });
@@ -126,7 +126,7 @@ const socketsIn = async (f: Fixture) => {
 
 describe("a Credential that cannot be sent in an HTTP header", () => {
   const profileWith = (auth: string) =>
-    `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}\n    auth: ${auth}\n    deny_paths: []\n`;
+    `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: ${auth}\n    deny_paths: []\n`;
 
   test.each([
     ["bearer", "{ type: bearer, entry: api/app }", "Cred\u0001ential"],
@@ -167,7 +167,7 @@ describe("the forward", () => {
     expect(textOf(await f.callTool("api_get", { profile: "app", path: "/b" }))).toBe("HTTP 200 OK\nok");
     expect(await socketsIn(f)).toEqual(after);
 
-    await f.callTool("ssh_close", { host: "vm1" });
+    await f.callTool("ssh_close", { host: "example-host-4" });
     expect(await f.sockets()).toEqual([]);
   });
 
@@ -176,7 +176,7 @@ describe("the forward", () => {
     const result = await f.callTool("api_get", { profile: "app", path: "/a" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      "No Connection to 'vm1' is open. Call ssh_connect (or ssh_connect_root for a root Login user) first.",
+      "No Connection to 'example-host-4' is open. Call ssh_connect (or ssh_connect_root for a root Login user) first.",
     );
     expect(api.seen).toEqual([]);
     expect(await pass.runs()).toEqual([]);
@@ -208,7 +208,7 @@ describe("path checks", () => {
 
   test("the profile's deny_paths block a path, after `..` and encoded dots are resolved, and nothing is sent", async () => {
     const { f, pass } = await start({
-      api: `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ["/secrets/**"]\n`,
+      api: `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ["/secrets/**"]\n`,
     });
     await connect(f);
     for (const path of ["/public/../secrets/x", "/public/%2e%2e/secrets/x", "/SECRETS"]) {
@@ -236,7 +236,7 @@ describe("path checks", () => {
 
   test("with a path in base_url, deny_paths match the agent's path, and `..` cannot climb above base_url's path", async () => {
     const { f } = await start({
-      api: `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}/api\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ["/admin/**"]\n`,
+      api: `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}/api\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ["/admin/**"]\n`,
     });
     await connect(f);
     const blocked = await f.callTool("api_get", { profile: "app", path: "/x/../admin/users" });
@@ -260,7 +260,7 @@ test("a Connection closed after its idle time leaves no forward socket behind", 
 describe("API profiles are checked at start", () => {
   const FIX = "Fix the file and restart the MCP server.";
   const profile = (lines: string) => `  bad:\n${lines}`;
-  const good = { host: "    host: vm1\n", url: () => `    base_url: http://localhost:${api.port}\n`, auth: "    auth: { type: bearer, entry: api/bad }\n", deny: "    deny_paths: []\n" };
+  const good = { host: "    host: example-host-4\n", url: () => `    base_url: http://localhost:${api.port}\n`, auth: "    auth: { type: bearer, entry: api/bad }\n", deny: "    deny_paths: []\n" };
 
   test.each([
     {
@@ -328,13 +328,13 @@ describe("API profiles are checked at start", () => {
     },
     {
       name: "a host that is not a string",
-      lines: () => "    host: [vm1]\n" + good.url() + good.auth + good.deny,
+      lines: () => "    host: [example-host-4]\n" + good.url() + good.auth + good.deny,
       problem: "api.bad.host: must be a non-empty string",
     },
     {
       name: "a host not in the Allowlist",
-      lines: () => "    host: vm9\n" + good.url() + good.auth + good.deny,
-      problem: "api.bad.host: 'vm9' is not in the Allowlist",
+      lines: () => "    host: example-host-3\n" + good.url() + good.auth + good.deny,
+      problem: "api.bad.host: 'example-host-3' is not in the Allowlist",
     },
     {
       name: "a missing deny_paths",
@@ -372,7 +372,7 @@ describe("API profiles are checked at start", () => {
     expect(await pass.runs()).toEqual([]);
 
     expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nok");
-    expect(textOf(await f.callTool("ssh_run", { host: "vm1", command: "echo hi" }))).toBe("hi\n[exit 0]");
+    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo hi" }))).toBe("hi\n[exit 0]");
   });
 
   test("an api section that is not a mapping fails every API call, and the SSH tools keep working", async () => {
@@ -381,7 +381,7 @@ describe("API profiles are checked at start", () => {
     const result = await f.callTool("api_get", { profile: "app", path: "/a" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(`${f.configFile}: api: must be a mapping. ${FIX}`);
-    expect(textOf(await f.callTool("ssh_run", { host: "vm1", command: "echo hi" }))).toBe("hi\n[exit 0]");
+    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo hi" }))).toBe("hi\n[exit 0]");
   });
 });
 
@@ -449,11 +449,11 @@ describe("responses", () => {
 describe("Withheld output", () => {
   const BLOCKED = "API profile 'app' is blocked after a leaked Credential or Access token, until the MCP server restarts.";
   const WITHHELD =
-    "Output withheld: it contained a Credential or Access token used in this call. API profile 'app' is now blocked until the MCP server restarts; the Connection to 'vm1' stays open.";
+    "Output withheld: it contained a Credential or Access token used in this call. API profile 'app' is now blocked until the MCP server restarts; the Connection to 'example-host-4' stays open.";
 
   const twoProfiles = () =>
     appProfile() +
-    `  other:\n    host: vm1\n    base_url: http://127.0.0.1:${api.port}\n    auth: { type: bearer, entry: api/other }\n    deny_paths: []\n`;
+    `  other:\n    host: example-host-4\n    base_url: http://127.0.0.1:${api.port}\n    auth: { type: bearer, entry: api/other }\n    deny_paths: []\n`;
 
   test.each([
     { name: "a 200 body", status: 200, body: () => `{"token":"${CREDENTIAL}"}` },
@@ -475,7 +475,7 @@ describe("Withheld output", () => {
     expect(api.seen.map((r) => r.url)).toEqual(["/leak"]);
 
     expect(textOf(await f.callTool("api_get", { profile: "other", path: "/fine" }))).toBe("HTTP 200 OK\nfine");
-    expect(textOf(await f.callTool("ssh_run", { host: "vm1", command: "echo hi" }))).toBe("hi\n[exit 0]");
+    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo hi" }))).toBe("hi\n[exit 0]");
   });
 
   test("a status text holding the Credential is withheld", async () => {

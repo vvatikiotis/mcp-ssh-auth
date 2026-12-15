@@ -123,7 +123,7 @@ test("a pass_store from the config file gets no access, like ~/.password-store, 
     await writeConfig(`pass_store: ${path}/\nhosts: {}\n`);
     expect(install().status).toBe(0);
     const config = await installed();
-    for (const target of [path, `${path}/egov/egov-sys-VM-8/egov.gpg`, `${path}/.git/config`]) {
+    for (const target of [path, `${path}/example-user/example-host-2/example-user.gpg`, `${path}/.git/config`]) {
       expect(refusedBy(config, "read", target, home), target).toBeDefined();
     }
     if (store.startsWith("HOME")) expect(refusedBy(config, "read", "~/vaults/pass/a.gpg", home)).toBeDefined();
@@ -175,7 +175,7 @@ test("refuses, writing nothing, when pass_store, pass_path or gpg_path is not an
 
 test.each([
   ["a top-level key", "hosts: {}\npass_stor: /x\n", "config.yaml: pass_stor: unknown field. Fix the file and run this again."],
-  ["a field in a Host entry", "hosts:\n  vm8: { sudo: true, sudo_user: x }\n", "config.yaml: hosts.vm8.sudo_user: unknown field."],
+  ["a field in a Host entry", "hosts:\n  example-host-2: { sudo: true, sudo_user: x }\n", "config.yaml: hosts.example-host-2.sudo_user: unknown field."],
 ])("refuses, writing nothing, when the config file has %s the MCP server does not know", async (_, yaml, named) => {
   await writeGuardrails({ enabled: false });
   await writeConfig(yaml);
@@ -184,7 +184,7 @@ test.each([
 });
 
 test("a config file with only keys the MCP server knows installs", async () => {
-  await writeConfig("hosts:\n  vm8: { sudo: true }\napi: {}\npass_store: /x\npass_path: /y/pass\ngpg_path: /z/gpg\n");
+  await writeConfig("hosts:\n  example-host-2: { sudo: true }\napi: {}\npass_store: /x\npass_path: /y/pass\ngpg_path: /z/gpg\n");
   const result = install();
   expect(result.stderr).toBe("");
   expect(result.status).toBe(0);

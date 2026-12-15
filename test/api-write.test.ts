@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { connectVm1, fakePass, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
+import { connectExampleHost4, fakePass, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
 import { type Fixture, type FixtureOptions, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
@@ -35,12 +35,12 @@ afterEach(async () => {
 });
 
 const appProfile = (denyPaths = "[]") =>
-  `  app:\n    host: vm1\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ${denyPaths}\n`;
+  `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ${denyPaths}\n`;
 
 const start = async (options: { api?: string; fixture?: Partial<FixtureOptions> } = {}) => {
   const pass = await fakePass(scratch, `${CREDENTIAL}\nsecond line\n`);
   fixture = await startApiFixture(sshd, pass.path, options.api ?? appProfile(), options.fixture);
-  await connectVm1(fixture, sshd);
+  await connectExampleHost4(fixture, sshd);
   return { f: fixture, pass };
 };
 
@@ -199,7 +199,7 @@ describe("path checks, responses and Withheld output as api_get", () => {
     const { f } = await start();
     const leak = await f.callTool("api_write", { profile: "app", method: "POST", path: "/echo", body: `guess ${CREDENTIAL}` });
     expect(textOf(leak)).toBe(
-      "Output withheld: it contained a Credential or Access token used in this call. API profile 'app' is now blocked until the MCP server restarts; the Connection to 'vm1' stays open.",
+      "Output withheld: it contained a Credential or Access token used in this call. API profile 'app' is now blocked until the MCP server restarts; the Connection to 'example-host-4' stays open.",
     );
     const again = await f.callTool("api_write", { profile: "app", method: "DELETE", path: "/users/7" });
     expect(textOf(again)).toBe("API profile 'app' is blocked after a leaked Credential or Access token, until the MCP server restarts.");
@@ -233,13 +233,13 @@ describe("timeout and abort", () => {
     const { f } = await start();
     let closed: Promise<unknown> | undefined;
     api.respond = () => {
-      closed = f.callTool("ssh_close", { host: "vm1" });
+      closed = f.callTool("ssh_close", { host: "example-host-4" });
     };
     const result = await f.callTool("api_write", { profile: "app", method: "PUT", path: "/users/7", body: "{}" });
     await closed;
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      "The Connection to 'vm1' vanished; the request to API profile 'app' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection. The API may still have applied the change; check before repeating it.",
+      "The Connection to 'example-host-4' vanished; the request to API profile 'app' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection. The API may still have applied the change; check before repeating it.",
     );
   });
 

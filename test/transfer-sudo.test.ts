@@ -66,21 +66,21 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     readonly passEntries?: ReadonlyArray<string>;
   }
 
-  /** An MCP server with an open Connection to dpw (pwuser, password login), and a fresh root-only remote folder. */
+  /** An MCP server with an open Connection to example-host-5 (pwuser, password login), and a fresh root-only remote folder. */
   const connected = async (options: StartOptions = {}) => {
     remote = sshd.exec("mktemp -d /srv/sst.XXXXXX").trim();
     sshd.exec(`chmod 0700 ${remote}`);
     const pass = await fakePass(options.entry ?? `${PWUSER_PASSWORD}\nsecond line\n`);
     if (options.keyLogin) sshd.exec(`install -d -o pwuser -m 0700 /home/pwuser/.ssh && cp /root/.ssh/authorized_keys /home/pwuser/.ssh/`);
     fixture = await startFixture({
-      config: `hosts:\n${options.hosts ?? "  dpw: { sudo: true }\n"}pass_path: ${pass.path}\n`,
-      sshConfig: sshd.hostBlock("dpw", "pwuser") + `Host *\n  IdentityFile ${sshd.clientKey}\n  IdentitiesOnly yes\n`,
-      passEntries: options.passEntries ?? ["egov/dpw/pwuser"],
+      config: `hosts:\n${options.hosts ?? "  example-host-5: { sudo: true }\n"}pass_path: ${pass.path}\n`,
+      sshConfig: sshd.hostBlock("example-host-5", "pwuser") + `Host *\n  IdentityFile ${sshd.clientKey}\n  IdentitiesOnly yes\n`,
+      passEntries: options.passEntries ?? ["example-user/example-host-5/pwuser"],
       gpgAgentConf: GUI_PINENTRY,
       ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
     });
-    const result = await fixture.callTool("ssh_connect", { host: "dpw", address: sshd.address });
-    expect(textOf(result)).toMatch(/^Connected to 'dpw'/);
+    const result = await fixture.callTool("ssh_connect", { host: "example-host-5", address: sshd.address });
+    expect(textOf(result)).toMatch(/^Connected to 'example-host-5'/);
     return { f: fixture, pass };
   };
 
@@ -91,11 +91,11 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
   };
 
   const WITHHELD =
-    "Output withheld: it contained a Credential or Access token used in this call. The Connection to 'dpw' was closed; call ssh_connect to open a new one.";
+    "Output withheld: it contained a Credential or Access token used in this call. The Connection to 'example-host-5' was closed; call ssh_connect to open a new one.";
 
-  /** The Connection to dpw is closed: ssh_run needs ssh_connect first. */
+  /** The Connection to example-host-5 is closed: ssh_run needs ssh_connect first. */
   const expectClosed = async (f: Fixture) => {
-    expect(textOf(await f.callTool("ssh_run", { host: "dpw", command: "true" }))).toMatch(/^No Connection to 'dpw' is open/);
+    expect(textOf(await f.callTool("ssh_run", { host: "example-host-5", command: "true" }))).toMatch(/^No Connection to 'example-host-5' is open/);
   };
 
   /** pwuser's private upload folders left in /tmp: none after any ssh_put_sudo. */
@@ -105,19 +105,19 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
   const transfer = async (f: Fixture, tool: "ssh_put_sudo" | "ssh_get_sudo") => {
     if (tool === "ssh_put_sudo") {
       await writeFile(join(f.workDir, "up"), "up\n");
-      return f.callTool(tool, { host: "dpw", local_path: "up", remote_path: join(remote, "up") });
+      return f.callTool(tool, { host: "example-host-5", local_path: "up", remote_path: join(remote, "up") });
     }
     sshd.exec(`echo down > ${remote}/down`);
-    return f.callTool(tool, { host: "dpw", remote_path: join(remote, "down"), local_path: "down" });
+    return f.callTool(tool, { host: "example-host-5", remote_path: join(remote, "down"), local_path: "down" });
   };
 
   describe.each(["ssh_put_sudo", "ssh_get_sudo"] as const)("%s refuses as ssh_run_sudo does", (tool) => {
     test("sudo: false in the Allowlist entry fails without reading the entry or running", async () => {
-      const { f, pass } = await connected({ hosts: "  dpw: { sudo: false }\n" });
+      const { f, pass } = await connected({ hosts: "  example-host-5: { sudo: false }\n" });
       const readsAfterLogin = (await pass.runs()).length;
       const result = await transfer(f, tool);
       expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe("sudo is not allowed on 'dpw': its Allowlist entry has sudo: false. Nothing was run.");
+      expect(textOf(result)).toBe("sudo is not allowed on 'example-host-5': its Allowlist entry has sudo: false. Nothing was run.");
       expect((await pass.runs()).length).toBe(readsAfterLogin);
       expect(sshd.exec(`ls -A ${remote}`).trim()).toBe(tool === "ssh_get_sudo" ? "down" : "");
       expect(existsSync(join(f.workDir, "down"))).toBe(false);
@@ -129,7 +129,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const { f, pass } = await connected({ passEntries: [], keyLogin: true });
       const result = await transfer(f, tool);
       expect(textOf(result)).toBe(
-        "sudo is unavailable on 'dpw': no pass entry <…>/dpw/pwuser holds the sudo password of 'pwuser'. Nothing was run.",
+        "sudo is unavailable on 'example-host-5': no pass entry <…>/example-host-5/pwuser holds the sudo password of 'pwuser'. Nothing was run.",
       );
       expect(await pass.runs()).toEqual([]);
       expect(sshd.exec(`ls -A ${remote}`).trim()).toBe(tool === "ssh_get_sudo" ? "down" : "");
@@ -148,8 +148,8 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
 
     test("without an open Connection it fails and says to call ssh_connect first", async () => {
       const { f } = await connected();
-      await f.callTool("ssh_close", { host: "dpw" });
-      expect(textOf(await transfer(f, tool))).toMatch(/^No Connection to 'dpw' is open\. Call ssh_connect/);
+      await f.callTool("ssh_close", { host: "example-host-5" });
+      expect(textOf(await transfer(f, tool))).toMatch(/^No Connection to 'example-host-5' is open\. Call ssh_connect/);
     });
   });
 
@@ -159,11 +159,11 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       await writeFile(join(f.workDir, "app.conf"), "root contents\n");
       const target = join(remote, "app.conf");
 
-      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target });
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
 
       expect(result.isError).toBeFalsy();
       expect(textOf(result)).toBe(
-        `Uploaded ${join(f.workDir, "app.conf")} to dpw:${target} as root through sudo.\n` +
+        `Uploaded ${join(f.workDir, "app.conf")} to example-host-5:${target} as root through sudo.\n` +
           `Size: 14 bytes. SHA-256: ${sha256("root contents\n")} (checked on the Host).\n` +
           "New file: owner root, group root, mode 0644.",
       );
@@ -177,7 +177,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const inode = sshd.exec(`stat -c %i ${target}`);
       await writeFile(join(f.workDir, "app.conf"), "new contents\n");
 
-      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target });
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
 
       expect(result.isError).toBeFalsy();
       const stamps = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim().split("\n");
@@ -185,7 +185,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(stamps[0]).toMatch(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z$/);
       const backup = `/var/backups/ssh-secrets-mcp/${stamps[0]}${target}`;
       expect(textOf(result)).toBe(
-        `Uploaded ${join(f.workDir, "app.conf")} to dpw:${target} as root through sudo.\n` +
+        `Uploaded ${join(f.workDir, "app.conf")} to example-host-5:${target} as root through sudo.\n` +
           `Size: 13 bytes. SHA-256: ${sha256("new contents\n")} (checked on the Host).\n` +
           `Backup of the old file: ${backup}. The file kept its owner pwuser, group daemon, mode 0640.`,
       );
@@ -198,7 +198,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const { f } = await connected();
       await writeFile(join(f.workDir, "a"), "a\n");
       const both = await f.callTool("ssh_put_sudo", {
-        host: "dpw",
+        host: "example-host-5",
         local_path: "a",
         remote_path: join(remote, "both"),
         mode: "0600",
@@ -208,7 +208,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(remoteFile(join(remote, "both"))).toEqual({ owner: "pwuser", group: "daemon", mode: "600", contents: "a\n" });
 
       // chown with a user alone leaves the group as created: root's.
-      const userOnly = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "a", remote_path: join(remote, "user"), owner: "pwuser" });
+      const userOnly = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "a", remote_path: join(remote, "user"), owner: "pwuser" });
       expect(textOf(userOnly)).toMatch(/\nNew file: owner pwuser, group root, mode 0644\.$/);
     });
 
@@ -216,10 +216,10 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const { f } = await connected();
       await writeFile(join(f.workDir, "a"), "a\n");
       const target = join(remote, "a");
-      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "a", remote_path: target, owner: "nosuchuser" });
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "a", remote_path: target, owner: "nosuchuser" });
       expect(result.isError).toBe(true);
       expect(textOf(result)).toBe(
-        `ssh_put_sudo to dpw:${target} failed: chown: invalid user: 'nosuchuser'\n` +
+        `ssh_put_sudo to example-host-5:${target} failed: chown: invalid user: 'nosuchuser'\n` +
           `Setting the owner of ${target} to nosuchuser failed; removed the new file.`,
       );
       expect(sshd.exec(`ls -A ${remote}`)).toBe("");
@@ -235,12 +235,12 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       sshd.exec(`printf 'old\\n' > ${target} && chown pwuser:daemon ${target} && chmod 0604 ${target}`);
       await writeFile(join(f.workDir, "app.conf"), "new\n");
 
-      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target, ...extra });
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target, ...extra });
 
       const args = named.replace(/ (is|are)$/, "");
       expect(result.isError).toBe(true);
       expect(textOf(result)).toBe(
-        `ssh_put_sudo to dpw:${target} failed: REFUSED: ${target} exists (owner pwuser, group daemon, mode 0604). ` +
+        `ssh_put_sudo to example-host-5:${target} failed: REFUSED: ${target} exists (owner pwuser, group daemon, mode 0604). ` +
           `${named} only for a new file: an existing file keeps its owner, group and mode. Nothing was written; leave out ${args} to overwrite it.`,
       );
       expect(remoteFile(target).contents).toBe("old\n");
@@ -251,7 +251,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const { f, pass } = await connected();
       const readsAfterLogin = (await pass.runs()).length;
       await writeFile(join(f.workDir, "a"), "a\n");
-      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "a", remote_path: join(remote, "a"), owner: "-R root" });
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "a", remote_path: join(remote, "a"), owner: "-R root" });
       expect(textOf(result)).toBe("owner must be 'user' or 'user:group', such as www-data:www-data; got '-R root'. Nothing was written.");
       expect((await pass.runs()).length).toBe(readsAfterLogin);
     });
@@ -264,7 +264,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       await writeFile(key, "private key\n");
       await link(key, join(f.workDir, "notes.txt"));
 
-      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "notes.txt", remote_path: join(remote, "notes.txt") });
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "notes.txt", remote_path: join(remote, "notes.txt") });
 
       expect(result.isError).toBe(true);
       expect(textOf(result)).toBe(
@@ -282,10 +282,10 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const { f } = await connected();
       const source = join(remote, "shadow-like");
       sshd.exec(`printf 'root only\\n' > ${source} && chmod 0600 ${source}`);
-      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: source, local_path: "copy" });
+      const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: source, local_path: "copy" });
       expect(result.isError).toBeFalsy();
       expect(textOf(result)).toBe(
-        `Downloaded dpw:${source} as root through sudo to ${join(f.workDir, "copy")}.\n` +
+        `Downloaded example-host-5:${source} as root through sudo to ${join(f.workDir, "copy")}.\n` +
           `Size: 10 bytes. SHA-256: ${sha256("root only\n")}.`,
       );
       expect(await readFile(join(f.workDir, "copy"), "utf8")).toBe("root only\n");
@@ -296,9 +296,9 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const source = join(remote, "a");
       sshd.exec(`echo new > ${source}`);
       await writeFile(join(f.workDir, "a"), "old\n");
-      const refused = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: source, local_path: "a" });
+      const refused = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: source, local_path: "a" });
       expect(textOf(refused)).toBe(`The local file ${join(f.workDir, "a")} exists. Set overwrite: true to replace it. Nothing was downloaded.`);
-      const replaced = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: source, local_path: "a", overwrite: true });
+      const replaced = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: source, local_path: "a", overwrite: true });
       expect(textOf(replaced)).toMatch(/, replacing the local file\.\n/);
       expect(await readFile(join(f.workDir, "a"), "utf8")).toBe("new\n");
     });
@@ -306,16 +306,16 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     test("refuses a remote symlink, naming the real path", async () => {
       const { f } = await connected();
       sshd.exec(`echo x > ${remote}/real && ln -s ${remote}/real ${remote}/link`);
-      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: join(remote, "link"), local_path: "a" });
+      const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: join(remote, "link"), local_path: "a" });
       expect(textOf(result)).toBe(
-        `ssh_get_sudo from dpw:${remote}/link failed: REFUSED: ${remote}/link is a symlink to ${remote}/real. Give the real path. The local file was not changed.`,
+        `ssh_get_sudo from example-host-5:${remote}/link failed: REFUSED: ${remote}/link is a symlink to ${remote}/real. Give the real path. The local file was not changed.`,
       );
     });
 
     test("a local path outside the working directory, without touching the Host", async () => {
       const { f, pass } = await connected();
       const readsAfterLogin = (await pass.runs()).length;
-      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: "/etc/shadow", local_path: "../out" });
+      const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: "/etc/shadow", local_path: "../out" });
       expect(textOf(result)).toBe(
         `REFUSED: local path '../out': it resolves to ${join(f.dir, "out")}, outside the working directory ${f.workDir}.`,
       );
@@ -328,7 +328,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const { f } = await connected();
       await writeFile(join(f.workDir, "a"), "a\n");
       // The missing folder's name is the password, so the Host's error names it.
-      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "a", remote_path: `${remote}/${PWUSER_PASSWORD}/a` });
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "a", remote_path: `${remote}/${PWUSER_PASSWORD}/a` });
       expect(result.isError).toBe(true);
       expect(textOf(result)).toBe(WITHHELD);
       await expectClosed(f);
@@ -337,7 +337,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
 
     test("ssh_get_sudo: error text containing the sudo password is withheld", async () => {
       const { f } = await connected();
-      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: `${remote}/${PWUSER_PASSWORD}`, local_path: "a" });
+      const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/${PWUSER_PASSWORD}`, local_path: "a" });
       expect(textOf(result)).toBe(WITHHELD);
       await expectClosed(f);
     });
@@ -346,7 +346,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const { f } = await connected();
       sshd.exec(`printf 'user=pwuser\\npassword=${PWUSER_PASSWORD}\\n' > ${remote}/creds`);
       await writeFile(join(f.workDir, "creds"), "keep\n");
-      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: `${remote}/creds`, local_path: "creds", overwrite: true });
+      const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/creds`, local_path: "creds", overwrite: true });
       expect(textOf(result)).toBe(WITHHELD);
       expect(await readFile(join(f.workDir, "creds"), "utf8")).toBe("keep\n");
       await expectClosed(f);
@@ -389,12 +389,12 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       // The SHA-256 check of the written file hangs: the file has been overwritten by then.
       slow(`sha256sum ${target}`);
 
-      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target });
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
 
       expect(result.isError).toBe(true);
       const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
       const backup = `/var/backups/ssh-secrets-mcp/${stamp}${target}`;
-      expect(textOf(result)).toBe(`ssh_put_sudo to dpw:${target} timed out after 1.5 s. Restored ${target} from the backup ${backup}.`);
+      expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} timed out after 1.5 s. Restored ${target} from the backup ${backup}.`);
       expect(remoteFile(target)).toEqual({ owner: "root", group: "root", mode: "640", contents: "old\n" });
       expect(sshd.exec(`stat -c %i ${target}`)).toBe(inode);
       noWorkLeft();
@@ -406,9 +406,9 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       await writeFile(join(f.workDir, "new.conf"), "new\n");
       slow(`sha256sum ${target}`);
 
-      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "new.conf", remote_path: target });
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "new.conf", remote_path: target });
 
-      expect(textOf(result)).toBe(`ssh_put_sudo to dpw:${target} timed out after 1.5 s. Removed the new file ${target}.`);
+      expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} timed out after 1.5 s. Removed the new file ${target}.`);
       expect(sshd.exec(`ls -A ${remote}`)).toBe("");
       noWorkLeft();
     });
@@ -420,9 +420,9 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       await writeFile(join(f.workDir, "app.conf"), "new\n");
       slow("cat");
 
-      const result = await f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target });
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
 
-      expect(textOf(result)).toBe(`ssh_put_sudo to dpw:${target} timed out after 1.5 s. ${target} was not changed.`);
+      expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} timed out after 1.5 s. ${target} was not changed.`);
       sshd.exec(`rm -f ${SLOW}`);
       expect(remoteFile(target).contents).toBe("old\n");
       expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
@@ -437,7 +437,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       slow(`sha256sum ${target}`);
 
       const abort = new AbortController();
-      const call = f.callTool("ssh_put_sudo", { host: "dpw", local_path: "app.conf", remote_path: target }, abort.signal);
+      const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target }, abort.signal);
       await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
       abort.abort();
       await expect(call).rejects.toThrow();
@@ -454,9 +454,9 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       await writeFile(join(f.workDir, "app.log"), "old\n");
       slow("cat");
 
-      const result = await f.callTool("ssh_get_sudo", { host: "dpw", remote_path: `${remote}/app.log`, local_path: "app.log", overwrite: true });
+      const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/app.log`, local_path: "app.log", overwrite: true });
 
-      expect(textOf(result)).toBe(`ssh_get_sudo from dpw:${remote}/app.log timed out after 1.5 s. The local file was not changed.`);
+      expect(textOf(result)).toBe(`ssh_get_sudo from example-host-5:${remote}/app.log timed out after 1.5 s. The local file was not changed.`);
       expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("old\n");
     });
   });

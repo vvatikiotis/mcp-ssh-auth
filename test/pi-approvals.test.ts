@@ -57,12 +57,12 @@ const pick = (prefix: string) => (options: string[]) => options.find((o) => o.st
 
 test("an ask tool prompts the Operator, showing its arguments, and runs when allowed once", async () => {
   answer = pick("Allow once");
-  const result = await call("ssh_connect", { host: "egov-sys-VM-8", address: "10.0.0.8:22" });
+  const result = await call("ssh_connect", { host: "example-host-2", address: "192.0.2.13:22" });
   expect(result).toBeUndefined();
   expect(prompts).toHaveLength(1);
   expect(prompts[0]!.title).toContain("ssh_connect");
-  expect(prompts[0]!.title).toContain('"host": "egov-sys-VM-8"');
-  expect(prompts[0]!.title).toContain('"address": "10.0.0.8:22"');
+  expect(prompts[0]!.title).toContain('"host": "example-host-2"');
+  expect(prompts[0]!.title).toContain('"address": "192.0.2.13:22"');
   expect(prompts[0]!.blockedKind).toBe("permission");
 });
 

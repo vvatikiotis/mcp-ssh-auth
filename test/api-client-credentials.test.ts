@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { answerOk, connectVm1, fakePass, type Respond, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
+import { answerOk, connectExampleHost4, fakePass, type Respond, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
 import { type Fixture, type FixtureOptions, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
@@ -63,13 +63,13 @@ interface StartOptions {
 }
 
 const ccProfile = (clientId: string) =>
-  `  kc:\n    host: vm1\n    base_url: http://localhost:${server.port}\n    auth:\n      type: client_credentials\n` +
+  `  kc:\n    host: example-host-4\n    base_url: http://localhost:${server.port}\n    auth:\n      type: client_credentials\n` +
   `      token_path: ${TOKEN_PATH}\n      client_id: "${clientId}"\n      entry: api/kc\n    deny_paths: []\n`;
 
 const start = async (options: StartOptions = {}) => {
   const pass = await fakePass(scratch, options.entry ?? `${SECRET}\nsecond line\n`);
   fixture = await startApiFixture(sshd, pass.path, ccProfile(options.clientId ?? "ssh-secrets-mcp"), options.fixture);
-  await connectVm1(fixture, sshd);
+  await connectExampleHost4(fixture, sshd);
   return { f: fixture, pass };
 };
 
@@ -220,7 +220,7 @@ describe("a failed token request", () => {
 
 describe("Withheld output", () => {
   const WITHHELD =
-    "Output withheld: it contained a Credential or Access token used in this call. API profile 'kc' is now blocked until the MCP server restarts; the Connection to 'vm1' stays open.";
+    "Output withheld: it contained a Credential or Access token used in this call. API profile 'kc' is now blocked until the MCP server restarts; the Connection to 'example-host-4' stays open.";
   const BLOCKED = "API profile 'kc' is blocked after a leaked Credential or Access token, until the MCP server restarts.";
 
   test.each([
