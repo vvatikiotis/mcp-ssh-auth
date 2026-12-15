@@ -8,7 +8,7 @@ What it sets:
 - `sandbox.enabled`: Bash commands run in the sandbox.
 - `sandbox.allowUnsandboxedCommands: false`: a Bash command can never run outside the sandbox.
 - `sandbox.failIfUnavailable: true`: Bash fails rather than running without the sandbox when it cannot start.
-- `sandbox.filesystem.denyRead` on `~/.password-store`, `~/.gnupg` and `~/.ssh`, with `allowRead` re-opening `~/.ssh/config` for the shell; `Read` and `Edit` deny rules on the same places, so the Read tool cannot read `~/.ssh/config` either.
+- `sandbox.filesystem.denyRead` on `~/.password-store`, `~/.gnupg` and all of `~/.ssh`; `Read` and `Edit` deny rules on the same places, which Claude Code also applies to file paths in Bash commands. Nothing under `~/.ssh`, `~/.ssh/config` included, reaches the agent; it learns the Hosts from `ssh_hosts`.
 - `sandbox.filesystem.denyWrite` and `Edit` deny rules on `/opt/homebrew`, `/usr/local`, `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`.
 - `Edit` deny rules on the control socket folder, `/tmp/ssh-secrets-mcp-*` and macOS's `/private/tmp/ssh-secrets-mcp-*`, so the file tools cannot add a program to the private folder of `gpg` links there. Its name holds the uid, so the installer adds your own folder, in both spellings, to `sandbox.filesystem.denyWrite`.
 - No `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`: Unix sockets stay blocked, so the harness's tools cannot reach the MCP server's control sockets.

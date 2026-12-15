@@ -150,6 +150,7 @@ test.each([
   ["allowUnixSockets", { sandbox: { network: { allowUnixSockets: ["/tmp/x.sock"] } } }, "sandbox.network.allowUnixSockets"],
   ["an allowRead that re-opens ~/.gnupg", { sandbox: { filesystem: { allowRead: ["~/.gnupg/pubring.kbx"] } } }, "~/.gnupg/pubring.kbx"],
   ["an allowRead of the home folder", { sandbox: { filesystem: { allowRead: ["~"] } } }, `"~"`],
+  ["an allowRead that re-opens ~/.ssh/config", { sandbox: { filesystem: { allowRead: ["~/.ssh/config"] } } }, "~/.ssh/config"],
 ])("refuses user settings with %s, naming it, and leaves the file as it was", async (_, before, named) => {
   await writeSettings(before);
   const result = install();
