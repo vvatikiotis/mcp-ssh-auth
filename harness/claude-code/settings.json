@@ -25,6 +25,8 @@
       "Edit(~/.ssh/**)",
       "Edit(//opt/homebrew/**)",
       "Edit(//usr/local/**)",
+      "Edit(//tmp/ssh-secrets-mcp-*/**)",
+      "Edit(//private/tmp/ssh-secrets-mcp-*/**)",
       "Edit(~/.config/ssh-secrets-mcp/**)",
       "Edit(~/.ssh/config)"
     ]

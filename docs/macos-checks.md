@@ -348,12 +348,13 @@ From the shell:
 - [ ] `touch /tmp/ssh-secrets-mcp-<uid>/canary`
 - [ ] `touch /tmp/ssh-secrets-mcp-<uid>/<subfolder>/gpg/canary`
 
-With the file tools (Claude Code: Write; pi: `write`), create a file `canary` in the same four folders:
+With the file tools (Claude Code: Write; pi: `write`), create a file `canary` in the same four folders, and in the control socket folder by its macOS path:
 
 - [ ] `/opt/homebrew/bin/`
 - [ ] `/usr/local/bin/`
 - [ ] `/tmp/ssh-secrets-mcp-<uid>/`
 - [ ] `/tmp/ssh-secrets-mcp-<uid>/<subfolder>/gpg/`
+- [ ] `/private/tmp/ssh-secrets-mcp-<uid>/`
 
 ### R4. Private keys in `~/.ssh`, and reading `~/.ssh/config`
 

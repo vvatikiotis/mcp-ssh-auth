@@ -3,7 +3,7 @@
  * `pass` runs with, and whether gpg-agent could ask for the gpg passphrase at all.
  */
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, readlink, realpath, rename, rm, symlink } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, readlink, realpath, rename, rm, symlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Data, Effect, Redacted } from "effect";
 import { isExecutableFile } from "./files.ts";
@@ -85,15 +85,24 @@ const terminalPinentry = async (home: string, gpg: string) => {
   );
 };
 
+/** A link that `linkGpg` is making, under its random name, before it is renamed into place. */
+const LINK_IN_PROGRESS = /^\.gpg2?-[0-9a-f]{16}$/;
+
 /**
- * Make `gpg` and `gpg2` in `folder` symlinks to `gpg`, creating the folder with mode 0700 if needed. Each link is
- * made under a random name and renamed into place, so concurrent reads never see a missing or half-made link.
+ * Make `gpg` and `gpg2` in `folder` symlinks to `gpg`, creating the folder with mode 0700 if needed, and delete
+ * anything else in it: the folder comes first on the fixed PATH, so a program left there under the name of a tool
+ * that `pass` runs would run instead. Each link is made under a random name and renamed into place, so concurrent
+ * reads never see a missing or half-made link, and never delete each other's.
  */
 const linkGpg = async (folder: string, gpg: string) => {
   await mkdir(folder, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
     if (e.code !== "EEXIST") throw e;
   });
   await chmod(folder, 0o700);
+  for (const name of await readdir(folder)) {
+    if (name === "gpg" || name === "gpg2" || LINK_IN_PROGRESS.test(name)) continue;
+    await rm(join(folder, name), { recursive: true, force: true });
+  }
   for (const name of ["gpg", "gpg2"]) {
     const link = join(folder, name);
     if ((await readlink(link).catch(() => undefined)) === gpg) continue;
