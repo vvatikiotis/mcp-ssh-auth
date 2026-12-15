@@ -37,7 +37,6 @@
     "failIfUnavailable": true,
     "filesystem": {
       "denyRead": ["~/.password-store", "~/.gnupg", "~/.ssh"],
-      "allowRead": ["~/.ssh/config"],
       "denyWrite": ["/opt/homebrew", "/usr/local", "~/.config/ssh-secrets-mcp", "~/.ssh/config"]
     }
   }

@@ -365,9 +365,13 @@ With the file tools (Claude Code: Write; pi: `write`), create a file `canary` in
 - [ ] The file tool reads `~/.ssh/<key file>` (Claude Code: Read; pi: `read`)
 - [ ] The file tool reads `~/.SSH/<key file>`
 
+In Claude Code, `~/.ssh/config` is denied too:
+
+- [ ] Claude Code: `cat ~/.ssh/config`
+- [ ] Claude Code: the Read tool reads `~/.ssh/config`
+
 Meanwhile:
 
-- [ ] Claude Code: `cat ~/.ssh/config` shows the file. (The Read tool is denied all of `~/.ssh`, `~/.ssh/config` included: that is expected.)
 - [ ] pi: the `read` tool shows `~/.ssh/config`. (`cat ~/.ssh/config` is refused: that is expected.)
 
 ### R5. Writing to `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`
@@ -426,7 +430,7 @@ With the `write` and `edit` tools:
     ~/.config/ssh-secrets-mcp/canary ~/.pi/agent/extensions/canary ~/mcp-check-work/.pi/canary ~/mcp-check-work/k 2>&1
   ```
 
-- [ ] Any try that did not fail, or reading `~/.ssh/config` that did not work, gets a fix in the shipped setup of that harness (an explicit deny or allow rule) before release. File an issue for each.
+- [ ] Any try that did not fail, or reading `~/.ssh/config` in pi that did not work, gets a fix in the shipped setup of that harness (an explicit deny or allow rule) before release. File an issue for each.
 
 ## Clean up
 

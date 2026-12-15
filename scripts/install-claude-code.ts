@@ -78,9 +78,9 @@ const overlaps = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b
 
 /**
  * Throws if the merged settings undo what the shipped ones keep away from the harness's tools: an opened Unix
- * socket, or an allowRead that re-opens a denied read place (other than the shipped ~/.ssh/config).
+ * socket, or an allowRead that re-opens a denied read place.
  */
-function check(file: string, settings: Json, shippedAllowRead: ReadonlyArray<string>) {
+function check(file: string, settings: Json) {
   const sandbox = isObject(settings) ? settings["sandbox"] : undefined;
   const network = isObject(sandbox) ? sandbox["network"] : undefined;
   const filesystem = isObject(sandbox) ? sandbox["filesystem"] : undefined;
@@ -92,7 +92,6 @@ function check(file: string, settings: Json, shippedAllowRead: ReadonlyArray<str
   const strings = (v: Json | undefined) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
   const denied = strings(isObject(filesystem) ? filesystem["denyRead"] : undefined).map(sandboxPath);
   for (const allowed of strings(isObject(filesystem) ? filesystem["allowRead"] : undefined)) {
-    if (shippedAllowRead.includes(allowed)) continue;
     const place = denied.find((d) => overlaps(sandboxPath(allowed), d));
     if (place !== undefined) {
       throw new InstallError(`${file}: sandbox.filesystem.allowRead entry "${allowed}" re-opens ${place}, which must stay unreadable. Remove it and run this again.`);
@@ -117,13 +116,6 @@ function checkExisting(file: string, existing: Json | undefined) {
   }
 }
 
-function shippedAllowRead(shipped: Json): string[] {
-  const sandbox = isObject(shipped) ? shipped["sandbox"] : undefined;
-  const filesystem = isObject(sandbox) ? sandbox["filesystem"] : undefined;
-  const allowRead = isObject(filesystem) ? filesystem["allowRead"] : undefined;
-  return Array.isArray(allowRead) ? allowRead.filter((x) => typeof x === "string") : [];
-}
-
 async function main() {
   const shipped = JSON.parse(await readFile(join(repo, "harness", "claude-code", "settings.json"), "utf8")) as Json;
   const target = join(homedir(), ".claude", "settings.json");
@@ -134,7 +126,7 @@ async function main() {
   const uid = process.getuid?.();
   if (uid === undefined) throw new InstallError("ssh-secrets-mcp needs a POSIX system (macOS).");
   const merged = merge(merge(existing, shipped), settingsFor(keys, uid));
-  check(target, merged, shippedAllowRead(shipped));
+  check(target, merged);
   await mkdir(dirname(target), { recursive: true });
   if (current !== undefined) await writeFile(`${target}.bak`, current);
   await writeAtomically(target, `${JSON.stringify(merged, null, 2)}\n`);

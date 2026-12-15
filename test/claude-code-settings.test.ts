@@ -49,7 +49,7 @@ test("the sandbox is on and keeps sandboxed commands away from the pass store, g
   const { sandbox } = await shipped();
   expect(sandbox?.enabled).toBe(true);
   expect(sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining(["~/.password-store", "~/.gnupg", "~/.ssh"]));
-  expect(sandbox?.filesystem?.allowRead).toEqual(["~/.ssh/config"]);
+  expect(sandbox?.filesystem ?? {}).not.toHaveProperty("allowRead");
 });
 
 test("a Bash command never runs outside the sandbox, and Bash fails when the sandbox cannot start", async () => {
