@@ -87,6 +87,8 @@ const sshG = (alias: string, options: SshConfigOptions) =>
           .split("\n")
           .map((line) => line.trim())
           .filter((line) => line !== "" && !line.startsWith("debug"))
+          // ssh -vvv prints its version first ("OpenSSH_9.9p2, LibreSSL 3.3.6"); macOS's ssh does so before a config error.
+          .filter((line) => !/^OpenSSH_[^\s,]+, /.test(line))
           .filter((line) => !line.startsWith("Pseudo-terminal will not be allocated"))
           .join("; ");
         resume(Effect.fail(new SshResolveError({ message: `ssh -G cannot resolve '${alias}': ${reason || error.message}` })));
