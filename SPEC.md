@@ -4,7 +4,7 @@ A local **MCP server** that lets an agent run commands on remote **Hosts**, tran
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: implemented and tested on Linux; macOS checks are pending (#19, #20). No coverage gaps are open; two proposals are (see "Proposed").
+Status: implemented and tested on Linux; macOS checks are pending (#19, #20), and so is one approved change (see "A home folder the MCP server does not start in"). No coverage gaps are open; two proposals are (see "Proposed").
 
 ## Design rule: API-agnostic
 
@@ -335,6 +335,16 @@ Version 1 runs on macOS, but the tests ran on Linux. These parts of the behavior
 - Connecting, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, the error lines kept under `LogLevel=ERROR`, and the `Including file` and `Reading configuration data` lines of `ssh -vvv -G`.
 - A busy process not taken for ended: a full listen queue refusing the check (see "Process and lifetime"; the retries are tested on Linux).
 - Harness setup: whether Claude Code (Seatbelt) and pi enforce the shipped settings; see the release check below (#19).
+
+### A home folder the MCP server does not start in
+
+Approved by the Operator on 2026-12-15. Changes "Process and lifetime" and the `Include` rules in "Config file", which until then describe the current behavior. Today a home folder whose path holds glob characters or characters outside ASCII fails the check only for `Include` globs expanded under it; a plain path still passes.
+
+- The home folder is `$HOME`, and also the home folder of the Operator's account when the two differ. ssh expands `~` and the paths relative to `~/.ssh` under one of them (see "Config file"), and a glob reads such characters differently from platform to platform.
+- **Given** the path of either home folder holds `*`, `?`, `[`, a backslash, or a character outside ASCII **When** a harness starts the MCP server **Then** it does not start: it writes one error to stderr naming the folder and the character, and exits with a non-zero status, before it reads the config file or opens a Connection. The harness shows the MCP server as failed; its log holds the error.
+  Example: `HOME=/Users/josé`: "ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é', a character outside ASCII, which ssh may expand differently from platform to platform."
+- This is the only problem that stops the MCP server from starting. Every other one (a bad config file, an unusable control socket folder) lets it start and fails each tool call, as before.
+- The `Include` rule that refuses a glob under such a home folder goes, since the MCP server no longer runs there.
 
 ### Release check: harness setup
 
