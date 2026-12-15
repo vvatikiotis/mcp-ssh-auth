@@ -6,7 +6,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
@@ -28,7 +28,7 @@ let remote: string;
 const slowFlag = () => join(fakeBin, "slow");
 
 beforeAll(async () => {
-  hostDir = await mkdtemp("/tmp/sst-host.");
+  hostDir = await realpath(await mkdtemp("/tmp/sst-host.")); // /private/tmp on macOS
   hostHome = join(hostDir, "home");
   fakeBin = join(hostDir, "bin");
   hostTmp = join(hostDir, "tmp");
