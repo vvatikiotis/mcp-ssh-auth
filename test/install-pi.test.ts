@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { stableNodePath } from "../scripts/install-shared.ts";
 import { refusedBy } from "./guardrails.ts";
 
 const repo = join(import.meta.dirname, "..");
@@ -40,10 +41,10 @@ test("with no pi settings and no config file, installs the extension and the shi
   expect(await installed()).toEqual(await shipped());
 });
 
-test("prints the commands that install guardrails and register the MCP server at user level as ssh-secrets-mcp", () => {
+test("prints the commands that install guardrails and register the MCP server at user level as ssh-secrets-mcp", async () => {
   const result = install();
   expect(result.stdout).toContain("pi install npm:@aliou/pi-guardrails");
-  expect(result.stdout).toContain(`pi mcp add ssh-secrets-mcp -- ${process.execPath} ${join(repo, "src", "main.ts")}`);
+  expect(result.stdout).toContain(`pi mcp add ssh-secrets-mcp -- ${await stableNodePath(process.execPath)} ${join(repo, "src", "main.ts")}`);
 });
 
 test("installs in the folder that PI_CODING_AGENT_DIR names, where pi and guardrails then read it", async () => {

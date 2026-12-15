@@ -1,5 +1,5 @@
 /** What both harness installers share: JSON values, refusals, reading the config file's `pass` keys, safe writes. */
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { normalize } from "node:path";
 import { parse } from "yaml";
 import { checkPassKeyPaths, unknownConfigKey } from "../src/config.ts";
@@ -65,4 +65,21 @@ export async function writeAtomically(file: string, text: string) {
   const temp = `${file}.tmp-${process.pid}`;
   await writeFile(temp, text);
   await rename(temp, file);
+}
+
+/**
+ * The node to put in the registration command: `execPath`, unless it is a versioned Homebrew path
+ * (`<prefix>/Cellar/<formula>/<version>/bin/node`), which the next `brew upgrade` deletes. Then the first of
+ * `<prefix>/bin/node` and `<prefix>/opt/<formula>/bin/node` (a keg-only formula such as `node@22` has only the latter)
+ * that leads to the same file, so the command keeps working across upgrades and still runs the node the installer ran.
+ */
+export async function stableNodePath(execPath: string): Promise<string> {
+  const cellar = /^(.+)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(execPath);
+  if (!cellar) return execPath;
+  const [, prefix, formula] = cellar;
+  const real = await realpath(execPath).catch(() => execPath);
+  for (const candidate of [`${prefix}/bin/node`, `${prefix}/opt/${formula}/bin/node`]) {
+    if ((await realpath(candidate).catch(() => undefined)) === real) return candidate;
+  }
+  return execPath;
 }

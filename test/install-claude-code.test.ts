@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { stableNodePath } from "../scripts/install-shared.ts";
 
 const repo = join(import.meta.dirname, "..");
 const script = join(repo, "scripts", "install-claude-code.ts");
@@ -58,10 +59,10 @@ test("this user's control socket folder is read-only: for sandboxed commands, an
   );
 });
 
-test("prints the command that registers the MCP server at user level as ssh-secrets-mcp", () => {
+test("prints the command that registers the MCP server at user level as ssh-secrets-mcp", async () => {
   const result = install();
   expect(result.stdout).toContain(
-    `claude mcp add --scope user ssh-secrets-mcp -- ${process.execPath} ${join(repo, "src", "main.ts")}`,
+    `claude mcp add --scope user ssh-secrets-mcp -- ${await stableNodePath(process.execPath)} ${join(repo, "src", "main.ts")}`,
   );
 });
 
