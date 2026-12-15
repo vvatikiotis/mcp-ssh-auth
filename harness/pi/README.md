@@ -50,4 +50,4 @@ Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP se
 
 Run the installer again after changing `pass_store`, `pass_path` or `gpg_path`: it replaces the rules for the old paths.
 
-Before version 1 ships, the release check in SPEC.md ("Release check: harness setup") must pass on macOS with this setup.
+The release check in SPEC.md ("Release check: harness setup") passed on macOS with this setup on 2026-12-15.
