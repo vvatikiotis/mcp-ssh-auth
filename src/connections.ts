@@ -24,8 +24,12 @@ import { type ResolvedHost, type Route, resolveHost, SAFE_PATH, SSH_BIN, type Ss
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { mustWithhold, WITHHELD_MESSAGE } from "./withheld.ts";
 
-/** The whole `ssh_connect` call is capped at this, in milliseconds. */
-const CONNECT_CAP_MS = CONNECT_TIMEOUT_S * 1000;
+/**
+ * The whole `ssh_connect` call is capped at this, in seconds: 1 s more than ssh's `ConnectTimeout`, so that when ssh
+ * gives up on its own it prints its error line before the cap kills it.
+ */
+const CONNECT_CAP_S = CONNECT_TIMEOUT_S + 1;
+const CONNECT_CAP_MS = CONNECT_CAP_S * 1000;
 /** `ssh -O exit` talks to a local socket only; it should return at once. */
 const CONTROL_TIMEOUT_MS = 10_000;
 
@@ -416,7 +420,10 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (expired === "read") {
         return yield* fail(`reading pass entry ${entry} timed out after ${options.readTimeoutMs / 1000} s.${reason ? `\n${reason}` : ""}`);
       }
-      if (expired === "connect" || /timed out/i.test(shown)) {
+      if (expired === "connect") {
+        return yield* fail(`timed out after ${CONNECT_CAP_S} s.${reason ? `\n${reason}` : ""}`);
+      }
+      if (/timed out/i.test(shown)) {
         return yield* fail(`timed out after ${CONNECT_TIMEOUT_S} s.${reason ? `\n${reason}` : ""}`);
       }
       let why = shown ? reason : [`ssh exited with ${result.code}`, reason].filter(Boolean).join("\n");
@@ -446,7 +453,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const last = result.out.trimEnd().split("\n").at(-1)?.trim() ?? "";
       if (result.code === 0 && !result.timedOut && /^\d+$/.test(last)) return Number(last);
       const why = result.timedOut
-        ? `it timed out (the ${CONNECT_TIMEOUT_S} s limit of ssh_connect ran out)`
+        ? `it timed out (the ${CONNECT_CAP_S} s limit of ssh_connect ran out)`
         : `it exited with ${result.code ?? "a signal"}${result.code === 0 ? " but printed no user id" : ""} (its output is never shown: it comes from the Host)`;
       return yield* new ToolError({
         message: `Could not check whether the Login user '${handle.loginUser}' of '${host}' is root: 'id -u' failed: ${why}. Closed the new Connection.`,
@@ -499,7 +506,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
             duration: CONNECT_CAP_MS,
             orElse: () =>
               Effect.fail(
-                new ToolError({ message: `Connecting to '${host}' timed out after ${CONNECT_TIMEOUT_S} s, before the login started.` }),
+                new ToolError({ message: `Connecting to '${host}' timed out after ${CONNECT_CAP_S} s, before the login started.` }),
               ),
           }),
         );

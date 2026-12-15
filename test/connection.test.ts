@@ -259,7 +259,7 @@ describe("login rules", () => {
     }
   });
 
-  test("ssh_connect times out after 10 s on a Host that never answers, saying so", async () => {
+  test("ssh_connect times out after 10 s on a Host that never answers, showing ssh's own line: the 11 s cap has not run out", async () => {
     // A TCP server that accepts and never sends the SSH banner.
     const silent = createServer(() => {});
     await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
@@ -272,9 +272,9 @@ describe("login rules", () => {
       const result = await f.callTool("ssh_connect", { host: "example-host-4", address: `127.0.0.1:${port}` });
       const elapsed = Date.now() - started;
       expect(result.isError).toBe(true);
-      expect(textOf(result)).toMatch(new RegExp(`^Login to 'example-host-4' as '${sshd.user}' failed: timed out after 10 s\\.`));
+      expect(textOf(result)).toBe(`Login to 'example-host-4' as '${sshd.user}' failed: timed out after 10 s.\nConnection timed out during banner exchange`);
       expect(elapsed).toBeGreaterThan(9_000);
-      expect(elapsed).toBeLessThan(12_000);
+      expect(elapsed).toBeLessThan(11_000);
       await expectNoConnection(f);
     } finally {
       silent.close();
@@ -285,7 +285,7 @@ describe("login rules", () => {
 describe("ssh_connect time cap", () => {
   test("counts from the start of the call: time spent before the login counts too", async () => {
     // `Match exec` runs on every ssh call that reads the config: the first two (ssh -G, then the master login) each
-    // take 6 s. Each step alone fits in 10 s; together they do not.
+    // take 6 s. Each step alone fits in the 11 s cap; together they do not.
     const slowDir = await mkdtemp("/tmp/sst-slow.");
     const slow = join(slowDir, "slow.sh");
     await writeFile(
@@ -298,9 +298,9 @@ describe("ssh_connect time cap", () => {
       const started = Date.now();
       const result = await connect(f);
       const elapsed = Date.now() - started;
-      expect(textOf(result)).toMatch(new RegExp(`^Login to 'example-host-4' as '${sshd.user}' failed: timed out after 10 s\\.`));
-      expect(elapsed).toBeGreaterThan(9_000);
-      expect(elapsed).toBeLessThan(11_500);
+      expect(textOf(result)).toMatch(new RegExp(`^Login to 'example-host-4' as '${sshd.user}' failed: timed out after 11 s\\.`));
+      expect(elapsed).toBeGreaterThan(10_000);
+      expect(elapsed).toBeLessThan(12_500);
       await expectNoConnection(f);
     } finally {
       await rm(slowDir, { recursive: true, force: true });
