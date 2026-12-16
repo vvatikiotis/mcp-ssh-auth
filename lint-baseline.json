@@ -66,8 +66,7 @@
   "src/run-process.ts": {
     "effecttsgo(global-timers)": 2,
     "effecttsgo(global-timers-in-effect)": 1,
-    "effecttsgo(node-builtin-import)": 2,
-    "typescript(consistent-type-assertions)": 1
+    "effecttsgo(node-builtin-import)": 2
   },
   "src/server.ts": {
     "effecttsgo(node-builtin-import)": 1

@@ -54,11 +54,10 @@ const killGroup = (child: ChildProcess, signal: NodeJS.Signals) => {
  */
 export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: RunOptions): Effect.Effect<RunResult> =>
   Effect.callback<RunResult>((resume) => {
-    const child = spawn(cmd, args, {
-      env: options.env,
-      detached: true,
-      stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-    }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
+    const child: ChildProcessByStdio<Writable | null, Readable, Readable> =
+      options.input === undefined
+        ? spawn(cmd, args, { env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
+        : spawn(cmd, args, { env: options.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     if (options.input !== undefined && child.stdin) {
       // The child may exit without reading all of it (a refused transfer): that is not an error here.
       child.stdin.on("error", () => {});
