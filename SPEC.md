@@ -224,7 +224,10 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - **Given** no `pass` entry for the Login user **Then** they fail with "no pass entry", without running.
 - **Given** the `pass` store cannot be read (see "Reading Credentials") **Then** they fail, naming the `pass` store and the error code, without running; never with "no pass entry".
 - **Then** the command runs as `exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -S -k -p '' -- /bin/sh -c 'exec </dev/null; <command>'`, with the password on stdin. The command itself cannot read the password, also under `NOPASSWD`.
-- **Given** the output or error text contains the sudo password **Then** the output is withheld (see "Withheld output") and the Connection is closed.
+- **Given** the output of `ssh_run_sudo`, the output of `ssh_put_sudo`, or sudo's error output in `ssh_get_sudo` contains the sudo password used in that call **Then** the output is withheld (see "Withheld output"), the Connection is closed, and the error starts with a marker in capitals, so the Operator, who has just approved the call, sees it in the tool result. The MCP server alerts the Operator only there: no notification from the harness, no system notification.
+  Example: "SUDO PASSWORD EXPOSED: the output of sudo on 'example-host-2' contained the sudo password used in this call, so something on the Host may have captured it. Output withheld, and the Connection to 'example-host-2' was closed. The Operator checks the Login user's shell files and sudo setup on 'example-host-2' before approving sudo there again (Operator-Guide.md, "Sudo password exposed")."
+- **Given** the file `ssh_get_sudo` downloads contains the sudo password used in that call, and sudo's error output does not **Then** nothing is written locally, the Connection stays open, and the call fails: the file only holds the password, and nothing shows that the Host captured it. **Given** both contain it **Then** the rule above applies.
+  Example: "Output withheld: example-host-2:/etc/app/secret.conf contains the sudo password used in this call. The local file was not changed; the Connection to 'example-host-2' stays open."
 - Known limit: a Misled agent that changed the Login user's shell files with `ssh_run` can make approving sudo reveal the password. `NOPASSWD`, or a password used only on that Host, is the real fix.
 
 ### Transferring files
@@ -320,7 +323,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - `ssh_connect` and `ssh_connect_root` meet this rule differently: they return no text that can come from the Host (see "Connecting"), because the MCP server does not hold the login password to search for.
 - A Credential or Access token is never replaced by a placeholder or removed silently. Either would tell the agent which of its printed guesses is the Credential or Access token.
 - **Given** the output was truncated **Then** it is also withheld if it starts with a suffix of that Credential or Access token of at least 4 characters.
-- After a sudo leak the Connection is closed. After an API leak the API profile is blocked until the MCP server restarts (see "Responses").
+- After a sudo leak the Connection is closed, unless only a file that `ssh_get_sudo` downloads holds the sudo password (see "Running commands with sudo"). After an API leak the API profile is blocked until the MCP server restarts (see "Responses").
 
 ### Harness setup
 
@@ -378,18 +381,7 @@ The setup of both harnesses relies on claims about the harnesses (the Claude Cod
 
 ## Approved, not implemented
 
-The Operator approved these on 2026-12-16 and 2026-12-17, after a scan of the repository for places where the code and this spec disagree.
-
-### The sudo password in the result of a `_sudo` tool
-
-Replaces the bullet of "Running commands with sudo" that withholds the output and closes the Connection when it contains the sudo password, and the sentence of "Withheld output" that closes the Connection after a sudo leak. The rest of "Withheld output" stays as it is.
-
-- **Given** the file `ssh_get_sudo` downloads contains the sudo password used in that call, and sudo's error output does not **Then** nothing is written locally, the Connection stays open, and the call fails with: "Output withheld: <host>:<remote path> contains the sudo password used in this call. The local file was not changed; the Connection to '<host>' stays open."
-  The file only holds the password; nothing shows that the Host captured it.
-- **Given** the output of `ssh_run_sudo`, the output of `ssh_put_sudo`, or sudo's error output in `ssh_get_sudo` contains the sudo password used in that call **Then** the output is withheld, the Connection is closed, and the error starts with a marker in capitals, so the Operator, who has just approved the call, sees it in the tool result: "SUDO PASSWORD EXPOSED: the output of sudo on '<host>' contained the sudo password used in this call, so something on the Host may have captured it. Output withheld, and the Connection to '<host>' was closed. The Operator checks the Login user's shell files and sudo setup on '<host>' before approving sudo there again (Operator-Guide.md, "Sudo password exposed")."
-  **Given** both the downloaded file and sudo's error output contain it **Then** this rule applies.
-- The MCP server alerts the Operator only through the tool result: no notification from the harness, no system notification.
-- `Operator-Guide.md` gets a section "Sudo password exposed": what to check on the Host (the Login user's shell files such as `.bashrc` and `.profile`, a `sudo` replaced by an alias, function or wrapper), changing the password wherever else it is used, and `NOPASSWD`, or a password used only on that Host, as the real fix (see the known limit in "Running commands with sudo").
+None.
 
 ### Coverage gaps
 
