@@ -2,15 +2,21 @@
 import { describe, expect, test } from "vitest";
 import { checkPath } from "../src/api-path.ts";
 
-const BASE = new URL("http://localhost:8080");
+/** A profile whose base_url, as the Operator wrote it, is `baseUrl`. */
+const profileAt = (baseUrl: string, denyPaths: ReadonlyArray<string> = []) => ({
+  baseUrl: new URL(baseUrl),
+  baseUrlAsWritten: baseUrl,
+  denyPaths,
+});
+const BASE = "http://localhost:8080";
 
-const refusedBy = (path: string, denyPaths: ReadonlyArray<string> = []) => {
-  const result = checkPath(BASE, denyPaths, path);
+const refusedBy = (path: string, denyPaths: ReadonlyArray<string> = [], baseUrl = BASE) => {
+  const result = checkPath(profileAt(baseUrl, denyPaths), path);
   if (result.ok) throw new Error(`'${path}' was allowed as '${result.path}'`);
   return result.reason;
 };
 const allowed = (path: string, denyPaths: ReadonlyArray<string> = []) => {
-  const result = checkPath(BASE, denyPaths, path);
+  const result = checkPath(profileAt(BASE, denyPaths), path);
   if (!result.ok) throw new Error(`'${path}' was refused: ${result.reason}`);
   return result.path;
 };
@@ -37,11 +43,18 @@ describe("what path may hold", () => {
     }
   });
 
-  test("a `..` that would climb above /, in every spelling the URL parser reads as `..` and after merging repeated /, is refused", () => {
-    const reason = "path must not climb above '/' with '..'.";
+  test("a `..` that would climb above /, in every spelling the URL parser reads as `..` and after merging repeated /, is refused, quoting the path as sent", () => {
     for (const path of ["/../../a", "/a/../..", "/%2e%2e/a", "/.%2E/a", "/%2E./a", "/a\\..\\..\\b", "//../a"]) {
-      expect(refusedBy(path), path).toBe(reason);
+      expect(refusedBy(path), path).toBe(`path '${path}' climbs above '/' with '..'. Remove the '..' that climbs.`);
     }
+  });
+
+  test("with a path in base_url, a `..` that climbs is refused, naming base_url as the Operator wrote it", () => {
+    expect(refusedBy("/../../users", [], "http://localhost:8080/api")).toBe(
+      "path '/../../users' climbs above '/' with '..'. The path is relative to the profile's base_url, " +
+        "http://localhost:8080/api, and nothing above it can be reached. Remove the '..' that climbs.",
+    );
+    expect(refusedBy("/..", [], "http://LOCALHOST:80/api/")).toMatch(/base_url, http:\/\/LOCALHOST:80\/api\/, and/);
   });
 
   test("a `..` in the query string does not count as climbing", () => {

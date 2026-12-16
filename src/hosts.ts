@@ -23,12 +23,30 @@ export interface HostListing {
   readonly via?: string;
   readonly sudo_allowed: boolean;
   readonly connection_open: boolean;
-  readonly login_method?: "key-only" | "keys then password";
+  readonly login_method?: "key-only" | "keys" | "keys then password";
+  /** Only for `key-only` and `keys`: what that login method means for login and sudo. */
+  readonly login_note?: string;
   /** Only when two or more `pass` entries match: then "ambiguous", and `pass_entries` lists them. */
   readonly pass_entry?: "ambiguous";
   readonly pass_entries?: ReadonlyArray<string>;
   readonly problem?: string;
 }
+
+const KEY_ONLY = {
+  login_method: "key-only",
+  login_note: "Its own Host block in ~/.ssh/config sets IdentityFile: password login is off, and its pass entry is never read for login.",
+} as const;
+
+/** The login method of a Host that is not key-only, from the `pass` entries that match it, with a note when there is none. */
+const loginWith = (alias: string, loginUser: string, entries: ReadonlyArray<string>) =>
+  entries.length === 0
+    ? {
+        login_method: "keys" as const,
+        login_note:
+          `No pass entry named ${alias}/${loginUser}, or ending with /${alias}/${loginUser}, exists: ssh_connect offers no password, ` +
+          "and the sudo tools fail. For password login or sudo, the Operator adds that entry to the pass store.",
+      }
+    : { login_method: "keys then password" as const };
 
 const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<HostListing> =>
   Effect.gen(function* () {
@@ -44,7 +62,7 @@ const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<H
     const found = yield* Effect.result(findPassEntries(options.passStore, entry.alias, host.loginUser));
     if (found._tag === "Failure") {
       const problem = `${found.failure.message} ssh_connect (unless the Host is key-only) and the sudo tools will fail rather than act as if there were none.`;
-      const loginMethod = host.keyOnly ? { login_method: "key-only" as const } : {};
+      const loginMethod = host.keyOnly ? KEY_ONLY : {};
       return { ...base, login_user: host.loginUser, ...host.route, ...tail, ...loginMethod, problem };
     }
     const entries = found.success;
@@ -55,7 +73,7 @@ const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<H
       login_user: host.loginUser,
       ...host.route,
       ...tail,
-      login_method: host.keyOnly || entries.length === 0 ? "key-only" : "keys then password",
+      ...(host.keyOnly ? KEY_ONLY : loginWith(entry.alias, host.loginUser, entries)),
       ...passEntry,
     };
   });

@@ -206,6 +206,16 @@ describe("path checks", () => {
     expect(await f.sockets()).toHaveLength(1);
   });
 
+  test("without a path in base_url, a `..` that climbs fails without naming base_url, and nothing is sent", async () => {
+    const { f, pass } = await start();
+    await connect(f);
+    const result = await f.callTool("api_get", { profile: "app", path: "/../../users" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("path '/../../users' climbs above '/' with '..'. Remove the '..' that climbs. Nothing was sent.");
+    expect(api.seen).toEqual([]);
+    expect(await pass.runs()).toEqual([]);
+  });
+
   test("the profile's deny_paths block a path, after `..` and encoded dots are resolved, and nothing is sent", async () => {
     const { f, pass } = await start({
       api: `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ["/secrets/**"]\n`,
@@ -243,7 +253,10 @@ describe("path checks", () => {
     expect(textOf(blocked)).toBe("path '/admin/users' is blocked by deny_paths entry '/admin/**'. Nothing was sent.");
     await f.callTool("api_get", { profile: "app", path: "/users" });
     const climbing = await f.callTool("api_get", { profile: "app", path: "/../../users" });
-    expect(textOf(climbing)).toBe("path must not climb above '/' with '..'. Nothing was sent.");
+    expect(textOf(climbing)).toBe(
+      "path '/../../users' climbs above '/' with '..'. The path is relative to the profile's base_url, " +
+        `http://localhost:${api.port}/api, and nothing above it can be reached. Remove the '..' that climbs. Nothing was sent.`,
+    );
     expect(api.seen.map((r) => r.url)).toEqual(["/api/users"]);
   });
 });
