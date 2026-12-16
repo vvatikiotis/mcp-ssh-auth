@@ -376,7 +376,18 @@ The setup of both harnesses relies on claims about the harnesses (the Claude Cod
 
 ## Approved, not implemented
 
-None.
+The Operator approved these on 2026-12-16 and 2026-12-17, after a scan of the repository for places where the code and this spec disagree.
+
+### The sudo password in the result of a `_sudo` tool
+
+Replaces the bullet of "Running commands with sudo" that withholds the output and closes the Connection when it contains the sudo password, and the sentence of "Withheld output" that closes the Connection after a sudo leak. The rest of "Withheld output" stays as it is.
+
+- **Given** the file `ssh_get_sudo` downloads contains the sudo password used in that call, and sudo's error output does not **Then** nothing is written locally, the Connection stays open, and the call fails with: "Output withheld: <host>:<remote path> contains the sudo password used in this call. The local file was not changed; the Connection to '<host>' stays open."
+  The file only holds the password; nothing shows that the Host captured it.
+- **Given** the output of `ssh_run_sudo`, the output of `ssh_put_sudo`, or sudo's error output in `ssh_get_sudo` contains the sudo password used in that call **Then** the output is withheld, the Connection is closed, and the error starts with a marker in capitals, so the Operator, who has just approved the call, sees it in the tool result: "SUDO PASSWORD EXPOSED: the output of sudo on '<host>' contained the sudo password used in this call, so something on the Host may have captured it. Output withheld, and the Connection to '<host>' was closed. The Operator checks the Login user's shell files and sudo setup on '<host>' before approving sudo there again (Operator-Guide.md, "Sudo password exposed")."
+  **Given** both the downloaded file and sudo's error output contain it **Then** this rule applies.
+- The MCP server alerts the Operator only through the tool result: no notification from the harness, no system notification.
+- `Operator-Guide.md` gets a section "Sudo password exposed": what to check on the Host (the Login user's shell files such as `.bashrc` and `.profile`, a `sudo` replaced by an alias, function or wrapper), changing the password wherever else it is used, and `NOPASSWD`, or a password used only on that Host, as the real fix (see the known limit in "Running commands with sudo").
 
 ### Coverage gaps
 
