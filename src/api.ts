@@ -12,7 +12,7 @@ import type { Connections } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type CredentialsOptions, readEntry } from "./credentials.ts";
 import { HttpError, type HttpResponse, sendHttp, type TlsOptions } from "./http-client.ts";
-import { cutForAgent } from "./output.ts";
+import { cutForAgent, isContinuationByte } from "./output.ts";
 import { mustWithhold, WITHHELD_MESSAGE } from "./withheld.ts";
 
 /** Each HTTP request may take this long, in milliseconds. Reading the Credential does not count. */
@@ -119,8 +119,6 @@ const MAY_HAVE_APPLIED = "The API may still have applied the change; check befor
 
 /** Media types that are never text, whatever the bytes look like. */
 const BINARY_TYPES = /^(image|audio|video|font)\/|^application\/(octet-stream|pdf|zip|gzip|x-tar|x-7z-compressed|x-bzip2|vnd\.[^;]*\+zip)\b/i;
-
-const isContinuationByte = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
 
 /**
  * A response body is binary when its `Content-Type` says so, or it holds a NUL byte or is not valid UTF-8. A body
