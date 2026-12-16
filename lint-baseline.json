@@ -18,9 +18,6 @@
     "effecttsgo(node-builtin-import)": 2,
     "typescript(consistent-type-assertions)": 4
   },
-  "src/api-path.ts": {
-    "typescript(no-non-null-assertion)": 1
-  },
   "src/api-profiles.ts": {
     "effecttsgo(node-builtin-import)": 3
   },

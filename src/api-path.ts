@@ -20,7 +20,8 @@ const matchSegments = (pattern: ReadonlyArray<string>, path: ReadonlyArray<strin
   const [head, ...rest] = pattern;
   if (head === undefined) return path.length === 0;
   if (head === "**") return path.some((_, i) => matchSegments(rest, path.slice(i))) || matchSegments(rest, []);
-  return path.length > 0 && segmentPattern(head).test(path[0]!) && matchSegments(rest, path.slice(1));
+  const [first] = path;
+  return first !== undefined && segmentPattern(head).test(first) && matchSegments(rest, path.slice(1));
 };
 
 /** Decode percent-escapes: a malformed escape stays as written, and bytes that are not UTF-8 become U+FFFD. */
