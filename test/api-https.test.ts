@@ -8,7 +8,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { connectExampleHost4, fakePass, startApiFixture } from "./api-server.ts";
@@ -191,6 +191,15 @@ describe("ca_file", () => {
     expect(textOf(await f.callTool("api_get", { profile: "app", path: "/users" }))).toBe("HTTP 200 OK\nsecure ok");
   });
 
+  test("may start with ~/, the home folder two folders above the config file's folder", async () => {
+    const { f } = await start(profile("app", `https://localhost:${good.port}`, "PLACEHOLDER"), async (dir) => {
+      const file = join(dir, "config.yaml");
+      const fromHome = relative(dirname(dirname(dir)), join(dir, "ca.pem"));
+      await writeFile(file, (await readFile(file, "utf8")).replace("PLACEHOLDER", `~/${fromHome}`));
+    });
+    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/users" }))).toBe("HTTP 200 OK\nsecure ok");
+  });
+
   test.each([
     {
       name: "outside the config file's folder",
@@ -202,6 +211,21 @@ describe("ca_file", () => {
       caFile: () => "../ca.pem",
       problem: () => "is outside the folder",
     },
+    {
+      name: "a path starting with ~/ outside the config file's folder",
+      caFile: () => "~/ca.pem",
+      problem: (configDir: string) => `'${join(dirname(dirname(configDir)), "ca.pem")}' is outside the folder ${configDir}, where ca_file must be`,
+    },
+    // A bare ~ is YAML's null: the string ~ is quoted.
+    ...[
+      { written: '"~"', value: "~" },
+      { written: "~other/ca.pem", value: "~other/ca.pem" },
+    ].map(({ written, value }) => ({
+      name: `'${value}', starting with ~ but not ~/,`,
+      caFile: () => written,
+      problem: (configDir: string) =>
+        `'${value}' starts with ~ but not ~/; write ca_file as an absolute path, a path starting with ~/, or a path relative to ${configDir}`,
+    })),
     {
       name: "a link inside the folder to a file outside it",
       caFile: () => "link.pem",
