@@ -103,6 +103,8 @@ const parseJson = (text: string): unknown => {
   }
 };
 
+const isJsonObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
 /** The `expires_in` of a token response, in seconds, if it is a positive number. */
 const expiresIn = (value: unknown): number | undefined => {
   const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN;
@@ -118,6 +120,8 @@ const MAY_HAVE_APPLIED = "The API may still have applied the change; check befor
 /** Media types that are never text, whatever the bytes look like. */
 const BINARY_TYPES = /^(image|audio|video|font)\/|^application\/(octet-stream|pdf|zip|gzip|x-tar|x-7z-compressed|x-bzip2|vnd\.[^;]*\+zip)\b/i;
 
+const isContinuationByte = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
+
 /**
  * A response body is binary when its `Content-Type` says so, or it holds a NUL byte or is not valid UTF-8. A body
  * that lost its beginning may start inside a character; those first bytes are skipped.
@@ -127,7 +131,7 @@ const isBinary = (response: HttpResponse) => {
   let body = response.body;
   if (response.truncated) {
     let start = 0;
-    while (start < 3 && start < body.length && (body[start]! & 0xc0) === 0x80) start++;
+    while (start < 3 && isContinuationByte(body[start])) start++;
     body = body.subarray(start);
   }
   if (body.includes(0)) return true;
@@ -280,7 +284,7 @@ export const makeApi = (options: ApiOptions): Api => {
         return yield* new ToolError({ message: `The token request to API profile '${profile.name}' failed: ${statusLine}${shown}` });
       }
       const parsed = parseJson(response.body.toString("utf8"));
-      const fields = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+      const fields: Record<string, unknown> = isJsonObject(parsed) ? parsed : {};
       const token = fields.access_token;
       const unusable = (why: string) =>
         new ToolError({
