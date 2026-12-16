@@ -157,6 +157,18 @@ describe("a certificate that fails verification", () => {
     expect(good.seen).toEqual([]);
     expect(expired.seen).toEqual([]);
   });
+
+  test("a token request to a certificate from a CA the profile does not trust fails with the same advice", async () => {
+    const { f } = await start(
+      `  app:\n    host: example-host-4\n    base_url: https://localhost:${good.port}\n` +
+        "    auth: { type: client_credentials, token_path: /token, client_id: app-client, entry: api/app }\n    deny_paths: []\n",
+    );
+
+    const result = await f.callTool("api_get", { profile: "app", path: "/users" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`The token request to API profile 'app' (https://localhost:${good.port}, as seen from 'example-host-4') failed: ${CA_ADVICE}`);
+    expect(good.seen).toEqual([]);
+  });
 });
 
 describe("ca_file", () => {
