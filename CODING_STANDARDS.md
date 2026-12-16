@@ -30,8 +30,10 @@ Read every setting a run needs at its start, in its entry point (see "Global API
 An Effect is a description of work; one that is neither yielded nor returned does nothing.
 
 - Yield or return every Effect: `yield* eff`, never a bare `eff;` or `yield eff` (`floating-effect`, `missing-star-in-yield-effect-gen`).
-- Inside `Effect.gen`, `return yield* eff`, never `return eff` (`return-effect-in-gen`).
+- Inside `Effect.gen`, `return yield* eff`, never `return eff` (`return-effect-in-gen`). An Effect that never succeeds, such as a failure, is `return yield*` too, so no code after it looks reachable (`missing-return-yield-star`).
 - Never `await` an Effect, and never call `Effect.run*` inside one (`run-effect-inside-effect`).
+- Nothing hides an Effect or a Promise where nobody runs or awaits it: not an Effect that succeeds with a Promise (`promise-in-effect-success`), not `Effect.sync` returning a Promise, which is `Effect.tryPromise` (`lazy-promise-in-effect-sync`), not an Effect nested in a `void` success (`effect-in-void-success`).
+- Every service an Effect needs is provided where it runs (`missing-effect-context`).
 
 ### Failures are handled in Effect, not around it
 
@@ -40,7 +42,7 @@ Inside `Effect.gen`, a failure is a value in the error channel, not a thrown exc
 - Fail with `return yield* new SomeError(...)`, never `throw`.
 - No `try`/`catch` inside a generator: use `Effect.try` or `Effect.tryPromise`, with a `catch` (`try-catch-in-effect-gen`, `effect-try-without-catch`).
 - No synchronous Schema decode inside an Effect: use `Schema.decodeUnknown` (`schema-sync-in-effect`).
-- Never catch an Effect that cannot fail (`catch-unfailable-effect`).
+- Never catch an Effect that cannot fail (`catch-unfailable-effect`), and never leave an error unhandled where the type says it must be (`missing-effect-error`).
 - Every error in the error channel is a `Data.TaggedError` (`ConfigError`, `ToolError`, …), never the global `Error`, and keeps the underlying error as `cause`, in tests too (`global-error-in-effect-failure`, `global-error-in-effect-catch`, `unknown-in-effect-catch`). No lint rule checks `cause`: a new error class has it, and an existing one gains it when its file is touched.
 
 ### Effects stay inside their boundary
