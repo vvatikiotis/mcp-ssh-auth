@@ -190,7 +190,7 @@ describe("ssh_put refuses on the Host", () => {
     const target = join(remote, "missing", "a");
     const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "a", remote_path: target });
     expect(textOf(result)).toBe(
-      `ssh_put to example-host-4:${target} failed: The remote folder ${join(remote, "missing")} does not exist; ssh_put does not create folders.`,
+      `ssh_put to example-host-4:${target} failed: The remote folder ${join(remote, "missing")} does not exist; ssh_put does not create folders. Create it first (mkdir -p, with ssh_run or ssh_run_sudo).`,
     );
     expect(existsSync(join(remote, "missing"))).toBe(false);
   });
@@ -509,7 +509,7 @@ describe("ssh_get", () => {
     await writeFile(join(remote, "a"), "x");
     const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "a"), local_path: "missing/a" });
     expect(textOf(result)).toBe(
-      `The local folder ${join(f.workDir, "missing")} does not exist. File transfers do not create local folders.`,
+      `The local folder ${join(f.workDir, "missing")} does not exist. File transfers do not create local folders: create it first.`,
     );
     expect(existsSync(join(f.workDir, "missing"))).toBe(false);
   });

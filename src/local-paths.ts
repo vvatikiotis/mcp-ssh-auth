@@ -76,7 +76,7 @@ export const resolveLocalPath = (input: string, rules: LocalPathRules): Effect.E
     const folder = yield* Effect.promise(() => realpath(dirname(written)).catch(() => undefined));
     if (folder === undefined) {
       return yield* new ToolError({
-        message: `The local folder ${dirname(written)} does not exist. File transfers do not create local folders.`,
+        message: `The local folder ${dirname(written)} does not exist. File transfers do not create local folders: create it first.`,
       });
     }
     const resolved = join(folder, basename(written));
