@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Schema, SchemaIssue } from "effect";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { stableNodePath } from "../scripts/install-shared.ts";
 
@@ -25,16 +26,35 @@ function install() {
 
 const settingsFile = () => join(home, ".claude", "settings.json");
 
-/** `value` as a list of strings; fails the test when it is not one. */
-const strings = (value: unknown): string[] => {
-  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
-    throw new Error(`expected a list of strings, got ${JSON.stringify(value)}`);
+const Strings = Schema.mutable(Schema.Array(Schema.String));
+
+/** The parts of the settings that the tests read; the installer writes every one but `theme` and `sandbox.network`. */
+const Settings = Schema.Struct({
+  theme: Schema.optionalKey(Schema.String),
+  permissions: Schema.Struct({ allow: Strings, ask: Strings, deny: Strings }),
+  sandbox: Schema.Struct({
+    enabled: Schema.Boolean,
+    allowUnsandboxedCommands: Schema.Boolean,
+    failIfUnavailable: Schema.Boolean,
+    network: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+    filesystem: Schema.Struct({ denyRead: Strings, denyWrite: Strings }),
+  }),
+});
+
+/** The settings in `file`, checked against `Settings` but not decoded, so the keys it does not name stay for `toEqual`. */
+async function settingsAt(file: string): Promise<typeof Settings.Type> {
+  const settings: unknown = JSON.parse(await readFile(file, "utf8"));
+  try {
+    Schema.asserts(Settings, settings);
+  } catch (error) {
+    const issue = error instanceof Error ? error.cause : undefined;
+    if (!SchemaIssue.isIssue(issue)) throw error;
+    throw new Error(`${file}: ${SchemaIssue.makeFormatterDefault()(issue)}`);
   }
-  return value;
-};
-const installed = async () => JSON.parse(await readFile(settingsFile(), "utf8")) as Record<string, any>;
-const shipped = async () =>
-  JSON.parse(await readFile(join(repo, "harness", "claude-code", "settings.json"), "utf8")) as Record<string, any>;
+  return settings;
+}
+const installed = () => settingsAt(settingsFile());
+const shipped = () => settingsAt(join(repo, "harness", "claude-code", "settings.json"));
 
 async function writeConfig(yaml: string) {
   await mkdir(join(home, ".config", "ssh-secrets-mcp"), { recursive: true });
@@ -117,7 +137,7 @@ test("the folders of pass_path and gpg_path in the config file are not locked: t
   await writeConfig("hosts: {}\npass_path: /opt/tools/pass/bin/pass\ngpg_path: /Users/op/gnupg/bin/gpg\n");
   expect(install().status).toBe(0);
   const after = await installed();
-  const all = [...strings(after.permissions.deny), ...strings(after.sandbox.filesystem.denyWrite)];
+  const all = [...after.permissions.deny, ...after.sandbox.filesystem.denyWrite];
   expect(all.filter((rule) => rule.includes("/opt/tools") || rule.includes("/Users/op/gnupg"))).toEqual([]);
 });
 

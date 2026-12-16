@@ -173,21 +173,10 @@
   },
   "test/install-claude-code.test.ts": {
     "effecttsgo(node-builtin-import)": 3,
-    "typescript(consistent-type-assertions)": 2,
-    "typescript(no-explicit-any)": 2,
-    "typescript(no-non-null-assertion)": 2,
-    "typescript(no-unsafe-assignment)": 3,
-    "typescript(no-unsafe-call)": 1,
-    "typescript(no-unsafe-member-access)": 22
+    "typescript(no-non-null-assertion)": 2
   },
   "test/install-pi.test.ts": {
-    "effecttsgo(node-builtin-import)": 3,
-    "typescript(consistent-type-assertions)": 2,
-    "typescript(no-explicit-any)": 2,
-    "typescript(no-unsafe-argument)": 3,
-    "typescript(no-unsafe-assignment)": 4,
-    "typescript(no-unsafe-call)": 2,
-    "typescript(no-unsafe-member-access)": 8
+    "effecttsgo(node-builtin-import)": 3
   },
   "test/no-fallback.test.ts": {
     "effecttsgo(global-random)": 1,
