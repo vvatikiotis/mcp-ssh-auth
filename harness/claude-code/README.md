@@ -37,4 +37,4 @@ Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP se
 
 Run the installer again after changing `pass_store`, `pass_path` or `gpg_path`. It only adds rules: remove a rule for an old path from `~/.claude/settings.json` yourself.
 
-The release check in SPEC.md ("Release check: harness setup") passed on macOS with these settings on 2026-12-15. It runs again, in both harnesses, after any change to the files in `harness/` or to the installers (`scripts/install-*.ts`); the steps are in `docs/macos-checks.md`.
+The release check in SPEC.md ("Release check: harness setup") passed on macOS with these settings on 2026-12-15. It runs again, in both harnesses, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`); the steps are in `docs/macos-checks.md`.
