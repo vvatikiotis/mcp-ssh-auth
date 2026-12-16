@@ -59,8 +59,8 @@ const jumpHostsOf = (proxyJump: string | undefined): string[] =>
     .filter(Boolean)
     .map((hop) => {
       const target = hop.trim().replace(/^ssh:\/\//, "").replace(/^.*@/, "");
-      const bracketed = /^\[(.+)\](?::\d+)?$/.exec(target);
-      if (bracketed) return bracketed[1]!;
+      const bracketed = /^\[(.+)\](?::\d+)?$/.exec(target)?.[1];
+      if (bracketed !== undefined) return bracketed;
       return target.split(":").length === 2 ? target.slice(0, target.lastIndexOf(":")) : target;
     });
 
@@ -111,17 +111,18 @@ interface Inclusion {
 
 /** The files ssh included, in the order it read them: depth first, each glob's files in lexical order. */
 const inclusionsOf = (stderr: string): Inclusion[] =>
-  [...stderr.matchAll(/^debug3: (.+) line (\d+): Including file (.+) depth (\d+)( \(parse only\))?$/gm)].map((m) => ({
-    parent: m[1]!,
-    line: Number(m[2]),
-    file: m[3]!,
-    depth: Number(m[4]),
-    parseOnly: m[5] !== undefined,
-  }));
+  [...stderr.matchAll(/^debug3: (.+) line (\d+): Including file (.+) depth (\d+)( \(parse only\))?$/gm)].flatMap(
+    ([, parent, line, file, depth, parseOnly]) =>
+      parent === undefined || file === undefined
+        ? []
+        : [{ parent, line: Number(line), file, depth: Number(depth), parseOnly: parseOnly !== undefined }],
+  );
 
 /** Whether ssh's debug output names `file` as a config file it read (`debug1: Reading configuration data <file>`). */
 const readsFile = (stderr: string, file: string): boolean =>
-  [...stderr.matchAll(/^debug1: Reading configuration data (.+)$/gm)].some((m) => resolve(m[1]!) === resolve(file));
+  [...stderr.matchAll(/^debug1: Reading configuration data (.+)$/gm)].some(
+    ([, read]) => read !== undefined && resolve(read) === resolve(file),
+  );
 
 /** Whether ssh's name of an including file is this file; ssh cuts the name to 200 bytes. */
 const namesFile = (parent: string, file: string): boolean =>
@@ -138,7 +139,7 @@ const argvSplit = (s: string): string[] => {
     let arg = "";
     let quote = "";
     for (; i < s.length; i++) {
-      const c = s[i]!;
+      const c = s.charAt(i);
       const after = s[i + 1];
       const escapes = after === "'" || after === '"' || after === "\\" || (quote === "" && after === " ");
       if (c === "\\" && escapes) arg += s[++i];
@@ -189,7 +190,7 @@ const mayDiffer = (arg: string): string | undefined => {
   const parts = arg.split("/");
   if (parts.slice(0, -1).some((part) => /[*?[]/.test(part))) return "a glob character outside the last path part";
   if (arg.includes("**")) return "**";
-  const last = parts.at(-1)!;
+  const last = arg.slice(arg.lastIndexOf("/") + 1);
   if (last.startsWith(".")) return "a last path part starting with .";
   for (let i = 0; i < last.length; i++) {
     if (last[i] !== "[") continue;

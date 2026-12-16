@@ -89,8 +89,7 @@
   "src/ssh-config.ts": {
     "effecttsgo(node-builtin-import)": 3,
     "effecttsgo(process-env)": 1,
-    "eslint(complexity)": 3,
-    "typescript(no-non-null-assertion)": 6
+    "eslint(complexity)": 3
   },
   "src/tail-buffer.ts": {
     "typescript(no-non-null-assertion)": 1
