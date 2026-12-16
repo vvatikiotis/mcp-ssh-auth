@@ -24,6 +24,14 @@ function install() {
 }
 
 const settingsFile = () => join(home, ".claude", "settings.json");
+
+/** `value` as a list of strings; fails the test when it is not one. */
+const strings = (value: unknown): string[] => {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    throw new Error(`expected a list of strings, got ${JSON.stringify(value)}`);
+  }
+  return value;
+};
 const installed = async () => JSON.parse(await readFile(settingsFile(), "utf8")) as Record<string, any>;
 const shipped = async () =>
   JSON.parse(await readFile(join(repo, "harness", "claude-code", "settings.json"), "utf8")) as Record<string, any>;
@@ -109,7 +117,7 @@ test("the folders of pass_path and gpg_path in the config file are not locked: t
   await writeConfig("hosts: {}\npass_path: /opt/tools/pass/bin/pass\ngpg_path: /Users/op/gnupg/bin/gpg\n");
   expect(install().status).toBe(0);
   const after = await installed();
-  const all: string[] = [...after.permissions.deny, ...after.sandbox.filesystem.denyWrite];
+  const all = [...strings(after.permissions.deny), ...strings(after.sandbox.filesystem.denyWrite)];
   expect(all.filter((rule) => rule.includes("/opt/tools") || rule.includes("/Users/op/gnupg"))).toEqual([]);
 });
 
