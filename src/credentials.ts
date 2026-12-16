@@ -157,7 +157,8 @@ export const readEntry = (
     const fail = (message: string) => new CredentialError({ message });
     if (result.timedOut) return yield* fail(`Reading pass entry ${entry} timed out after ${timeoutMs / 1000} s.`);
     if (result.code !== 0) return yield* fail(`pass could not read entry ${entry} (exit ${result.code ?? "by a signal"}).`);
-    const line = (result.stdout ?? Buffer.alloc(0)).toString("utf8").split("\n")[0]!.replace(/\r$/, "");
+    const [first = ""] = (result.stdout ?? Buffer.alloc(0)).toString("utf8").split("\n");
+    const line = first.replace(/\r$/, "");
     if (line === "") return yield* fail(`pass entry ${entry} has an empty first line; nothing was sent.`);
     return Redacted.make(line);
   });
