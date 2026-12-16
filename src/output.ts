@@ -5,12 +5,14 @@ export const AGENT_MAX_BYTES = 50 * 1024;
 
 const lineCount = (text: string) => (text === "" ? 0 : text.replace(/\n$/, "").split("\n").length);
 
+const isContinuationByte = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
+
 /** The last `max` bytes of `text`, starting on a whole UTF-8 character. */
 const lastBytes = (text: string, max: number): string => {
   const bytes = Buffer.from(text, "utf8");
   if (bytes.length <= max) return text;
   let start = bytes.length - max;
-  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+  while (isContinuationByte(bytes[start])) start++;
   return bytes.subarray(start).toString("utf8");
 };
 
