@@ -20,6 +20,8 @@ The shipped pi setup (SPEC.md, "Harness setup" and "Tools and default approvals"
 
 guardrails `readOnly` does not tell a read from a write in `bash`: a `bash` command that names `~/.ssh/config` (`cat ~/.ssh/config`) is refused. pi's `read` tool reads it.
 
+The refusal says the command writes even when it only reads, and calls a folder a file: `cat ~/.ssh/config` gets "Writing to ~/.ssh/config is not allowed. This file is read-only. Use the read tool to inspect it instead.", and `touch .pi/canary` gets "Writing to .pi is not allowed. …". That text is the guardrails package's own message for a `readOnly` rule, and a rule's `description` does not change it (seen with `@aliou/pi-guardrails` 0.24.1). The refusal itself is right.
+
 Known gap: guardrails matches text. A script assembled at run time can still ask gpg-agent to decrypt.
 
 Nothing locks `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path`: keeping the OS and its programs safe, `pass` and `gpg` included, is up to you (SPEC.md, "Threat model"). Running the installer again drops the rules for them that an earlier version installed.
