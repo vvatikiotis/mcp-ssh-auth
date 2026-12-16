@@ -4,7 +4,7 @@ import { isAbsolute } from "node:path";
 import { Data, Effect, Exit, Schema } from "effect";
 import { parseDocument } from "yaml";
 import { type ApiProfiles, parseApiProfiles } from "./api-profiles.ts";
-import { configProblem, firstProblem, issueOf } from "./config-problem.ts";
+import { configProblem, problemOf, problemText } from "./config-problem.ts";
 import { errorCode, isExecutableFile } from "./files.ts";
 
 /** The config file is not usable. Every tool call fails with `message`. */
@@ -74,13 +74,15 @@ export const checkPassKeyPaths = (parsed: Record<string, unknown>): { readonly p
   const picked = Object.fromEntries(Object.entries(parsed).filter(([key]) => Object.hasOwn(PassKeyPaths.fields, key)));
   const decoded = Schema.decodeUnknownExit(PassKeyPaths)(picked);
   if (Exit.isSuccess(decoded)) return decoded.value;
-  const issue = issueOf(decoded);
-  if (issue === undefined) {
-    const keys = Object.keys(PassKeyPaths.fields).join(", ");
-    return { problem: `${keys}: could not be checked, so nothing was installed. This is a bug, not a problem in the file: report it` };
+  const problem = problemOf(decoded);
+  switch (problem._tag) {
+    case "InFile":
+      return { problem: `${problem.field}: ${problem.message}` };
+    case "Unnamed": {
+      const keys = Object.keys(PassKeyPaths.fields).join(", ");
+      return { problem: `${keys}: could not be checked, so nothing was installed. This is a bug, not a problem in the file: report it` };
+    }
   }
-  const { field, message } = firstProblem(issue);
-  return { problem: `${field}: ${message}` };
 };
 
 /**
@@ -141,11 +143,7 @@ const asMapping = (file: string, parsed: unknown): Effect.Effect<Record<string, 
 const decodeConfig = (file: string, raw: Record<string, unknown>): Effect.Effect<Omit<Config, "api">, ConfigError> => {
   const { api: _api, ...checked } = raw;
   const decoded = Schema.decodeUnknownExit(ConfigSchema)(checked, { onExcessProperty: "error" });
-  if (Exit.isFailure(decoded)) {
-    const issue = issueOf(decoded);
-    const { field, message } = issue === undefined ? { field: "", message: "not valid" } : firstProblem(issue);
-    return Effect.fail(fail(file, field === "" ? message : `${field}: ${message}`));
-  }
+  if (Exit.isFailure(decoded)) return Effect.fail(new ConfigError({ message: problemText(file, problemOf(decoded)) }));
   const { hosts, pass_store, pass_path, gpg_path } = decoded.value;
   return Effect.succeed({
     hosts: Object.entries(hosts).map(([alias, { sudo }]) => ({ alias, sudo })),
