@@ -703,3 +703,24 @@ describe("ssh_get stopped half way", () => {
     expect(await readdir(f.workDir)).toEqual(["app.log"]);
   });
 });
+
+describe("ssh_get during the download", () => {
+  test("without overwrite, a local file created during the download is left as it is", async () => {
+    const f = await connected();
+    await writeFile(join(remote, "app.log"), "new\n");
+    await slow("cat");
+
+    const call = f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "app.log"), local_path: "app.log" });
+    // The download has begun once the slowed cat reads this test's file on the Host.
+    await eventually(async () => expect(spawnSync("pgrep", ["-f", `${join(fakeBin, "cat")} -- ${join(remote, "app.log")}`]).status).toBe(0));
+    await writeFile(join(f.workDir, "app.log"), "made meanwhile\n");
+    const result = await call;
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `The local file ${join(f.workDir, "app.log")} was created during the download; it was not replaced. Set overwrite: true to replace it.`,
+    );
+    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("made meanwhile\n");
+    expect(await readdir(f.workDir)).toEqual(["app.log"]);
+  });
+});

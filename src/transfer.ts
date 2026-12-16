@@ -218,6 +218,10 @@ const notRegular = (path: string, info: { isDirectory(): boolean; isSymbolicLink
         ? undefined
         : `REFUSED: ${path} is not a regular file (a FIFO, device or socket).`;
 
+/** Why `ssh_get` without `overwrite` did not write a local file that appeared after its first check. */
+const createdDuringDownload = (dest: string) =>
+  `The local file ${dest} was created during the download; it was not replaced. Set overwrite: true to replace it.`;
+
 /** Read the local file for `ssh_put` or `ssh_put_sudo`: a regular file with one link, not through a symlink, at most TRANSFER_MAX_BYTES. */
 const readLocalFile = (path: string, tool: string) =>
   Effect.tryPromise({
@@ -487,25 +491,24 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             new ToolError({
               message:
                 errorCode(e) === "EEXIST"
-                  ? `The local file ${dest} was created during the download; it was not replaced. Set overwrite: true to replace it.`
+                  ? createdDuringDownload(dest)
                   : `Writing the local file ${dest} failed: ${e instanceof Error ? e.message : String(e)}. It was not changed.`,
             }),
         }),
       (part) => Effect.promise(() => rm(part, { force: true })),
     );
 
-  /** The local file `ssh_get` writes: refused if it exists without `overwrite`, or is not a regular file. */
-  const checkDestination = (dest: string, overwrite: boolean) =>
+  /**
+   * The local file `ssh_get` writes: refused if it is not a regular file, or exists without `overwrite`, failing with
+   * `existsMessage`.
+   */
+  const checkDestination = (dest: string, overwrite: boolean, existsMessage: string) =>
     Effect.gen(function* () {
       const info = yield* Effect.promise(() => lstat(dest).catch(() => undefined));
       if (!info) return false;
       const why = notRegular(dest, info);
       if (why) return yield* new ToolError({ message: why });
-      if (!overwrite) {
-        return yield* new ToolError({
-          message: `The local file ${dest} exists. Set overwrite: true to replace it. Nothing was downloaded.`,
-        });
-      }
+      if (!overwrite) return yield* new ToolError({ message: existsMessage });
       return true;
     });
 
@@ -554,7 +557,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       const tool = sudo ? "ssh_get_sudo" : "ssh_get";
       yield* checkRemotePath(remotePath);
       const dest = yield* resolveLocalPath(localPath, options.localPaths);
-      yield* checkDestination(dest, overwrite);
+      yield* checkDestination(dest, overwrite, `The local file ${dest} exists. Set overwrite: true to replace it. Nothing was downloaded.`);
       const { handle, password } = yield* connectionFor({ host, entry }, sudo);
       const where = `${host}:${remotePath}`;
       const result = yield* runScript(handle, getScript(tool, remotePath), {
@@ -570,7 +573,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           message: `REFUSED: local path '${localPath}' now resolves to ${again}, not ${dest}. The local file was not changed.`,
         });
       }
-      const replaced = yield* checkDestination(dest, overwrite);
+      const replaced = yield* checkDestination(dest, overwrite, createdDuringDownload(dest));
       yield* writeLocal(dest, data, overwrite);
       return {
         text: getSuccessText({ where, loginUser: handle.loginUser, throughSudo: password !== undefined, dest, replaced, data }),
