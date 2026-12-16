@@ -7,7 +7,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Exit, Schema } from "effect";
 import type { AllowlistEntry } from "./config.ts";
-import { configProblem, firstProblem, issueOf } from "./config-problem.ts";
+import { configProblem, inFile, type Problem, problemOf, problemText, under } from "./config-problem.ts";
 import { errorCode, isInside } from "./files.ts";
 
 /** How the Credential is sent: one `auth.type` per way. */
@@ -207,31 +207,22 @@ const decodeAuth = (auth: { readonly type: AuthType }): Exit.Exit<ApiAuth, Schem
   }
 };
 
-/** The first problem of a failed decode, its field relative to the decoded value (`""` for the value itself). */
-const problemOf = (failed: Exit.Exit<unknown, Schema.SchemaError>): { readonly field: string; readonly message: string } => {
-  const issue = issueOf(failed);
-  return issue === undefined ? { field: "", message: "not valid" } : firstProblem(issue);
-};
-
-/** One profile: usable, or the problem as "<field>: <message>", the field relative to the profile ("" for itself). */
+/** One profile: usable, or its problem, the field relative to the profile ("" for itself). */
 const parseProfile = (
   name: string,
   raw: unknown,
   allowlist: ReadonlyArray<AllowlistEntry>,
   configDir: string,
-): { readonly profile: ApiProfile } | { readonly field: string; readonly message: string } => {
+): { readonly profile: ApiProfile } | { readonly problem: Problem } => {
   const decoded = Schema.decodeUnknownExit(profileSchema(allowlist))(raw, STRICT);
-  if (Exit.isFailure(decoded)) return problemOf(decoded);
+  if (Exit.isFailure(decoded)) return { problem: problemOf(decoded) };
   const p = decoded.value;
   const auth = decodeAuth(p.auth);
-  if (Exit.isFailure(auth)) {
-    const { field, message } = problemOf(auth);
-    return { field: field === "" ? "auth" : `auth.${field}`, message };
-  }
+  if (Exit.isFailure(auth)) return { problem: under("auth", problemOf(auth)) };
   const baseUrl = new URL(p.base_url);
-  if (p.ca_file !== undefined && baseUrl.protocol === "http:") return { field: "ca_file", message: "is only for an https base_url" };
+  if (p.ca_file !== undefined && baseUrl.protocol === "http:") return { problem: inFile("ca_file", "is only for an https base_url") };
   const read = p.ca_file === undefined ? undefined : readCaFile(p.ca_file, configDir);
-  if (read !== undefined && "problem" in read) return { field: "ca_file", message: read.problem };
+  if (read !== undefined && "problem" in read) return { problem: inFile("ca_file", read.problem) };
   return {
     profile: {
       name,
@@ -258,8 +249,7 @@ export const parseApiProfiles = (file: string, raw: unknown, allowlist: Readonly
     if ("profile" in parsed) {
       byName.set(name, { _tag: "Usable", profile: parsed.profile });
     } else {
-      const field = parsed.field === "" ? `api.${name}` : `api.${name}.${parsed.field}`;
-      byName.set(name, { _tag: "Bad", message: `API profile '${name}' is not usable: ${configProblem(file, `${field}: ${parsed.message}`)}` });
+      byName.set(name, { _tag: "Bad", message: `API profile '${name}' is not usable: ${problemText(file, under(`api.${name}`, parsed.problem))}` });
     }
   }
   return { byName };
