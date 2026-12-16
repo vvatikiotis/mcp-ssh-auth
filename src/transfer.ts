@@ -100,7 +100,7 @@ describe() { set -- $1; printf 'owner %s, group %s, mode %04d' "$1" "$2" "$3"; }
 if [ -L "$t" ]; then fail "REFUSED: $t is a symlink to $(readlink -f -- "$t"). Give the real path."; fi
 if [ -d "$t" ]; then fail "$t is a directory. ${TAR_HINT}."; fi
 d=$(dirname -- "$t")
-[ -d "$d" ] || fail "The remote folder $d does not exist; ${o.tool} does not create folders."
+[ -d "$d" ] || fail "The remote folder $d does not exist; ${o.tool} does not create folders. Create it first (mkdir -p, with ssh_run or ssh_run_sudo)."
 if [ -e "$t" ]; then
   [ -f "$t" ] || fail "REFUSED: $t is not a regular file (a FIFO, device or socket)."
   info=$(stats "$t") || fail "Cannot read the owner, group and mode of $t."
