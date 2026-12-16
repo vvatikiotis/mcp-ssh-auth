@@ -26,6 +26,16 @@ Wherever possible, use Effect's primitives, such as `FileSystem` and `Path`, ins
 
 Read every setting a run needs at its start, in its entry point (see "Global APIs have one owner"), not at the moment of use, and pass it in. A missing or bad setting then stops the MCP server before it serves a call, and the error names the setting.
 
+### Effect's own correctness rules
+
+Besides the rules in the sections below, `pnpm typecheck` runs every rule the Effect plugin itself enables by default, as an error. Most guard code this repo does not have yet; they apply when it is added.
+
+- Effect 4 only: no API removed or renamed in Effect 4 (`outdatedApi`), no `@effect/schema` or `@effect/match` import (`obsoleteSchemaImport`, `obsoleteMatchImport`), no deprecated `Effect.gen` adapter (`effectGenUsesAdapter`), one copy of each Effect package (`duplicatePackage`), no API marked experimental (`experimentalApiUsage`). APIs marked unstable, such as `FileSystem` and `ChildProcess`, are allowed: `unstableApiUsage` is the one default rule turned off.
+- Errors and tests: no Effect inside an error (`effectInFailure`); no Effect returned from a plain Vitest callback, where nothing runs it (`floatingEffectInVitest`).
+- `Effect.fn`: never called at once, use `Effect.gen` (`effectFnIife`); its parameters are typed (`effectFnImplicitAny`).
+- Layers and services: every service a Layer needs is provided (`missingLayerContext`); no Layer in `Layer.mergeAll` provides what another needs (`layerMergeAllWithDependencies`); a Layer that needs a `Scope` is `Layer.scoped` (`scopeInLayerEffect`); one `Effect.provide` per Effect (`multipleEffectProvide`); a service has no type parameters (`genericEffectServices`), is an object (`nonObjectEffectServiceType`) and names its own class (`classSelfMismatch`).
+- Schema classes: no overridden constructor (`overriddenSchemaConstructor`), no object literal in place of an instance (`schemaClassObjectLiteral`), no instance member on `Schema.Opaque` (`schemaOpaqueInstanceMember`), no `NaN` or `Infinity` literal (`schemaLiteralNonFinite`).
+
 ### Effects are run, never dropped
 
 An Effect is a description of work; one that is neither yielded nor returned does nothing.
