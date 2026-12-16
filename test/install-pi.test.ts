@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema, SchemaIssue } from "effect";
@@ -262,4 +262,38 @@ test.skipIf(runsAsRoot)("refuses, writing nothing and without a stack trace, whe
   expect(JSON.parse(await readFile(guardrailsFile(), "utf8"))).toEqual({ enabled: false });
   await expect(readFile(`${guardrailsFile()}.bak`, "utf8")).rejects.toThrow();
   await expect(readFile(join(extensions(), "ssh-secrets-mcp-approvals.ts"))).rejects.toThrow();
+});
+
+/** The temp files the installer left in the extensions folder. */
+const tempFiles = async () => (await readdir(extensions())).filter((name) => name.includes(".tmp-"));
+
+test.skipIf(runsAsRoot)("refuses, without a stack trace, when the extensions folder cannot be written, and leaves guardrails.json as it was", async () => {
+  await writeGuardrails({ enabled: false });
+  await writeFile(`${guardrailsFile()}.bak`, "{}");
+  await chmod(extensions(), 0o555);
+  const result = install();
+  await chmod(extensions(), 0o755);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(
+    `Nothing installed. ${guardrailsFile()}: cannot be written (EACCES). Make its folder writable by this OS user and run this again.\n`,
+  );
+  expect(JSON.parse(await readFile(guardrailsFile(), "utf8"))).toEqual({ enabled: false });
+  expect(await tempFiles()).toEqual([]);
+  await expect(readFile(join(extensions(), "ssh-secrets-mcp-approvals.ts"))).rejects.toThrow();
+});
+
+test("when only the approval extension cannot be written, says the guardrails rules are installed without it and the MCP server must not be used in pi", async () => {
+  const extension = join(extensions(), "ssh-secrets-mcp-approvals.ts");
+  await mkdir(extension, { recursive: true });
+  await writeFile(join(extension, "keep"), "x");
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(
+    `Installed the guardrails rules in ${guardrailsFile()}, but not the approval extension. ${extension}: cannot be written (EISDIR). Fix that and run this again. ` +
+      "Do not register or use the MCP server in pi until this installer succeeds: without the approval extension, pi does not ask the Operator before the MCP server's tools run. " +
+      "An approval extension installed earlier, if any, is still in place, unchanged.\n",
+  );
+  expect(await installed()).toEqual(await shipped());
+  expect(await tempFiles()).toEqual([]);
+  expect(await readFile(join(extension, "keep"), "utf8")).toBe("x");
 });

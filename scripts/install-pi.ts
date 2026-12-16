@@ -9,10 +9,13 @@
  * folder's extensions/, settings.json and mcp.json read-only like ~/.pi/agent's.
  */
 
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  backUp,
+  copyAtomically,
+  createFolder,
   InstallError,
   isObject,
   type Json,
@@ -119,6 +122,24 @@ function check(file: string, settings: JsonObject) {
   }
 }
 
+/** The installer wrote guardrails.json but not the approval extension: the Operator gets `message`, as it is. */
+class PartlyInstalled extends Error {}
+
+/** Copies the approval extension into `extensions`, last; when that fails, says what is installed and what is not. */
+async function installExtension(extensions: string, guardrails: string) {
+  try {
+    await copyAtomically(join(shippedDir, EXTENSION), join(extensions, EXTENSION));
+  } catch (e) {
+    if (!(e instanceof InstallError)) throw e;
+    throw new PartlyInstalled(
+      `Installed the guardrails rules in ${guardrails}, but not the approval extension. ${e.message} ` +
+        "Do not register or use the MCP server in pi until this installer succeeds: without the approval extension, pi does not ask the Operator before the MCP server's tools run. " +
+        "An approval extension installed earlier, if any, is still in place, unchanged.",
+      { cause: e },
+    );
+  }
+}
+
 /** pi's config folder: `PI_CODING_AGENT_DIR` if set, as pi and guardrails read it, else ~/.pi/agent. */
 const agentDir = () => process.env["PI_CODING_AGENT_DIR"] || join(homedir(), ".pi", "agent");
 
@@ -131,10 +152,10 @@ async function main() {
   const current = await readIfExists(target);
   const merged = merge(current === undefined ? undefined : parseJsonFile(target, current), shipped);
   check(target, merged);
-  await mkdir(extensions, { recursive: true });
-  await copyFile(join(shippedDir, EXTENSION), join(extensions, EXTENSION));
-  if (current !== undefined) await writeFile(`${target}.bak`, current);
+  await createFolder(extensions);
+  await backUp(target, current);
   await writeAtomically(target, `${JSON.stringify(merged, null, 2)}\n`);
+  await installExtension(extensions, target);
   console.log(`Installed the ssh-secrets-mcp approval extension and guardrails rules in ${extensions}.`);
   console.log("Install the guardrails package, if pi does not have it yet (once):");
   console.log("  pi install npm:@aliou/pi-guardrails");
@@ -146,7 +167,7 @@ async function main() {
 try {
   await main();
 } catch (e) {
-  if (!(e instanceof InstallError)) throw e;
-  console.error(`Nothing installed. ${e.message}`);
+  if (!(e instanceof InstallError) && !(e instanceof PartlyInstalled)) throw e;
+  console.error(e instanceof PartlyInstalled ? e.message : `Nothing installed. ${e.message}`);
   process.exitCode = 1;
 }

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema, SchemaIssue } from "effect";
@@ -247,4 +247,30 @@ test.skipIf(runsAsRoot)("refuses, without a stack trace, a config file it cannot
   expect(result.stderr).toBe(`Nothing installed. ${config}: cannot be read (EACCES). Make it readable by this OS user and run this again.\n`);
   expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual({ theme: "dark" });
   await expect(readFile(`${settingsFile()}.bak`, "utf8")).rejects.toThrow();
+});
+
+/** The temp files the installer left in `dir`. */
+const tempFilesIn = async (dir: string) => (await readdir(dir)).filter((name) => name.includes(".tmp-"));
+
+test.skipIf(runsAsRoot)("refuses, without a stack trace, when ~/.claude cannot be written, and leaves the settings as they were", async () => {
+  await writeSettings({ theme: "dark" });
+  await chmod(join(home, ".claude"), 0o555);
+  const result = install();
+  await chmod(join(home, ".claude"), 0o755);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(
+    `Nothing installed. ${settingsFile()}.bak: cannot be written (EACCES). Make its folder writable by this OS user and run this again.\n`,
+  );
+  expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual({ theme: "dark" });
+  expect(await tempFilesIn(join(home, ".claude"))).toEqual([]);
+});
+
+test.skipIf(runsAsRoot)("refuses, without a stack trace, when ~/.claude cannot be created", async () => {
+  await chmod(home, 0o555);
+  const result = install();
+  await chmod(home, 0o755);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(
+    `Nothing installed. ${join(home, ".claude")}: cannot be created (EACCES). Make its folder writable by this OS user and run this again.\n`,
+  );
 });
