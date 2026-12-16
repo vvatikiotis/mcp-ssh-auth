@@ -788,12 +788,12 @@ describe("ssh_connect returns no text that can come from the Host", () => {
       });
       const result = await f.callTool("ssh_connect", { host: "example-host-4", address: `127.0.0.1:${port}` });
       expect(result.isError).toBe(true);
-      // Linux's ssh sees the reset after connecting, macOS's during connect().
-      const line =
-        process.platform === "darwin"
-          ? `ssh: connect to host 127.0.0.1 port ${port}: Connection reset by peer`
-          : "kex_exchange_identification: read: Connection reset by peer";
-      expect(textOf(result)).toBe(`Login to 'example-host-4' as '${sshd.user}' failed: ${line}`);
+      // Which line ssh prints depends on when the reset arrives: during the TCP connection (macOS's ssh, and Linux's
+      // under load) or after it (Linux's ssh, usually).
+      const duringConnect = `ssh: connect to host 127.0.0.1 port ${port}: Connection reset by peer`;
+      const lines =
+        process.platform === "darwin" ? [duringConnect] : ["kex_exchange_identification: read: Connection reset by peer", duringConnect];
+      expect(lines.map((line) => `Login to 'example-host-4' as '${sshd.user}' failed: ${line}`)).toContain(textOf(result));
       await expectNoConnection(f);
     } finally {
       reset.close();
