@@ -342,7 +342,7 @@ EOF
 ```
 
 - [ ] M9a. A CA in the macOS trust store. With a Connection open to `test-pw`, `api_get(profile: "test-https", path: "/")` returns `200` and `hello`, without a `ca_file`.
-- [ ] M9b. Without that CA. Run `mkcert -uninstall`, restart the harness, open the Connection, and call `api_get` again. It fails, naming a certificate problem, and no Credential is sent. Then run `mkcert -install` again and restart the harness: the release check's `api_get` needs the CA.
+- [ ] M9b. Without that CA. Run `mkcert -uninstall`, restart the harness, open the Connection, and call `api_get` again. It fails, naming a certificate problem and ending "Trust the CA in the system store, or set ca_file in the profile.", without Node's `--use-system-ca` hint, and no Credential is sent. Then run `mkcert -install` again and restart the harness: the release check's `api_get` needs the CA.
 - [ ] M9c. A public CA. Add a profile on `test-pw` whose `base_url` is any public `https` site the Host can reach (for example `https://www.example.com`), with `auth: { type: bearer, entry: test/api }` and `deny_paths: []`. Restart the harness. `api_get` on `/` returns an HTTP status, any status, and no certificate error.
 
 ### M10. pi loads the shipped setup
