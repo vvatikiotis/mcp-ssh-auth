@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Schema, SchemaIssue } from "effect";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { stableNodePath } from "../scripts/install-shared.ts";
 import { refusedBy } from "./guardrails.ts";
@@ -27,9 +28,42 @@ function install(env: Record<string, string> = {}) {
 
 const extensions = () => join(home, ".pi", "agent", "extensions");
 const guardrailsFile = () => join(extensions(), "guardrails.json");
-const installed = async () => JSON.parse(await readFile(guardrailsFile(), "utf8")) as Record<string, any>;
-const shipped = async () =>
-  JSON.parse(await readFile(join(repo, "harness", "pi", "guardrails.json"), "utf8")) as Record<string, any>;
+const Pattern = Schema.Struct({ pattern: Schema.String, regex: Schema.optionalKey(Schema.Boolean) });
+const Patterns = Schema.mutable(Schema.Array(Pattern));
+const Rule = Schema.Struct({
+  id: Schema.String,
+  protection: Schema.Literals(["none", "readOnly", "noAccess"]),
+  patterns: Patterns,
+  allowedPatterns: Schema.optionalKey(Patterns),
+  enabled: Schema.optionalKey(Schema.Boolean),
+});
+
+/**
+ * The parts of guardrails.json that the tests and `refusedBy` read. The installer writes every one but
+ * `applyBuiltinDefaults` and `permissionGate.requireConfirmation`.
+ */
+const Installed = Schema.Struct({
+  enabled: Schema.Boolean,
+  applyBuiltinDefaults: Schema.optionalKey(Schema.Boolean),
+  features: Schema.Struct({ policies: Schema.Boolean, permissionGate: Schema.Boolean }),
+  policies: Schema.Struct({ rules: Schema.mutable(Schema.Array(Rule)) }),
+  permissionGate: Schema.Struct({ requireConfirmation: Schema.optionalKey(Schema.Boolean), autoDenyPatterns: Patterns }),
+});
+
+/** The guardrails config in `file`, checked against `Installed` but not decoded, so the keys it does not name stay for `toEqual`. */
+async function guardrailsAt(file: string): Promise<typeof Installed.Type> {
+  const config: unknown = JSON.parse(await readFile(file, "utf8"));
+  try {
+    Schema.asserts(Installed, config);
+  } catch (error) {
+    const issue = error instanceof Error ? error.cause : undefined;
+    if (!SchemaIssue.isIssue(issue)) throw error;
+    throw new Error(`${file}: ${SchemaIssue.makeFormatterDefault()(issue)}`);
+  }
+  return config;
+}
+const installed = () => guardrailsAt(guardrailsFile());
+const shipped = () => guardrailsAt(join(repo, "harness", "pi", "guardrails.json"));
 
 test("with no pi settings and no config file, installs the extension and the shipped guardrails rules at user level", async () => {
   const result = install();
@@ -50,9 +84,9 @@ test("prints the commands that install guardrails and register the MCP server at
 test("installs in the folder that PI_CODING_AGENT_DIR names, where pi and guardrails then read it", async () => {
   const agentDir = join(home, "elsewhere");
   expect(install({ PI_CODING_AGENT_DIR: agentDir }).status).toBe(0);
-  const config = JSON.parse(await readFile(join(agentDir, "extensions", "guardrails.json"), "utf8"));
+  const config = await guardrailsAt(join(agentDir, "extensions", "guardrails.json"));
   const ship = await shipped();
-  expect(config.policies.rules.map((r: { id: string }) => r.id)).toEqual(ship.policies.rules.map((r: { id: string }) => r.id));
+  expect(config.policies.rules.map((r) => r.id)).toEqual(ship.policies.rules.map((r) => r.id));
   expect(config.permissionGate).toEqual(ship.permissionGate);
   await expect(readFile(join(agentDir, "extensions", "ssh-secrets-mcp-approvals.ts"), "utf8")).resolves.toBeTruthy();
 });
@@ -60,7 +94,7 @@ test("installs in the folder that PI_CODING_AGENT_DIR names, where pi and guardr
 test("with PI_CODING_AGENT_DIR set, its extensions folder, settings.json and mcp.json are read-only too", async () => {
   const agentDir = join(home, "elsewhere");
   expect(install({ PI_CODING_AGENT_DIR: agentDir }).status).toBe(0);
-  const config = JSON.parse(await readFile(join(agentDir, "extensions", "guardrails.json"), "utf8"));
+  const config = await guardrailsAt(join(agentDir, "extensions", "guardrails.json"));
   const targets = [
     join(agentDir, "extensions"),
     join(agentDir, "extensions", "guardrails.json"),
