@@ -152,11 +152,17 @@ const isCertificate = (block: string) => {
 };
 
 /**
- * Read `ca_file`: a path inside the config file's folder (`configDir`), absolute or relative to that folder, holding
- * one or more PEM certificates and nothing but certificates. Returns the file's contents, or the problem.
+ * Read `ca_file`: a path inside the config file's folder (`configDir`, `~/.config/ssh-secrets-mcp`), absolute,
+ * starting with `~/` (the folder two above `configDir`) or relative to `configDir`, holding one or more PEM
+ * certificates and nothing but certificates. Returns the file's contents, or the problem.
  */
 const readCaFile = (value: string, configDir: string): { readonly ca: string } | { readonly problem: string } => {
-  const path = resolve(configDir, value);
+  if (value.startsWith("~") && !value.startsWith("~/")) {
+    return {
+      problem: `'${value}' starts with ~ but not ~/; write ca_file as an absolute path, a path starting with ~/, or a path relative to ${configDir}`,
+    };
+  }
+  const path = value.startsWith("~/") ? resolve(configDir, "..", "..", value.slice(2)) : resolve(configDir, value);
   const outside = { problem: `'${path}' is outside the folder ${configDir}, where ca_file must be` };
   if (!isInside(path, configDir)) return outside;
   let text: string;
