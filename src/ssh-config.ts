@@ -46,6 +46,16 @@ export interface ResolvedHost {
   readonly identityFileIn: ReadonlyArray<string>;
 }
 
+/**
+ * Where a key-only Host's own block sets `IdentityFile`, from its `identityFileIn`: "block in <file> sets", or for
+ * several files "blocks in <a>, <b> and <c> set". The `login_note` of `ssh_hosts` and the error of a refused key-only
+ * login both use it.
+ */
+export const identityFileBlocks = (files: ReadonlyArray<string>): string =>
+  files.length === 1
+    ? `block in ${files[0] ?? ""} sets`
+    : `blocks in ${files.slice(0, -1).join(", ")} and ${files.at(-1) ?? ""} set`;
+
 /** `ssh -G` could not resolve the alias. */
 export class SshResolveError extends Data.TaggedError("SshResolveError")<{ readonly message: string }> {}
 

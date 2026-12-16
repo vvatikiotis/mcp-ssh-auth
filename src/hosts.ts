@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { AllowlistEntry, Config } from "./config.ts";
 import { findPassEntries, passCommandLine } from "./pass-store.ts";
-import { resolveHost, type SshConfigOptions } from "./ssh-config.ts";
+import { identityFileBlocks, resolveHost, type SshConfigOptions } from "./ssh-config.ts";
 
 export interface HostsOptions {
   readonly ssh: SshConfigOptions;
@@ -33,18 +33,12 @@ export interface HostListing {
 }
 
 /** The login method of a key-only Host, whose own block sets `IdentityFile` in `files`, and what to change for password login. */
-const keyOnly = (files: ReadonlyArray<string>) => {
-  const [where, those] =
-    files.length === 1
-      ? [`block in ${files[0] ?? ""} sets`, "that block"]
-      : [`blocks in ${files.slice(0, -1).join(", ")} and ${files.at(-1) ?? ""} set`, "those blocks"];
-  return {
-    login_method: "key-only" as const,
-    login_note:
-      `Its own Host ${where} IdentityFile: password login is off, and its pass entry is never read for login. ` +
-      `For password login, take IdentityFile out of ${those} (an IdentityFile in a Host * block does not turn password login off).`,
-  };
-};
+const keyOnly = (files: ReadonlyArray<string>) => ({
+  login_method: "key-only" as const,
+  login_note:
+    `Its own Host ${identityFileBlocks(files)} IdentityFile: password login is off, and its pass entry is never read for login. ` +
+    `For password login, take IdentityFile out of ${files.length === 1 ? "that block" : "those blocks"} (an IdentityFile in a Host * block does not turn password login off).`,
+});
 
 /** The login method of a Host that is not key-only, from the `pass` entries that match it, with a note when there is none. */
 const loginWith = (alias: string, loginUser: string, entries: ReadonlyArray<string>, passStore: string) =>
