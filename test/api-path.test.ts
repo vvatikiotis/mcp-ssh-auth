@@ -36,6 +36,17 @@ describe("what path may hold", () => {
       expect(refusedBy(path), path).toBe(reason);
     }
   });
+
+  test("a `..` that would climb above /, in every spelling the URL parser reads as `..` and after merging repeated /, is refused", () => {
+    const reason = "path must not climb above '/' with '..'.";
+    for (const path of ["/../../a", "/a/../..", "/%2e%2e/a", "/.%2E/a", "/%2E./a", "/a\\..\\..\\b", "//../a"]) {
+      expect(refusedBy(path), path).toBe(reason);
+    }
+  });
+
+  test("a `..` in the query string does not count as climbing", () => {
+    expect(allowed("/a?x=/../..")).toBe("/a?x=/../..");
+  });
 });
 
 describe("normalising path", () => {
@@ -45,7 +56,6 @@ describe("normalising path", () => {
     expect(allowed("/public/.%2E/secrets/x")).toBe("/secrets/x");
     expect(allowed("/public/%2E./secrets/x")).toBe("/secrets/x");
     expect(allowed("/a/./b/%2e/c")).toBe("/a/b/c");
-    expect(allowed("/../../a")).toBe("/a");
     expect(allowed("/a/b/..")).toBe("/a/");
     expect(allowed("/a/../b?next=../c&x=%2e%2e")).toBe("/b?next=../c&x=%2e%2e");
   });

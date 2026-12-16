@@ -234,14 +234,16 @@ describe("path checks", () => {
     ]);
   });
 
-  test("with a path in base_url, deny_paths match the agent's path, and `..` cannot climb above base_url's path", async () => {
+  test("with a path in base_url, deny_paths match the agent's path, and a `..` that climbs above it fails without sending anything", async () => {
     const { f } = await start({
       api: `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}/api\n    auth: { type: bearer, entry: api/app }\n    deny_paths: ["/admin/**"]\n`,
     });
     await connect(f);
     const blocked = await f.callTool("api_get", { profile: "app", path: "/x/../admin/users" });
     expect(textOf(blocked)).toBe("path '/admin/users' is blocked by deny_paths entry '/admin/**'. Nothing was sent.");
-    await f.callTool("api_get", { profile: "app", path: "/../../users" });
+    await f.callTool("api_get", { profile: "app", path: "/users" });
+    const climbing = await f.callTool("api_get", { profile: "app", path: "/../../users" });
+    expect(textOf(climbing)).toBe("path must not climb above '/' with '..'. Nothing was sent.");
     expect(api.seen.map((r) => r.url)).toEqual(["/api/users"]);
   });
 });
