@@ -22,7 +22,7 @@ Status: implemented and tested on Linux and macOS; the macOS checks and the rele
 
 ## Implemented behavior
 
-Verified on 2026-12-14 on Linux (Ubuntu, OpenSSH 10.2), branch `review/open-limits`: each section below was built by a ticket (#3 to #18, then the Operator's review of that run and the four changes that followed it) with acceptance tests at the MCP server's tools, the MCP server as its own process, or the shipped settings and installers, and reviewed against this spec. `pnpm test` (606 tests), `pnpm typecheck` and `pnpm docs:check` pass. What only macOS can show is listed under "macOS verification".
+Verified on 2026-12-16 on Linux (Ubuntu, OpenSSH 10.2), branch `chore/consistency-check`: each section below was built by a ticket (#3 to #18, then the Operator's review of that run and the four changes that followed it) with acceptance tests at the MCP server's tools, the MCP server as its own process, or the shipped settings and installers, and reviewed against this spec. `pnpm test` (632 tests), `pnpm typecheck` and `pnpm docs:check` pass. What only macOS can show is listed under "macOS verification".
 
 ### Platform and Operators
 
@@ -36,7 +36,7 @@ See ADR 0002.
 
 - **Given** a harness starts the MCP server **Then** it runs as a local process on the Operator's machine and talks to the harness over stdio. It opens no network port.
 - **Given** the path of `$HOME`, or of the home folder of the Operator's account, holds `*`, `?`, `[`, a backslash, or a character outside ASCII **When** a harness starts the MCP server **Then** it does not start: it writes one error to stderr naming the folder and the character, and exits with a non-zero status, before it reads the config file or opens a Connection. The harness shows the MCP server as failed; its log holds the error. ssh expands `~`, and the paths relative to `~/.ssh`, under one of these folders (see "Config file"), and a glob reads such characters differently from platform to platform.
-  Example: `HOME=/Users/josé`: "ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é', a character outside ASCII, which ssh may expand differently from platform to platform."
+  Example: `HOME=/Users/josé`: "ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é', a character outside ASCII, which ssh may expand differently from platform to platform. Use an account whose home folder path holds none of *, ?, [, a backslash or a character outside ASCII, and leave HOME set to it (Operator-Guide.md, "Home folder")."
 - This is the only problem on the Operator's machine that stops the MCP server from starting. Every other one (a bad config file, an unusable control socket folder) lets it start and fails each tool call.
 - **Given** the JSON Schema made from a tool's arguments has a property that is not a schema object, or a `required` that is not a list of names (a bug in the MCP server; no tool has one) **When** a harness starts the MCP server **Then** it does not start either: it exits with a non-zero status and an error on stderr that shows that JSON Schema. It never lists the tool with arguments it has not checked.
 - Each harness starts its own MCP server process. **Given** two harnesses (or two windows) use the MCP server **Then** each process has its own **Connections** and its own approvals; while both run, neither can use or close the other's Connections.
@@ -132,7 +132,7 @@ See ADR 0002.
 - **Given** an entry whose first line is empty **Then** the call fails with an error naming the entry; nothing is sent.
 - The SSH/sudo entry of a Host is any entry in the `pass` store whose name is `<alias>/<login-user>` or ends with `/<alias>/<login-user>` (for example `example-host-2/example-user` or `example-user/example-host-2/example-user`). **Given** two or more such entries **Then** the call fails with "ambiguous", listing them. **Given** none **Then** login uses keys only, and sudo is unavailable.
 - **Given** the `pass` store folder does not exist **Then** it holds no entries, as above. **Given** it exists but cannot be read (for example its permissions refuse it, or a folder inside it cannot be read) **Then** every call that looks up a Host's entry fails, naming the `pass` store and the error code ("no error code" when the error has none); it never acts as if the store held no entries.
-  Example: "The pass store '/Users/example-user/.password-store' cannot be read (EACCES), so the pass entry of 'example-host-2' as 'example-user' cannot be looked up. Nothing was run."
+  Example: "The pass store '/Users/example-user/.password-store' cannot be read (EACCES), so the pass entry of 'example-host-2' as 'example-user' cannot be looked up. The Operator makes it, and every folder in it, readable by this OS user. Nothing was run."
 - An API profile names its entry explicitly in the config file.
 - Reading an entry times out after 60 s and is cancelled when the tool call is aborted. That time is never counted in a tool's own timeout.
 
@@ -140,7 +140,7 @@ See ADR 0002.
 
 | Tool | What it does | Default approval |
 |---|---|---|
-| `ssh_hosts` | Lists the Allowlist: alias, Login user, Route (`address` and `via`), sudo allowed, login method, whether a Connection is open | allow |
+| `ssh_hosts` | Lists the Allowlist: alias, Login user, Route (`address` and `via`), sudo allowed, login method and `login_note`, whether a Connection is open | allow |
 | `ssh_connect(host, address, via?)` | Opens a Connection | ask |
 | `ssh_connect_root(host, address, via?)` | Opens a Connection with a root Login user | ask |
 | `ssh_run(host, command, timeout?)` | Runs a command as the Login user | allow |
@@ -154,7 +154,7 @@ See ADR 0002.
 | `api_write(profile, method, path, body?, content_type?)` | `POST`, `PUT`, `PATCH` or `DELETE` on an API profile | ask |
 
 - The harness decides approvals, not the MCP server. The MCP server does not use MCP elicitation (pi fails tool calls that ask for it). Each risk level therefore has its own tool, so harness permission rules can tell them apart.
-- Sudo is approved per call, not once per Connection. In pi, the Operator can allow a tool for the session, except the `_sudo` tools (see "Harness setup"). In Claude Code, the shipped `ask` rules prompt on every call: an `allow` rule saved later, in any settings file, does not override them.
+- Sudo is approved per call, not once per Connection. In pi, the Operator can allow a tool for the session, except the `_sudo` tools and `ssh_connect_root` (see "Harness setup"). In Claude Code, the shipped `ask` rules prompt on every call: an `allow` rule saved later, in any settings file, does not override them.
 - Root access is never approved for more than one call, except a Connection with a root Login user, which the Operator approves as such with `ssh_connect_root` (see "Connecting").
 - Tools carry MCP annotations: `readOnlyHint` for `ssh_hosts` and `api_get`; every other tool keeps the MCP default, destructive. They are hints only.
 - **Given** no open Connection to the Host a call needs **Then** every tool except `ssh_hosts`, `ssh_connect`, `ssh_connect_root` and `ssh_close` fails and tells the agent to call `ssh_connect` (or `ssh_connect_root`) first; `ssh_close` reports that none is open. No tool other than `ssh_connect` and `ssh_connect_root` ever opens a Connection.
@@ -163,10 +163,11 @@ See ADR 0002.
 ### Listing Hosts
 
 - **When** `ssh_hosts` is called **Then** it returns one entry per Allowlist alias, with the values `ssh -G` reports: the Login user, `address` as `hostname:port`, and `via` (the `ProxyJump` or `ProxyCommand`, absent when unset or `none`).
-- **And** each entry says whether sudo is allowed (from the Allowlist), the login method (key-only, or keys then password, as decided in "Connecting" and "Reading Credentials"), and whether a Connection is open.
+- **And** each entry says whether sudo is allowed (from the Allowlist), the login method, and whether a Connection is open. The login method is `key-only` (its own `Host` block sets `IdentityFile`), `keys` (no `pass` entry, so no password is offered and sudo is unavailable) or `keys then password`, as decided in "Connecting" and "Reading Credentials". For `key-only` and `keys`, a `login_note` says why, and what the Operator changes for password login; for `keys` it gives the `pass insert` command for the missing entry.
+  Example: example-host-2, Login user example-user, no `pass` entry: `login_method` is `keys`, and `login_note` is "No pass entry named example-host-2/example-user, or ending with /example-host-2/example-user, exists: ssh_connect offers no password, and the sudo tools fail. For password login or sudo, the Operator adds that entry: PASSWORD_STORE_DIR=/Users/example-user/.password-store pass insert example-host-2/example-user."
 - **Given** an Allowlist alias that `ssh -G` cannot resolve, or that has no explicit `User` **Then** its entry says so; the other entries are still returned.
 - **Given** two or more matching `pass` entries (see "Reading Credentials") **Then** that Host's entry in the result says "ambiguous" and lists them.
-- **Given** the `pass` store cannot be read (see "Reading Credentials") **Then** each entry it affects says so in its `problem`, naming the `pass` store and the error code, and gives the login method only for a key-only Host; the other entries are still returned.
+- **Given** the `pass` store cannot be read (see "Reading Credentials") **Then** each entry it affects says so in its `problem`, naming the `pass` store and the error code, and gives the login method, with its `login_note`, only for a key-only Host; the other entries are still returned.
 - No Credential is read: whether a `pass` entry exists is checked without decrypting it.
 
 ### Connecting
@@ -195,7 +196,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
   - The login runs with ssh's `LogLevel=ERROR`, so ssh does not print what the Host sends at lower levels: login banners, keyboard-interactive instructions, and the Host's reasons for disconnecting.
   - Of ssh's own error output, only whole lines matching ssh's known error messages are returned: `Permission denied (…)` (only when every listed name is an SSH authentication method), `Host key verification failed.`, `No <key type> host key is known for <host> and you have requested strict checking.` (a known SSH key type), `Connection refused`, `Connection timed out`, `Operation timed out`, `Connection timed out during banner exchange`, `Connection to <host> port <port> timed out`, `Connection reset by <host> port <port>`, `Could not resolve hostname …`, `No route to host`, `Network is unreachable`, `Connection closed by <host> port <port>`, `kex_exchange_identification: Connection closed by remote host`, `kex_exchange_identification: read: Connection reset by peer`, `Connection reset by peer` (macOS's ssh prints it when the reset comes during the TCP connection, Linux's ssh prints the `kex_exchange_identification` line), and `Bad owner or permissions on <local path>`. ssh may put `ssh: connect to host <host> port <port>: ` before the connection errors.
   - Their variable parts are checked against what is known, not only their shape: a user name must be the Login user; a host must be the alias, the `HostName` that `ssh -G` reports, or a jump host from `via` (or ssh's literal `UNKNOWN`, which it prints for a proxied connection); a port must be a number from 0 to 65535; a local path must exist. A Host could otherwise send a banner line in the shape of an allowed one.
-  - **Given** ssh printed other lines **Then** the error says how many, and that they are not shown because they can come from the Host. Example: a line in an allowed shape but naming an unknown host.
+  - **Given** ssh printed other lines **Then** the error says how many, that they are not shown because they can come from the Host, and that the Operator sees them by running `ssh <alias>` by hand. Example: a line in an allowed shape but naming an unknown host.
   - The output of `id -u` is never returned. **Given** it fails or prints no number **Then** the error gives only its exit status.
 - Timeout: ssh's `ConnectTimeout` is 10 s (reaching the Host, the handshake and the key exchange), and the whole `ssh_connect` call is capped at 11 s, not counting the time spent reading the entry (see "Reading Credentials"). The cap is 1 s longer so that ssh gives up first and its own line is shown. **Given** a Host that never answers **Then** the error reads `timed out after 10 s.` followed by ssh's line (for example `Connection timed out during banner exchange`). **Given** the cap runs out first (for example a slow `Match exec`) **Then** the error reads `timed out after 11 s.`
 - A Connection closes after 30 minutes idle, on `ssh_close`, and when the MCP server exits.
@@ -282,7 +283,8 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - After the URL is built, its scheme, host and port must equal those of `base_url`; otherwise the call fails without sending anything. This is a backstop: once `path` starts with `/`, no known input changes the host.
 - The MCP server normalises `path` before matching `deny_paths`, and sends the normalised path: it turns each `\` into `/`, merges repeated `/`, and resolves `..` and percent-encoded dots. Many web servers treat `\` and `//` as `/`, so without this a path could get past `deny_paths` and still reach what they block.
   Example: with `deny_paths: ["/secrets/**"]`, `"/public/../secrets/x"`, `"/public/%2e%2e/secrets/x"` and `"//secrets//x"` are refused.
-- `deny_paths` match the agent's `path`, not a path that `base_url` puts in front of it. **Given** `..` would climb above that path **Then** the call fails without sending anything.
+- `deny_paths` match the agent's `path`, not a path that `base_url` puts in front of it. **Given** `..` would climb above that path **Then** the call fails without sending anything, naming the path; **Given** `base_url` has a path **Then** the error also names `base_url`, as written in the config file, and says nothing above it can be reached.
+  Example: `"/../users"`, `"/%2e%2e/users"` and `"//../users"` are refused, naming the path and what to remove; `"/a/../users"` is sent as `/users`. With `base_url: http://localhost:8080/api`: "path '/../users' climbs above '/' with '..'. The path is relative to the profile's base_url, http://localhost:8080/api, and nothing above it can be reached. Remove the '..' that climbs. Nothing was sent."
 - **Given** `path` or its query string contains an encoded `/` (`%2F`) or `\` (`%5C`), in any letter case **Then** the call fails without sending anything; web servers disagree on what these mean.
 - `deny_paths` entries are globs, not regular expressions. Only `*` and `**` are special:
   - a pattern matches the whole normalised, percent-decoded path, without the query string;

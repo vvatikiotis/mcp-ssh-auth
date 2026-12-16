@@ -7,7 +7,7 @@ What the Operator sets up by hand for the MCP server to work, and what to do whe
 The MCP server does not start when the path of `$HOME`, or of the home folder of the Operator's account, holds `*`, `?`, `[`, a backslash, or a character outside ASCII (an accented letter, for example): ssh expands `~` under that folder, and globs read such characters differently from platform to platform (SPEC.md, "Process and lifetime"). The harness then shows the MCP server as failed, and its log holds one line:
 
 ```text
-ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é', a character outside ASCII, which ssh may expand differently from platform to platform.
+ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é', a character outside ASCII, which ssh may expand differently from platform to platform. Use an account whose home folder path holds none of *, ?, [, a backslash or a character outside ASCII, and leave HOME set to it (Operator-Guide.md, "Home folder").
 ```
 
 Neither absolute paths nor plain `Include` paths get around it. Use an account whose home folder path holds none of these characters, and leave `HOME` set to it.
@@ -32,7 +32,7 @@ Host example-host
 
 ### Key-only Hosts
 
-A Host whose own block sets `IdentityFile` is key-only: password login is off, and its `pass` entry is never read for login. An `IdentityFile` in a `Host *` block does not count. Every other Host tries keys first, then the password from its `pass` entry, if it has one (SPEC.md, "Reading Credentials").
+A Host whose own block sets `IdentityFile` is key-only: password login is off, and its `pass` entry is never read for login. An `IdentityFile` in a `Host *` block does not count. Every other Host tries keys first, then the password from its `pass` entry, if it has one (SPEC.md, "Reading Credentials"). `ssh_hosts` names each Host's login method, as the next section shows.
 
 ```sshconfig
 Host example-host-2
@@ -40,6 +40,18 @@ Host example-host-2
   User example-user
   IdentityFile ~/.ssh/id_example-host-2
 ```
+
+### Login methods in `ssh_hosts`
+
+`ssh_hosts` gives each Host a `login_method`, and for `key-only` and `keys` a `login_note` that says why and what to change (SPEC.md, "Listing Hosts").
+
+| `login_method` | Meaning | To change it |
+|---|---|---|
+| `key-only` | The Host's own block sets `IdentityFile`. Password login is off, and its `pass` entry is never read for login. | To allow a password, remove `IdentityFile` from the Host's own block. One in `Host *` does not count. |
+| `keys` | No `pass` entry for the Host and its Login user, so no password is offered and the sudo tools fail. | Add the entry with the command `login_note` gives, `PASSWORD_STORE_DIR=<pass store> pass insert <alias>/<login-user>`, with the Login user's password as its first line. |
+| `keys then password` | Keys first, then the password from the `pass` entry. | Nothing to change. |
+
+If `pass_entry` is `ambiguous`, `pass_entries` lists the matching entries. Keep one of them, or `ssh_connect` and the sudo tools refuse the Host.
 
 ### `Keyword=value` lines
 
@@ -90,7 +102,7 @@ Each message names the Host. Those about an `Include` line end with the file and
 | `ssh -G cannot resolve '<alias>'` | `ssh -G` failed for this Host; ssh's own reason follows | Fix what ssh reports. `ssh -G <alias>` shows the same error |
 | `Cannot tell which files ~/.ssh/config includes for '<alias>': the Include argument '<arg>' holds <reason>` | One of the refused forms above | Rewrite the `Include` as the table above says |
 | `… the Include argument '<arg>' names the folder …` or `… matches the folder …` | The `Include` reaches a folder | Name files instead |
-| `… ssh may match the Include argument '<arg>' differently against <folder>, which holds a name outside ASCII` | A name outside ASCII in a folder that a glob is matched in | Rename or move that file |
+| `… ssh may match the Include argument '<arg>' differently against <folder>, which holds a name outside ASCII` | A name outside ASCII in a folder that a glob is matched in | Rename or move every file there whose name is outside ASCII, even one the glob does not match |
 | `… the Include argument '<arg>' is expanded under the home folder, and $HOME (…) is not the home folder of the Operator's account (…)` | `HOME` is set to another folder | Use absolute paths, or fix `HOME` |
 | `… ssh did not report <path>, which exists` | ssh's list of included files is missing a file that the `Include` names | Run `ssh -vvv -G <alias>` and look for an `Including file` line for that path. If ssh prints none, its debug output has changed: report it |
 | `… ssh's debug output has changed (it does not say it read <file>)` | This ssh does not print `Reading configuration data` lines, so the MCP server cannot tell what ssh read | Report it, with `ssh -V`. Until the MCP server handles that ssh, Hosts work only without `Include` lines: copy the included blocks into `~/.ssh/config` |
