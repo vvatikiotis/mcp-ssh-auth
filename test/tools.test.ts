@@ -588,7 +588,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
   describe("an Include argument ssh may expand differently", () => {
     /** The problem for an alias whose ssh config file `file`, at `line`, includes `arg`. */
     const mayDiffer = (arg: string, reason: string, file: string, line: number) =>
-      `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${arg}' holds ${reason}, which ssh may expand differently (Include at ${file} line ${line}). Rewrite it as Operator-Guide.md, "Include lines", says.`;
+      `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${arg}' holds ${reason}, which ssh may expand differently (Include at ${file} line ${line}). Rewrite it as Operator-Guide.md, "\`Include\` lines", says.`;
 
     test.each([
       ["a character class in a bracket set", "conf.d/[[:alpha:]]*.conf", "conf.d/a.conf"],
