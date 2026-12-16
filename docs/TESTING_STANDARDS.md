@@ -10,11 +10,11 @@ Worth a test: the rules of `SPEC.md`; parsers (the config file, `ssh -G` output,
 
 Not worth a test:
 
-- **Tautologies**: a mock returning what it was told, a restated constant, config or lookup table, a type being a type.
-- **Implementation details**: call counts, call order, private helpers or internal state shape. Anything that breaks on a harmless refactor.
-- **Near-duplicates**: the same rule at the same seam with another literal.
-- **Glue**: a pass-through, a one-line mapping, a function that parses and delegates. Test what it delegates to.
-- **Someone else's code**: that `yaml` parses, the MCP SDK answers or ssh connects.
+- _Tautologies_: a mock returning what it was told, a restated constant, config or lookup table, a type being a type.
+- _Implementation details_: call counts, call order, private helpers or internal state shape. Anything that breaks on a harmless refactor.
+- _Near-duplicates_: the same rule at the same seam with another literal.
+- _Glue_: a pass-through, a one-line mapping, a function that parses and delegates. Test what it delegates to.
+- _Someone else's code_: that `yaml` parses, the MCP SDK answers or ssh connects.
 
 Prefer one test at the right seam over the same rule re-checked through several layers.
 
@@ -24,9 +24,11 @@ Integration-style tests that exercise real code paths through public APIs. They 
 
 ```typescript
 // GOOD: tests observable behaviour through the public interface
-test("ssh_get refuses a symlink", async () => {
-  const result = await client.callTool("ssh_get", { host: "example-host-1", path: "link" });
-  expect(result.text).toContain("is a symlink");
+test("ssh_put refuses a local symlink", async () => {
+  const f = await connected();
+  await symlink(join(f.workDir, "real"), join(f.workDir, "link"));
+  const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "link", remote_path: "/tmp/a" });
+  expect(textOf(result)).toContain("is a symlink; file transfers do not follow it");
 });
 ```
 
@@ -47,7 +49,7 @@ test("connect calls readCredential", async () => {
 
 // BAD: bypasses the interface to verify by other means
 test("ssh_connect starts a master", async () => {
-  await client.callTool("ssh_connect", { host: "example-host-1" });
+  await f.callTool("ssh_connect", { host: "example-host-4" });
   expect(existsSync(controlPath)).toBe(true);
 });
 ```

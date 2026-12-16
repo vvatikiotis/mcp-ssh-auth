@@ -19,10 +19,6 @@
     "effecttsgo(node-builtin-import)": 2,
     "typescript(consistent-type-assertions)": 4
   },
-  "scripts/lint.ts": {
-    "effecttsgo(global-console)": 4,
-    "effecttsgo(node-builtin-import)": 3
-  },
   "src/api-path.ts": {
     "typescript(no-non-null-assertion)": 1
   },
