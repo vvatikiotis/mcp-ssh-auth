@@ -181,7 +181,9 @@ export const makeApi = (options: ApiOptions): Api => {
       if (options.profiles.sectionError !== undefined) return Effect.fail(new ToolError({ message: options.profiles.sectionError }));
       const entry = options.profiles.byName.get(name);
       if (!entry) {
-        return Effect.fail(new ToolError({ message: `API profile '${name}' is not in the config file. Nothing was sent.` }));
+        const names = [...options.profiles.byName.keys()];
+        const known = names.length === 0 ? "it has no API profiles" : `its API profiles: ${names.join(", ")}`;
+        return Effect.fail(new ToolError({ message: `API profile '${name}' is not in the config file (${known}). Nothing was sent.` }));
       }
       if (entry._tag === "Bad") return Effect.fail(new ToolError({ message: entry.message }));
       if (blocked.has(name)) return Effect.fail(blockedError(name));
@@ -210,12 +212,13 @@ export const makeApi = (options: ApiOptions): Api => {
   }
 
   /** The failure text of a request that got no whole response; `what` names it ("the request", "the token request"). */
-  const failureText = (profile: ApiProfile, what: string, error: HttpError) =>
-    !options.connections.isOpen(profile.host)
-      ? `The Connection to '${profile.host}' vanished; ${what} to API profile '${profile.name}' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection.`
-      : error.timedOut
-        ? `${capitalize(what)} to API profile '${profile.name}' timed out after ${options.requestTimeoutMs / 1000} s.`
-        : `${capitalize(what)} to API profile '${profile.name}' failed: ${error.message}`;
+  const failureText = (profile: ApiProfile, what: string, error: HttpError) => {
+    if (!options.connections.isOpen(profile.host)) {
+      return `The Connection to '${profile.host}' vanished; ${what} to API profile '${profile.name}' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection.`;
+    }
+    const to = `${capitalize(what)} to API profile '${profile.name}' (${profile.baseUrlAsWritten}, as seen from '${profile.host}')`;
+    return error.timedOut ? `${to} timed out after ${options.requestTimeoutMs / 1000} s.` : `${to} failed: ${error.message}`;
+  };
 
   /** Send one request through the forward, to `path` on the profile's `base_url`. */
   const send = (
@@ -346,7 +349,7 @@ export const makeApi = (options: ApiOptions): Api => {
       forms.push(...authorization.forms);
       if (!Object.values(authorization.headers).every(fitsHeader)) {
         return yield* new ToolError({
-          message: `The Credential of API profile '${profile.name}' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent.`,
+          message: `The Credential of API profile '${profile.name}' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent. The Operator checks the first line of pass entry ${auth.entry}.`,
         });
       }
       return yield* Effect.result(request(authorization.headers));

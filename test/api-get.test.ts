@@ -154,7 +154,8 @@ describe("a Credential that cannot be sent in an HTTP header", () => {
     const result = await f.callTool("api_get", { profile: "app", path: "/x" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      "The Credential of API profile 'app' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent.",
+      "The Credential of API profile 'app' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent. " +
+        "The Operator checks the first line of pass entry api/app.",
     );
     expect(api.seen).toHaveLength(0);
   });
@@ -203,7 +204,7 @@ describe("the forward", () => {
     await connect(f);
     const result = await f.callTool("api_get", { profile: "nope", path: "/a" });
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("API profile 'nope' is not in the config file. Nothing was sent.");
+    expect(textOf(result)).toBe("API profile 'nope' is not in the config file (its API profiles: app). Nothing was sent.");
     expect(api.seen).toEqual([]);
     expect(await pass.runs()).toEqual([]);
     expect(await f.sockets()).toHaveLength(1);
@@ -545,7 +546,7 @@ describe("timeout and abort", () => {
     api.respond = () => {};
     const result = await f.callTool("api_get", { profile: "app", path: "/slow" });
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("The request to API profile 'app' timed out after 1 s.");
+    expect(textOf(result)).toBe(`The request to API profile 'app' (http://localhost:${api.port}, as seen from 'example-host-4') timed out after 1 s.`);
     await expect.poll(() => api.aborted.map((r) => r.url)).toEqual(["/slow"]);
   });
 

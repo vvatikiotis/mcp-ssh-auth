@@ -143,7 +143,7 @@ describe("a certificate that fails verification", () => {
 
     const result = await f.callTool("api_get", { profile: "app", path: "/users" });
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toMatch(/^The request to API profile 'app' failed: /);
+    expect(textOf(result)).toMatch(/^The request to API profile 'app' \(https:\/\/\S+, as seen from 'example-host-4'\) failed: /);
     expect(textOf(result)).toContain(reason);
     expect(textOf(result)).not.toContain(CREDENTIAL);
     expect(good.seen).toEqual([]);
