@@ -12,7 +12,6 @@
   "scripts/install-pi.ts": {
     "effecttsgo(global-console)": 7,
     "effecttsgo(node-builtin-import)": 2,
-    "effecttsgo(process-env)": 2,
     "typescript(consistent-type-assertions)": 1
   },
   "scripts/install-shared.ts": {

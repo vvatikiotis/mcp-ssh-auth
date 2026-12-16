@@ -23,7 +23,7 @@ The threat model in `SPEC.md` is the reason this code exists. Its rules come bef
 
 Wherever possible, use Effect's primitives, such as `FileSystem` and `Path`, instead of Node's promise APIs, for dependency injection and typed errors (`node-builtin-import`). Effect does not leak into the MCP server's tools: an agent sees text, never an Effect type.
 
-Read every setting a run needs at its start, in `src/main.ts`, not at the moment of use, and pass it in. A missing or bad setting then stops the MCP server before it serves a call, and the error names the setting.
+Read every setting a run needs at its start, in its entry point (see "Global APIs have one owner"), not at the moment of use, and pass it in. A missing or bad setting then stops the MCP server before it serves a call, and the error names the setting.
 
 ### Effects are run, never dropped
 
@@ -91,7 +91,7 @@ Prefer deep modules: small interface, deep implementation. Avoid shallow modules
 
 ### Global APIs have one owner
 
-`process.env`, `fetch`, `Date`, timers, `Math.random` and `console` fail lint outside their owner (`process-env`, `global-fetch`, `global-date`, `global-timers`, `global-random`, `global-console`, each also `-in-effect`). `process.env` belongs to `src/main.ts`; the others to Effect's `Clock`, `Random` and `Effect.log`, or a module passed in.
+`process.env`, `fetch`, `Date`, timers, `Math.random` and `console` fail lint outside their owner (`process-env`, `global-fetch`, `global-date`, `global-timers`, `global-random`, `global-console`, each also `-in-effect`). `process.env` belongs to the entry points: `src/main.ts` (the MCP server), `scripts/install-claude-code.ts` and `scripts/install-pi.ts` (the installers). The others belong to Effect's `Clock`, `Random` and `Effect.log`, or a module passed in.
 
 ### Design for testability
 
