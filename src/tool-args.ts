@@ -25,15 +25,19 @@ const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1();
 
 type PathSegment = PropertyKey | { readonly key: PropertyKey };
 
+const isObject = (value: unknown): value is object => typeof value === "object" && value !== null;
+
+const hasKey = <K extends PropertyKey>(value: object, key: K): value is Record<K, unknown> => key in value;
+
 /** The value at `path` in the arguments a call passed. */
 const valueAt = (args: unknown, path: ReadonlyArray<PathSegment>) =>
   path.reduce<unknown>((value, segment) => {
     const key = typeof segment === "object" ? segment.key : segment;
-    return typeof value === "object" && value !== null ? (value as Record<PropertyKey, unknown>)[key] : undefined;
+    return isObject(value) && hasKey(value, key) ? value[key] : undefined;
   }, args);
 
-/** Check a tool's arguments; on a mismatch the call fails without doing anything. */
-export const decodeArgs = <S extends Schema.Top>(tool: string, schema: S, args: unknown) =>
+/** Check a tool's arguments, with a Schema that needs no service to decode; on a mismatch the call fails without doing anything. */
+export const decodeArgs = <S extends Schema.ConstraintDecoder<unknown>>(tool: string, schema: S, args: unknown) =>
   Schema.decodeUnknownEffect(schema)(args ?? {}, { onExcessProperty: "error" }).pipe(
     Effect.mapError((e) => {
       const [issue] = formatIssue(e.issue).issues;
@@ -41,16 +45,28 @@ export const decodeArgs = <S extends Schema.Top>(tool: string, schema: S, args: 
       if (worded !== undefined) return new ToolError({ message: worded });
       return new ToolError({ message: `Invalid arguments for ${tool}: ${e.message.replace(/\n\s*/g, " ")}` });
     }),
-  ) as Effect.Effect<S["Type"], ToolError>;
+  );
 
-/** A tool's MCP `inputSchema`: the JSON Schema of its arguments' Schema, which allows no other argument. */
-export const inputSchema = (schema: Schema.Top) => {
+const isSchemaMap = (value: unknown): value is Record<string, object> => isObject(value) && Object.values(value).every(isObject);
+
+const isStringList = (value: unknown): value is ReadonlyArray<string> =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+
+/**
+ * A tool's MCP `inputSchema`: the JSON Schema of its arguments' Schema, which allows no other argument. Throws when
+ * that JSON Schema's `properties` are not schema objects or its `required` is not a list of names: a bug in the
+ * arguments' Schema. The tool list is built when `src/server.ts` loads, so the MCP server then does not start.
+ */
+export const inputSchema = (schema: Schema.Constraint) => {
   const { schema: json } = Schema.toJsonSchemaDocument(schema);
-  const required = json.required as ReadonlyArray<string> | undefined;
+  const { properties = {}, required = [] } = json;
+  if (!isSchemaMap(properties) || !isStringList(required)) {
+    throw new Error(`The arguments' Schema does not make an MCP inputSchema: ${JSON.stringify({ properties, required })}`);
+  }
   return {
     type: "object" as const,
-    properties: (json.properties ?? {}) as Record<string, object>,
-    ...(required === undefined || required.length === 0 ? {} : { required: [...required] }),
+    properties,
+    ...(required.length === 0 ? {} : { required: [...required] }),
     additionalProperties: false,
   };
 };

@@ -175,7 +175,7 @@ const ApiWriteArgs = Schema.Struct({
 );
 
 /** One of the MCP server's tools: its MCP listing, its arguments, and what it does with them. */
-const tool = <S extends Schema.Top>(
+const tool = <S extends Schema.ConstraintDecoder<unknown>>(
   listing: Omit<Tool, "inputSchema">,
   args: S,
   run: (context: ToolContext, args: S["Type"]) => Effect.Effect<ToolResult, ToolError>,
