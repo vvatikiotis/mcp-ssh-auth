@@ -91,8 +91,10 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
   const remoteFileExists = async (f: Fixture, host: string, file: string) =>
     textOf(await f.callTool("ssh_run", { host, command: `test -e ${file} && echo yes || echo no` })) === "yes\n[exit 0]";
 
-  const WITHHELD =
-    "Output withheld: it contained a Credential or Access token used in this call. The Connection to 'example-host-5' was closed; call ssh_connect to open a new one.";
+  const EXPOSED =
+    "SUDO PASSWORD EXPOSED: the output of sudo on 'example-host-5' contained the sudo password used in this call, so something on the Host may have captured it. " +
+    "Output withheld, and the Connection to 'example-host-5' was closed. The Operator checks the Login user's shell files and sudo setup on 'example-host-5' " +
+    'before approving sudo there again (Operator-Guide.md, "Sudo password exposed").';
 
   /** The Connection to example-host-5 is closed: ssh_hosts says so, and ssh_run needs ssh_connect first. */
   const expectClosed = async (f: Fixture) => {
@@ -288,21 +290,21 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       await connect(f);
       const result = await sudo(f, `echo before; echo ${PWUSER_PASSWORD}; echo after`);
       expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(WITHHELD);
+      expect(textOf(result)).toBe(EXPOSED);
       await expectClosed(f);
     });
 
     test("error text containing the sudo password is withheld too", async () => {
       const { f } = await start();
       await connect(f);
-      expect(textOf(await sudo(f, `echo "bad: ${PWUSER_PASSWORD}" >&2; exit 1`))).toBe(WITHHELD);
+      expect(textOf(await sudo(f, `echo "bad: ${PWUSER_PASSWORD}" >&2; exit 1`))).toBe(EXPOSED);
       await expectClosed(f);
     });
 
     test("output that timed out is checked too", async () => {
       const { f } = await start();
       await connect(f);
-      expect(textOf(await sudo(f, `echo ${PWUSER_PASSWORD}; sleep 10`, { timeout: 1 }))).toBe(WITHHELD);
+      expect(textOf(await sudo(f, `echo ${PWUSER_PASSWORD}; sleep 10`, { timeout: 1 }))).toBe(EXPOSED);
       await expectClosed(f);
     });
 
@@ -311,7 +313,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       await connect(f);
       // The password never appears whole. The agent's last 50 KB would start with "-123": its last 4 characters.
       const result = await sudo(f, "printf 'zzzz-123'; head -c 51196 /dev/zero | tr '\\0' y");
-      expect(textOf(result)).toBe(WITHHELD);
+      expect(textOf(result)).toBe(EXPOSED);
       await expectClosed(f);
     });
 
@@ -328,7 +330,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       await connect(f);
       // The kept 1 MB starts with "Test-123"; what the agent would see is filler only.
       const result = await sudo(f, "printf 'zzzzTest-123'; head -c 1048568 /dev/zero | tr '\\0' y");
-      expect(textOf(result)).toBe(WITHHELD);
+      expect(textOf(result)).toBe(EXPOSED);
     });
   });
 

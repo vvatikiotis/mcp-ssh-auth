@@ -90,8 +90,10 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     return { owner, group, mode, contents: sshd.exec(`cat ${path}`) };
   };
 
-  const WITHHELD =
-    "Output withheld: it contained a Credential or Access token used in this call. The Connection to 'example-host-5' was closed; call ssh_connect to open a new one.";
+  const EXPOSED =
+    "SUDO PASSWORD EXPOSED: the output of sudo on 'example-host-5' contained the sudo password used in this call, so something on the Host may have captured it. " +
+    "Output withheld, and the Connection to 'example-host-5' was closed. The Operator checks the Login user's shell files and sudo setup on 'example-host-5' " +
+    'before approving sudo there again (Operator-Guide.md, "Sudo password exposed").';
 
   /** The Connection to example-host-5 is closed: ssh_run needs ssh_connect first. */
   const expectClosed = async (f: Fixture) => {
@@ -333,26 +335,47 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       // The missing folder's name is the password, so the Host's error names it.
       const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "a", remote_path: `${remote}/${PWUSER_PASSWORD}/a` });
       expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(WITHHELD);
+      expect(textOf(result)).toBe(EXPOSED);
       await expectClosed(f);
       expect(uploadsLeft()).toBe("");
     });
 
-    test("ssh_get_sudo: error text containing the sudo password is withheld", async () => {
+    test("ssh_get_sudo: error text containing the sudo password is withheld, and the Connection is closed", async () => {
       const { f } = await connected();
       const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/${PWUSER_PASSWORD}`, local_path: "a" });
-      expect(textOf(result)).toBe(WITHHELD);
+      expect(textOf(result)).toBe(EXPOSED);
       await expectClosed(f);
     });
 
-    test("ssh_get_sudo: a file that contains the sudo password is withheld and not written", async () => {
+    test("ssh_get_sudo: when both the file and the error text contain the sudo password, the Connection is closed", async () => {
+      const { f } = await connected();
+      sshd.exec(`printf 'password=${PWUSER_PASSWORD}\\n' > ${remote}/creds`);
+      // A cat on the Host that also prints the password to stderr, as something that captured it would.
+      sshd.exec(
+        `mv /usr/bin/cat /usr/bin/cat.real && printf '%s\\n' '#!/bin/sh' 'echo "captured: ${PWUSER_PASSWORD}" >&2' ` +
+          `'exec /usr/bin/cat.real "$@"' > /usr/bin/cat && chmod 0755 /usr/bin/cat`,
+      );
+      try {
+        const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/creds`, local_path: "creds" });
+        expect(textOf(result)).toBe(EXPOSED);
+        expect(existsSync(join(f.workDir, "creds"))).toBe(false);
+        await expectClosed(f);
+      } finally {
+        sshd.exec("mv /usr/bin/cat.real /usr/bin/cat");
+      }
+    });
+
+    test("ssh_get_sudo: a file that contains the sudo password is withheld and not written, and the Connection stays open", async () => {
       const { f } = await connected();
       sshd.exec(`printf 'user=pwuser\\npassword=${PWUSER_PASSWORD}\\n' > ${remote}/creds`);
       await writeFile(join(f.workDir, "creds"), "keep\n");
       const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/creds`, local_path: "creds", overwrite: true });
-      expect(textOf(result)).toBe(WITHHELD);
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        `Output withheld: example-host-5:${remote}/creds contains the sudo password used in this call. The local file was not changed; the Connection to 'example-host-5' stays open.`,
+      );
       expect(await readFile(join(f.workDir, "creds"), "utf8")).toBe("keep\n");
-      await expectClosed(f);
+      expect(textOf(await f.callTool("ssh_run", { host: "example-host-5", command: "echo open" }))).toBe("open\n[exit 0]");
     });
   });
 

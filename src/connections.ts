@@ -30,7 +30,7 @@ import {
   type SshConfigOptions,
 } from "./ssh-config.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
-import { mustWithhold, WITHHELD_MESSAGE } from "./withheld.ts";
+import { mustWithhold } from "./withheld.ts";
 
 /**
  * The whole `ssh_connect` call is capped at this, in seconds: 1 s more than ssh's `ConnectTimeout`, so that when ssh
@@ -115,7 +115,10 @@ export interface Connections {
    * open, or if the Login user has no single `pass` entry; otherwise reads the sudo password.
    */
   readonly sudo: (request: HostRequest) => Effect.Effect<SudoAccess, ToolError>;
-  /** A `_sudo` tool's result contained the sudo password: close the Connection and fail, carrying none of it. */
+  /**
+   * The output of sudo in a `_sudo` tool contained the sudo password: close the Connection and fail with the
+   * "SUDO PASSWORD EXPOSED" error, carrying none of the output.
+   */
   readonly withhold: (host: string) => Effect.Effect<never, ToolError>;
   /**
    * The local Unix socket of the forward `key` on the open Connection to `host`, to `remote` as seen from the Host.
@@ -760,7 +763,10 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     Effect.gen(function* () {
       yield* close(host);
       return yield* new ToolError({
-        message: `${WITHHELD_MESSAGE} The Connection to '${host}' was closed; call ssh_connect to open a new one.`,
+        message:
+          `SUDO PASSWORD EXPOSED: the output of sudo on '${host}' contained the sudo password used in this call, so something on the Host may have captured it. ` +
+          `Output withheld, and the Connection to '${host}' was closed. The Operator checks the Login user's shell files and sudo setup on '${host}' ` +
+          `before approving sudo there again (Operator-Guide.md, "Sudo password exposed").`,
       });
     });
 
