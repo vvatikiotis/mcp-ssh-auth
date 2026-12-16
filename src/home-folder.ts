@@ -13,6 +13,10 @@ const kindOf = (char: string): string | undefined => {
   return undefined;
 };
 
+/** The Operator's fix, from Operator-Guide.md. */
+const WHAT_TO_DO =
+  'Use an account whose home folder path holds none of *, ?, [, a backslash or a character outside ASCII, and leave HOME set to it (Operator-Guide.md, "Home folder").';
+
 /**
  * The error that stops the MCP server from starting, naming the folder and its first character that ssh may expand
  * differently; undefined if neither `$HOME` (unset: undefined) nor the account's home folder holds one.
@@ -23,7 +27,7 @@ export const homeFolderProblem = (home: string | undefined, accountHome: string)
     for (const char of folder) {
       const kind = kindOf(char);
       if (kind !== undefined) {
-        return `ssh-secrets-mcp cannot run with the home folder ${folder}: its path holds '${char}', ${kind}, which ssh may expand differently from platform to platform.`;
+        return `ssh-secrets-mcp cannot run with the home folder ${folder}: its path holds '${char}', ${kind}, which ssh may expand differently from platform to platform. ${WHAT_TO_DO}`;
       }
     }
   }

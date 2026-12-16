@@ -176,9 +176,15 @@ export const makeControlDir = (path: string): Effect.Effect<ControlDir, ControlD
           if (e.code !== "EEXIST") throw e;
         });
         const info = await lstat(path);
-        if (!info.isDirectory() || info.uid !== process.getuid?.()) {
+        const uid = process.getuid?.();
+        if (!info.isDirectory() || info.uid !== uid) {
+          const what = info.isSymbolicLink()
+            ? "a symlink, not a folder"
+            : info.isDirectory()
+              ? `a folder of uid ${info.uid}, not of this OS user (uid ${uid})`
+              : "not a folder";
           throw new ControlDirError({
-            message: `Control socket folder ${path} is not a folder owned by this user; not using it.`,
+            message: `Control socket folder ${path} is ${what}; not using it. The Operator checks it with 'ls -ld ${path}', removes it, and restarts the MCP server, which then creates it.`,
           });
         }
         await chmod(path, 0o700);
@@ -187,7 +193,7 @@ export const makeControlDir = (path: string): Effect.Effect<ControlDir, ControlD
       catch: (e) =>
         e instanceof ControlDirError
           ? e
-          : new ControlDirError({ message: `Control socket folder ${path} cannot be created: ${String(e)}` }),
+          : new ControlDirError({ message: `Control socket folder ${path} cannot be set up: ${String(e)}. Fix that and restart the MCP server.` }),
     });
     yield* cleanUpEnded(path, subfolder).pipe(Effect.catchCause(() => Effect.void));
     return {
