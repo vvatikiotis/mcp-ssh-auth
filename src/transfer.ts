@@ -291,9 +291,7 @@ const putSuccessText = (o: {
     `Size: ${o.size} bytes. SHA-256: ${o.hash} (checked on the Host).`,
     o.printed.backup
       ? `Backup of the old file: ${o.printed.backup}. The file kept its ${o.printed.kept}.`
-      : o.throughSudo
-        ? `New file: ${o.printed.made ?? `owner ${o.owner}, mode ${o.newMode ?? DEFAULT_MODE}`}.`
-        : `New file, mode ${o.newMode ?? DEFAULT_MODE}.`,
+      : `New file: ${o.printed.made ?? `owner ${o.throughSudo ? o.owner : o.loginUser}, mode ${o.newMode ?? DEFAULT_MODE}`}.`,
   ].join("\n");
 
 /** The text of a successful `ssh_get` or `ssh_get_sudo`. */

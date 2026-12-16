@@ -97,7 +97,7 @@ const connected = async (options: Partial<FixtureOptions> = {}) => {
 };
 
 describe("ssh_put", () => {
-  test("uploads a new file with mode 0644, showing paths, size and SHA-256 but not the contents", async () => {
+  test("uploads a new file with mode 0644, showing paths, size, SHA-256 and the owner, group and mode the Host reports, but not the contents", async () => {
     const f = await connected();
     await writeFile(join(f.workDir, "app.conf"), "secret-looking contents\n");
     const target = join(remote, "app.conf");
@@ -108,7 +108,7 @@ describe("ssh_put", () => {
     expect(textOf(result)).toBe(
       `Uploaded ${join(f.workDir, "app.conf")} to example-host-4:${target} as ${sshd.user}.\n` +
         `Size: 24 bytes. SHA-256: ${sha256("secret-looking contents\n")} (checked on the Host).\n` +
-        "New file, mode 0644.",
+        `New file: owner ${sshd.user}, group ${group}, mode 0644.`,
     );
     expect(await readFile(target, "utf8")).toBe("secret-looking contents\n");
     expect((await stat(target)).mode & 0o7777).toBe(0o644);
