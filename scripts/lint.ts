@@ -1,6 +1,7 @@
 /**
- * Lint with a shrink-only baseline: runs type-aware oxlint with the Effect rules (`.oxlintrc.json`) and compares
- * the findings, counted per file and rule, with `lint-baseline.json`. CODING_STANDARDS.md says what the rules are for.
+ * Lint with a shrink-only baseline: runs type-aware oxlint (`.oxlintrc.json`) and compares the findings, counted per
+ * file and rule, with `lint-baseline.json`. CODING_STANDARDS.md says what the rules are for; the Effect correctness
+ * rules run in `pnpm typecheck` instead.
  *
  * Usage: node scripts/lint.ts [--update]. Fails when a file has more findings of a rule than its baseline allows,
  * and when it has fewer, so the baseline is lowered in the same commit. `--update` rewrites the baseline, but never
