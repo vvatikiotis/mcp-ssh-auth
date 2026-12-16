@@ -8,10 +8,12 @@
  * ~/.password-store. Run it again after changing that key.
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import {
+  backUp,
+  createFolder,
   InstallError,
   isObject,
   type Json,
@@ -120,8 +122,8 @@ async function main() {
   if (uid === undefined) throw new InstallError("ssh-secrets-mcp needs a POSIX system (macOS).");
   const merged = merge(merge(existing, shipped), settingsFor(keys, uid));
   check(target, merged);
-  await mkdir(dirname(target), { recursive: true });
-  if (current !== undefined) await writeFile(`${target}.bak`, current);
+  await createFolder(dirname(target));
+  await backUp(target, current);
   await writeAtomically(target, `${JSON.stringify(merged, null, 2)}\n`);
   console.log(`Installed the ssh-secrets-mcp settings in ${target}.`);
   console.log("Register the MCP server at user level (once):");

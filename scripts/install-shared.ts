@@ -1,5 +1,5 @@
 /** What both harness installers share: JSON values, refusals, reading the config file's `pass` keys, safe writes. */
-import { readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { normalize } from "node:path";
 import { parse } from "yaml";
 import { checkPassKeyPaths, unknownConfigKey } from "../src/config.ts";
@@ -18,11 +18,32 @@ export async function readIfExists(file: string): Promise<string | undefined> {
   try {
     return await readFile(file, "utf8");
   } catch (e) {
-    const code = errorCode(e);
-    if (code === "ENOENT") return undefined;
-    const fix = code === "EACCES" || code === "EPERM" ? "Make it readable by this OS user" : "Fix that";
-    throw new InstallError(`${file}: cannot be read (${code ?? "no error code"}). ${fix} and run this again.`, { cause: e });
+    if (errorCode(e) === "ENOENT") return undefined;
+    throw refusal(file, "read", e);
   }
+}
+
+/** The refusal for a file step that failed on `path`, naming the error code and what the Operator can do about it. */
+function refusal(path: string, step: "read" | "created" | "written", e: unknown): InstallError {
+  const code = errorCode(e);
+  const denied = code === "EACCES" || code === "EPERM";
+  const fix = !denied ? "Fix that" : step === "read" ? "Make it readable by this OS user" : "Make its folder writable by this OS user";
+  return new InstallError(`${path}: cannot be ${step} (${code ?? "no error code"}). ${fix} and run this again.`, { cause: e });
+}
+
+/** Creates the folder `dir` and any missing parents; refuses when it cannot. */
+export async function createFolder(dir: string) {
+  await mkdir(dir, { recursive: true }).catch((e: unknown) => {
+    throw refusal(dir, "created", e);
+  });
+}
+
+/** Writes `current`, the text `file` had, to `<file>.bak`; nothing when there was no file. Refuses when it cannot. */
+export async function backUp(file: string, current: string | undefined) {
+  if (current === undefined) return;
+  await writeFile(`${file}.bak`, current).catch((e: unknown) => {
+    throw refusal(`${file}.bak`, "written", e);
+  });
 }
 
 /** The JSON in `file`'s text; refuses when it is not valid JSON. */
@@ -64,12 +85,26 @@ export async function readPassKeys(file: string): Promise<PassKeys> {
   return Object.fromEntries(Object.entries(checked).map(([key, value]) => [key, normalize(value).replace(/(.)\/+$/, "$1")]));
 }
 
-/** Writes `text` to `file` through a temp file, so a crash never leaves half a file. */
-export async function writeAtomically(file: string, text: string) {
+/**
+ * Replaces `file` with what `fill` writes to a temp file beside it, so a crash never leaves half a file. When a step
+ * fails, removes the temp file and refuses: `file` is as it was.
+ */
+async function replaceAtomically(file: string, fill: (temp: string) => Promise<void>) {
   const temp = `${file}.tmp-${process.pid}`;
-  await writeFile(temp, text);
-  await rename(temp, file);
+  try {
+    await fill(temp);
+    await rename(temp, file);
+  } catch (e) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw refusal(file, "written", e);
+  }
 }
+
+/** Writes `text` to `file` atomically (see `replaceAtomically`). */
+export const writeAtomically = (file: string, text: string) => replaceAtomically(file, (temp) => writeFile(temp, text));
+
+/** Copies `from` to `to` atomically (see `replaceAtomically`). */
+export const copyAtomically = (from: string, to: string) => replaceAtomically(to, (temp) => copyFile(from, temp));
 
 /**
  * The node to put in the registration command: `execPath`, unless it is a versioned Homebrew path
