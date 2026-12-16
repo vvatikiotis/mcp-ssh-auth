@@ -6,13 +6,11 @@
   },
   "scripts/install-claude-code.ts": {
     "effecttsgo(global-console)": 4,
-    "effecttsgo(node-builtin-import)": 2,
-    "typescript(consistent-type-assertions)": 1
+    "effecttsgo(node-builtin-import)": 1
   },
   "scripts/install-pi.ts": {
     "effecttsgo(global-console)": 7,
-    "effecttsgo(node-builtin-import)": 2,
-    "typescript(consistent-type-assertions)": 1
+    "effecttsgo(node-builtin-import)": 1
   },
   "scripts/install-shared.ts": {
     "effecttsgo(node-builtin-import)": 2,

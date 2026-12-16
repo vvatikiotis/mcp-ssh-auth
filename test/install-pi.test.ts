@@ -7,9 +7,9 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { stableNodePath } from "../scripts/install-shared.ts";
 import { runsAsRoot } from "./fixture.ts";
 import { refusedBy } from "./guardrails.ts";
+import { copyRepo } from "./repo-copy.ts";
 
 const repo = join(import.meta.dirname, "..");
-const script = join(repo, "scripts", "install-pi.ts");
 
 let home: string;
 
@@ -21,9 +21,10 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-/** Runs the installer with a temp HOME, so the real ~/.pi is never touched. */
-function install(env: Record<string, string> = {}) {
+/** Runs the installer of the repository at `from` with a temp HOME, so the real ~/.pi is never touched. */
+function install(env: Record<string, string> = {}, from = repo) {
   const { PI_CODING_AGENT_DIR: _, ...rest } = process.env;
+  const script = join(from, "scripts", "install-pi.ts");
   return spawnSync(process.execPath, [script], { encoding: "utf8", env: { ...rest, HOME: home, ...env } });
 }
 
@@ -296,4 +297,25 @@ test("when only the approval extension cannot be written, says the guardrails ru
   expect(await installed()).toEqual(await shipped());
   expect(await tempFiles()).toEqual([]);
   expect(await readFile(join(extension, "keep"), "utf8")).toBe("x");
+});
+
+test.each([
+  ["guardrails.json is missing", "guardrails.json", undefined, "cannot be read (ENOENT)"],
+  ["guardrails.json is not valid JSON", "guardrails.json", "{ not json", "not valid JSON"],
+  ["approval extension is missing", "ssh-secrets-mcp-approvals.ts", undefined, "cannot be read (ENOENT)"],
+])("refuses, writing nothing and without a stack trace, when the shipped %s, and says how to restore it", async (_, name, text, problem) => {
+  const copy = await copyRepo(join(home, "repo"));
+  const shippedFile = join(copy, "harness", "pi", name);
+  if (text === undefined) await rm(shippedFile);
+  else await writeFile(shippedFile, text);
+  await writeGuardrails({ enabled: false });
+  const result = install({}, copy);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(
+    `Nothing installed. ${shippedFile}: ${problem}. This repository ships that file, so this checkout is incomplete or changed. ` +
+      `Restore it with "git -C ${copy} checkout -- harness/pi/${name}" ("git -C ${copy} status" shows what else changed) and run this again.\n`,
+  );
+  expect(JSON.parse(await readFile(guardrailsFile(), "utf8"))).toEqual({ enabled: false });
+  await expect(readFile(`${guardrailsFile()}.bak`, "utf8")).rejects.toThrow();
+  await expect(readFile(join(extensions(), "ssh-secrets-mcp-approvals.ts"))).rejects.toThrow();
 });

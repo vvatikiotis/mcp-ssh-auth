@@ -8,7 +8,6 @@
  * ~/.password-store. Run it again after changing that key.
  */
 
-import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import {
@@ -21,6 +20,7 @@ import {
   parseJsonFile,
   readIfExists,
   readPassKeys,
+  readShippedObject,
   stableNodePath,
   writeAtomically,
 } from "./install-shared.ts";
@@ -112,7 +112,7 @@ function checkExisting(file: string, existing: Json | undefined) {
 }
 
 async function main() {
-  const shipped = JSON.parse(await readFile(join(repo, "harness", "claude-code", "settings.json"), "utf8")) as Json;
+  const shipped = await readShippedObject(repo, join("harness", "claude-code", "settings.json"));
   const target = join(homedir(), ".claude", "settings.json");
   const current = await readIfExists(target);
   const keys = await readPassKeys(join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"));

@@ -6,9 +6,9 @@ import { Schema, SchemaIssue } from "effect";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { stableNodePath } from "../scripts/install-shared.ts";
 import { runsAsRoot } from "./fixture.ts";
+import { copyRepo } from "./repo-copy.ts";
 
 const repo = join(import.meta.dirname, "..");
-const script = join(repo, "scripts", "install-claude-code.ts");
 
 let home: string;
 
@@ -20,8 +20,9 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-/** Runs the installer with a temp HOME, so the real ~/.claude is never touched. */
-function install() {
+/** Runs the installer of the repository at `from` with a temp HOME, so the real ~/.claude is never touched. */
+function install(from = repo) {
+  const script = join(from, "scripts", "install-claude-code.ts");
   return spawnSync(process.execPath, [script], { encoding: "utf8", env: { ...process.env, HOME: home } });
 }
 
@@ -273,4 +274,24 @@ test.skipIf(runsAsRoot)("refuses, without a stack trace, when ~/.claude cannot b
   expect(result.stderr).toBe(
     `Nothing installed. ${join(home, ".claude")}: cannot be created (EACCES). Make its folder writable by this OS user and run this again.\n`,
   );
+});
+
+test.each([
+  ["missing", undefined, "cannot be read (ENOENT)"],
+  ["not valid JSON", "{ not json", "not valid JSON"],
+  ["not a JSON object", "[]", "not a JSON object"],
+])("refuses, writing nothing and without a stack trace, when the shipped settings file is %s, and says how to restore it", async (_, text, problem) => {
+  const copy = await copyRepo(join(home, "repo"));
+  const shippedFile = join(copy, "harness", "claude-code", "settings.json");
+  if (text === undefined) await rm(shippedFile);
+  else await writeFile(shippedFile, text);
+  await writeSettings({ theme: "dark" });
+  const result = install(copy);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(
+    `Nothing installed. ${shippedFile}: ${problem}. This repository ships that file, so this checkout is incomplete or changed. ` +
+      `Restore it with "git -C ${copy} checkout -- harness/claude-code/settings.json" ("git -C ${copy} status" shows what else changed) and run this again.\n`,
+  );
+  expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual({ theme: "dark" });
+  await expect(readFile(`${settingsFile()}.bak`, "utf8")).rejects.toThrow();
 });
