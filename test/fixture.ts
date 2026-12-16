@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -39,6 +39,8 @@ export interface Fixture {
   /** The home folder the MCP server uses (HOME for pass, and ~/.gnupg). */
   readonly home: string;
   readonly configFile: string;
+  /** The `pass` store the MCP server uses when the config file sets no `pass_store`. Mode restored on `close`. */
+  readonly passStore: string;
   readonly controlDir: string;
   /** The MCP server process's own subfolder of the control socket folder, where its sockets are. */
   readonly socketDir: string;
@@ -105,6 +107,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     dir,
     home,
     configFile,
+    passStore,
     controlDir,
     socketDir,
     sockets: async () => (await readdir(socketDir)).filter((name) => name !== ALIVE_SOCKET && name !== GPG_FOLDER),
@@ -115,10 +118,14 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     close: async () => {
       await client.close();
       await server.close();
+      await chmod(passStore, 0o700).catch(() => undefined);
       await rm(dir, { recursive: true, force: true });
     },
   };
 }
+
+/** chmod 000 does not stop root from reading a folder: tests of an unreadable `pass` store skip when run as root. */
+export const runsAsRoot = process.getuid?.() === 0;
 
 /** The text of a tool result. */
 export const textOf = (result: CallToolResult): string =>

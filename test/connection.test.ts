@@ -1,10 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
+import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 let sshd: TestSshd;
@@ -193,6 +193,17 @@ describe("login rules", () => {
     expect(textOf(result)).toBe(
       `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
         `The keys were refused, and no pass entry <…>/example-host-4/${sshd.user} exists, so no password was offered.`,
+    );
+    await expectNoConnection(f);
+  });
+
+  test.skipIf(runsAsRoot)("a pass store that cannot be read fails ssh_connect rather than logging in with keys only", async () => {
+    const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { identityFile: false }) });
+    await chmod(f.passStore, 0o000);
+    const result = await connect(f);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `The pass store '${f.passStore}' cannot be read (EACCES), so the pass entry of 'example-host-4' as '${sshd.user}' cannot be looked up. Not connecting.`,
     );
     await expectNoConnection(f);
   });
