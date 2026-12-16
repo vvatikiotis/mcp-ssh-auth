@@ -9,7 +9,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "prepare": "git config core.hooksPath scripts/git-hooks",
+    "prepare": "git config core.hooksPath scripts/git-hooks && effect-tsgo patch --typescript --skip-missing --log-level warn",
     "start": "node src/main.ts",
     "test": "vitest run",
     "typecheck": "effect-tsgo tsc --noEmit",
