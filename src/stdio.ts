@@ -9,11 +9,13 @@ export async function serveStdio(options: McpServerOptions): Promise<void> {
   const server = await startMcpServer(options);
 
   let stopping = false;
-  const stop = async () => {
+  const stop = () => {
     if (stopping) return;
     stopping = true;
-    await server.close().catch(() => {});
-    process.exit(0);
+    void server
+      .close()
+      .catch(() => {})
+      .then(() => process.exit(0));
   };
   process.stdin.on("end", stop);
   process.stdin.on("close", stop);
