@@ -9,9 +9,11 @@
     "node": ">=22.18"
   },
   "scripts": {
+    "prepare": "git config core.hooksPath scripts/git-hooks",
     "start": "node src/main.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "lint": "node scripts/lint.ts",
     "docs:check": "node scripts/docs-check.ts",
     "setup:claude-code": "node scripts/install-claude-code.ts",
     "setup:pi": "node scripts/install-pi.ts"
@@ -22,8 +24,11 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
+    "@effect/tsgo": "0.78.0",
     "@effect/vitest": "4.2.1",
     "@types/node": "^24.19.5",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
     "typescript": "^7.0.2",
     "vitest": "5.1.2"
   }
