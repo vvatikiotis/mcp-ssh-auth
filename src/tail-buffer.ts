@@ -16,7 +16,8 @@ export class TailBuffer {
     while (this.size > this.limit) {
       const excess = this.size - this.limit;
       this.truncated = true;
-      const first = this.chunks[0]!;
+      const first = this.chunks[0];
+      if (first === undefined) break;
       if (first.length <= excess) {
         this.chunks.shift();
         this.size -= first.length;
