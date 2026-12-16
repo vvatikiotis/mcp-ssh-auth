@@ -9,7 +9,6 @@
  * folder's extensions/, settings.json and mcp.json read-only like ~/.pi/agent's.
  */
 
-import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -24,12 +23,15 @@ import {
   parseJsonFile,
   readIfExists,
   readPassKeys,
+  readShipped,
+  readShippedObject,
   stableNodePath,
   writeAtomically,
 } from "./install-shared.ts";
 
 const repo = join(import.meta.dirname, "..");
-const shippedDir = join(repo, "harness", "pi");
+/** The shipped pi setup, relative to `repo`. */
+const shippedDir = join("harness", "pi");
 const EXTENSION = "ssh-secrets-mcp-approvals.ts";
 
 const objectAt = (v: Json | undefined, key: string): JsonObject => {
@@ -128,7 +130,7 @@ class PartlyInstalled extends Error {}
 /** Copies the approval extension into `extensions`, last; when that fails, says what is installed and what is not. */
 async function installExtension(extensions: string, guardrails: string) {
   try {
-    await copyAtomically(join(shippedDir, EXTENSION), join(extensions, EXTENSION));
+    await copyAtomically(join(repo, shippedDir, EXTENSION), join(extensions, EXTENSION));
   } catch (e) {
     if (!(e instanceof InstallError)) throw e;
     throw new PartlyInstalled(
@@ -146,7 +148,8 @@ const agentDir = () => process.env["PI_CODING_AGENT_DIR"] || join(homedir(), ".p
 async function main() {
   const extensions = join(agentDir(), "extensions");
   const keys = await readPassKeys(join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"));
-  const raw = JSON.parse(await readFile(join(shippedDir, "guardrails.json"), "utf8")) as JsonObject;
+  const raw = await readShippedObject(repo, join(shippedDir, "guardrails.json"));
+  await readShipped(repo, join(shippedDir, EXTENSION));
   const shipped = withLocalPaths(raw, keys, process.env["PI_CODING_AGENT_DIR"]);
   const target = join(extensions, "guardrails.json");
   const current = await readIfExists(target);

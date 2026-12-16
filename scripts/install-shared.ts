@@ -1,6 +1,6 @@
 /** What both harness installers share: JSON values, refusals, reading the config file's `pass` keys, safe writes. */
 import { copyFile, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { normalize } from "node:path";
+import { join, normalize } from "node:path";
 import { parse } from "yaml";
 import { checkPassKeyPaths, unknownConfigKey } from "../src/config.ts";
 import { errorCode } from "../src/files.ts";
@@ -46,13 +46,46 @@ export async function backUp(file: string, current: string | undefined) {
   });
 }
 
-/** The JSON in `file`'s text; refuses when it is not valid JSON. */
-export function parseJsonFile(file: string, text: string): Json {
+/** The JSON in `text`, or undefined when it is not valid JSON. */
+function parseJson(text: string): Json | undefined {
   try {
     return JSON.parse(text) as Json;
   } catch {
-    throw new InstallError(`${file}: not valid JSON. Fix the file and run this again.`);
+    return undefined;
   }
+}
+
+/** The JSON in `file`'s text; refuses when it is not valid JSON. */
+export function parseJsonFile(file: string, text: string): Json {
+  const json = parseJson(text);
+  if (json === undefined) throw new InstallError(`${file}: not valid JSON. Fix the file and run this again.`);
+  return json;
+}
+
+/** The refusal for `file`, at `repo`/`file` a file this repository ships: names `problem` and how to restore the file. */
+function shippedRefusal(repo: string, file: string, problem: string, cause?: unknown): InstallError {
+  return new InstallError(
+    `${join(repo, file)}: ${problem}. This repository ships that file, so this checkout is incomplete or changed. ` +
+      `Restore it with "git -C ${repo} checkout -- ${file}" ("git -C ${repo} status" shows what else changed) and run this again.`,
+    { cause },
+  );
+}
+
+/** The text of `file`, a path relative to `repo` of a file this repository ships; refuses when it cannot be read. */
+export async function readShipped(repo: string, file: string): Promise<string> {
+  try {
+    return await readFile(join(repo, file), "utf8");
+  } catch (e) {
+    throw shippedRefusal(repo, file, `cannot be read (${errorCode(e) ?? "no error code"})`, e);
+  }
+}
+
+/** The JSON object in `file`, a shipped file (see `readShipped`); refuses when it cannot be read or is not one. */
+export async function readShippedObject(repo: string, file: string): Promise<JsonObject> {
+  const json = parseJson(await readShipped(repo, file));
+  if (json === undefined) throw shippedRefusal(repo, file, "not valid JSON");
+  if (!isObject(json)) throw shippedRefusal(repo, file, "not a JSON object");
+  return json;
 }
 
 /** The config keys that change the harness settings: absolute paths, or undefined when unset. */
