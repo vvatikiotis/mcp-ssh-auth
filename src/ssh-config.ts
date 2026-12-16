@@ -130,25 +130,44 @@ const namesFile = (parent: string, file: string): boolean =>
 
 const readConfigFile = (file: string) => Effect.promise(() => readFile(file, "utf8").catch(() => ""));
 
+/** Whether a backslash escapes the character `after` it: a quote or a backslash, or a space outside quotes. */
+const escapes = (after: string, quote: string): boolean =>
+  after === "'" || after === '"' || after === "\\" || (quote === "" && after === " ");
+
+interface ArgRead {
+  readonly arg: string;
+  /** The index of the space or tab that ended the argument, or the line's length. */
+  readonly end: number;
+}
+
+/** Read the argument that starts at `start`; an unterminated quote ends with the line. */
+const readArg = (s: string, start: number): ArgRead => {
+  let arg = "";
+  let quote = "";
+  let i = start;
+  for (; i < s.length; i++) {
+    const c = s.charAt(i);
+    const after = s[i + 1];
+    if (c === "\\" && after !== undefined && escapes(after, quote)) {
+      arg += after;
+      i++;
+    } else if (quote === "" && (c === " " || c === "\t")) break;
+    else if (quote === "" && (c === '"' || c === "'")) quote = c;
+    else if (c === quote) quote = "";
+    else arg += c;
+  }
+  return { arg, end: i };
+};
+
 /** Split the arguments of a config line as ssh does: quotes, backslash escapes, and a `#` starting a comment. */
 const argvSplit = (s: string): string[] => {
   const args: string[] = [];
   for (let i = 0; i < s.length; i++) {
     if (s[i] === " " || s[i] === "\t") continue;
     if (s[i] === "#") break;
-    let arg = "";
-    let quote = "";
-    for (; i < s.length; i++) {
-      const c = s.charAt(i);
-      const after = s[i + 1];
-      const escapes = after === "'" || after === '"' || after === "\\" || (quote === "" && after === " ");
-      if (c === "\\" && escapes) arg += s[++i];
-      else if (quote === "" && (c === " " || c === "\t")) break;
-      else if (quote === "" && (c === '"' || c === "'")) quote = c;
-      else if (c === quote) quote = "";
-      else arg += c;
-    }
+    const { arg, end } = readArg(s, i);
     args.push(arg);
+    i = end;
   }
   return args;
 };
