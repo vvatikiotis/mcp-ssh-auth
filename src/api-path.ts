@@ -28,14 +28,31 @@ const matchSegments = (pattern: ReadonlyArray<string>, path: ReadonlyArray<strin
 const percentDecode = (text: string) =>
   text.replace(/(%[0-9a-f]{2})+/gi, (run) => Buffer.from(run.replaceAll("%", ""), "hex").toString("utf8"));
 
+/**
+ * Does the path part of `path` climb above its root `/` with `..`? Read as the URL parser reads it (`\` is `/`, and
+ * `%2e` in any letter case is `.`), with repeated `/` merged, as the web server sees it.
+ */
+const climbsAboveRoot = (path: string) => {
+  const [pathPart = ""] = path.split(/[?#]/u, 1);
+  let depth = 0;
+  for (const segment of pathPart.split(/[/\\]+/u)) {
+    const dots = segment.toLowerCase().replaceAll("%2e", ".");
+    if (dots === "..") depth -= 1;
+    else if (dots !== "." && dots !== "") depth += 1;
+    if (depth < 0) return true;
+  }
+  return false;
+};
+
 export const checkPath = (baseUrl: URL, denyPaths: ReadonlyArray<string>, path: string): PathCheck => {
   if (!path.startsWith("/")) return refuse("path must start with '/'.");
   if (/[\p{Cc} ]/u.test(path)) return refuse("path must not contain a control character or a space.");
   if (/%(2f|5c)/i.test(path)) {
     return refuse("path must not contain an encoded '/' (%2F) or '\\' (%5C); web servers disagree on what these mean.");
   }
-  // The URL parser resolves `.` and `..` segments, plain or percent-encoded, never climbs above the root, and reads
-  // `\` as `/`. Repeated `/` are then merged, as many web servers do, so what is matched is what the server sees.
+  if (climbsAboveRoot(path)) return refuse("path must not climb above '/' with '..'.");
+  // The URL parser resolves `.` and `..` segments, plain or percent-encoded, and reads `\` as `/`. Repeated `/` are
+  // then merged, as many web servers do, so what is matched is what the server sees.
   const url = URL.parse(baseUrl.origin + path);
   // A backstop: once `path` starts with `/`, no known input changes the scheme, host or port.
   if (url === null || url.protocol !== baseUrl.protocol || url.hostname !== baseUrl.hostname || url.port !== baseUrl.port) {
