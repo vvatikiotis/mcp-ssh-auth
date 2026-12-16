@@ -22,6 +22,8 @@ guardrails `readOnly` does not tell a read from a write in `bash`: a `bash` comm
 
 The refusal says the command writes even when it only reads, and calls a folder a file: `cat ~/.ssh/config` gets "Writing to ~/.ssh/config is not allowed. This file is read-only. Use the read tool to inspect it instead.", and `touch .pi/canary` gets "Writing to .pi is not allowed. …". That text is the guardrails package's own message for a `readOnly` rule, and a rule's `description` does not change it (seen with `@aliou/pi-guardrails` 0.24.1). The refusal itself is right.
 
+The `pass` pattern treats a backtick, `;`, `&` or `|` before the word `pass` as the start of a command, because a regex cannot tell a command from data. So a `bash` command is refused when that text is only data in it, such as a heredoc, a commit message or a PR body with a Markdown code span before the word `pass` (`` `pnpm lint` pass ``). Write such text to a file with pi's `write` tool, then pass the file (`git commit -F <file>`, `gh pr create --body-file <file>`).
+
 Known gap: guardrails matches text. A script assembled at run time can still ask gpg-agent to decrypt.
 
 Nothing locks `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path`: keeping the OS and its programs safe, `pass` and `gpg` included, is up to you (SPEC.md, "Threat model"). Running the installer again drops the rules for them that an earlier version installed.
