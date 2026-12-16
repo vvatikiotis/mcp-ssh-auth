@@ -5,7 +5,8 @@ export const AGENT_MAX_BYTES = 50 * 1024;
 
 const lineCount = (text: string) => (text === "" ? 0 : text.replace(/\n$/, "").split("\n").length);
 
-const isContinuationByte = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
+/** True if `byte` continues a UTF-8 character (`10xxxxxx`); `undefined`, a read past the end, is not. */
+export const isContinuationByte = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
 
 /** The last `max` bytes of `text`, starting on a whole UTF-8 character. */
 const lastBytes = (text: string, max: number): string => {
