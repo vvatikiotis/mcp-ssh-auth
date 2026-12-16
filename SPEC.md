@@ -131,6 +131,8 @@ See ADR 0002.
 - Finding `pass` and `gpg`: the MCP server takes the first one found in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, in that order; it never uses the Operator's `PATH`. The optional config keys `pass_path` and `gpg_path` (absolute paths) replace the search. `gpg` is used only by `pass`, which runs it by name from the fixed `PATH`, and prefers any `gpg2` it finds there over `gpg`. The fixed `PATH` therefore starts with a private folder of the MCP server, inside its subfolder of the control socket folder, in which `gpg` and `gpg2` both lead to the chosen `gpg` (`gpg_path`, or else the first one found). Before each read the MCP server deletes anything else in that folder and remakes a link that leads elsewhere: the folder comes first on the fixed `PATH`, so a program left there under the name of a tool that `pass` runs would run instead. **Given** a `gpg2` from another install in a folder on the fixed `PATH` **Then** `pass` still runs the chosen `gpg`. **Given** a file was added to the private folder, or its `gpg2` link was changed, since the last read **When** the MCP server next reads a Credential **Then** the folder again holds only `gpg` and `gpg2`, both leading to the chosen `gpg`, before `pass` runs. **Given** `pass` or `gpg` is not found **Then** every tool that needs a Credential fails, naming the folders searched.
 - **Given** an entry whose first line is empty **Then** the call fails with an error naming the entry; nothing is sent.
 - The SSH/sudo entry of a Host is any entry in the `pass` store whose name is `<alias>/<login-user>` or ends with `/<alias>/<login-user>` (for example `example-host-2/example-user` or `example-user/example-host-2/example-user`). **Given** two or more such entries **Then** the call fails with "ambiguous", listing them. **Given** none **Then** login uses keys only, and sudo is unavailable.
+- **Given** the `pass` store folder does not exist **Then** it holds no entries, as above. **Given** it exists but cannot be read (for example its permissions refuse it, or a folder inside it cannot be read) **Then** every call that looks up a Host's entry fails, naming the `pass` store and the error code ("no error code" when the error has none); it never acts as if the store held no entries.
+  Example: "The pass store '/Users/example-user/.password-store' cannot be read (EACCES), so the pass entry of 'example-host-2' as 'example-user' cannot be looked up. Nothing was run."
 - An API profile names its entry explicitly in the config file.
 - Reading an entry times out after 60 s and is cancelled when the tool call is aborted. That time is never counted in a tool's own timeout.
 
@@ -164,6 +166,7 @@ See ADR 0002.
 - **And** each entry says whether sudo is allowed (from the Allowlist), the login method (key-only, or keys then password, as decided in "Connecting" and "Reading Credentials"), and whether a Connection is open.
 - **Given** an Allowlist alias that `ssh -G` cannot resolve, or that has no explicit `User` **Then** its entry says so; the other entries are still returned.
 - **Given** two or more matching `pass` entries (see "Reading Credentials") **Then** that Host's entry in the result says "ambiguous" and lists them.
+- **Given** the `pass` store cannot be read (see "Reading Credentials") **Then** each entry it affects says so in its `problem`, naming the `pass` store and the error code, and gives the login method only for a key-only Host; the other entries are still returned.
 - No Credential is read: whether a `pass` entry exists is checked without decrypting it.
 
 ### Connecting
@@ -181,6 +184,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - **Given** the values match **Then** the MCP server opens one master connection for that Host and Login user. Login, password delivery and host key rules:
   - Key-only Host (its own `Host` block sets `IdentityFile`): password and keyboard-interactive login are off; `pass` is not read for login.
   - Other Hosts: keys first; the entry is read only if the Host asks for a password; one password attempt.
+  - **Given** a Host that is not key-only and a `pass` store that cannot be read (see "Reading Credentials") **Then** `ssh_connect` fails, naming the `pass` store and the error code, without connecting; it never logs in with keys only instead. A key-only Host does not look up its entry, so it connects as usual.
   - The password is answered only for `<login-user>@<hostname>'s password:` or `(<login-user>@<hostname>) Password:`, and a bare `Password:` only without a proxy. Key passphrases, OTP, host-key and new-password prompts get no answer.
   - Unknown or changed host keys make `ssh_connect` fail. The Operator accepts a new key by running `ssh <alias>` once by hand.
   - No agent forwarding, no X11, no `LocalCommand`, no `RemoteCommand`, and no port forwards from `~/.ssh/config`. A call through the master can never start a login of its own (see "Tools and default approvals").
@@ -212,6 +216,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - Result, timeout and output limits as for `ssh_run`.
 - **Given** the Host's Allowlist entry has `sudo: false` **Then** `ssh_run_sudo` (and the `_sudo` transfer tools) fail without running.
 - **Given** no `pass` entry for the Login user **Then** they fail with "no pass entry", without running.
+- **Given** the `pass` store cannot be read (see "Reading Credentials") **Then** they fail, naming the `pass` store and the error code, without running; never with "no pass entry".
 - **Then** the command runs as `exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -S -k -p '' -- /bin/sh -c 'exec </dev/null; <command>'`, with the password on stdin. The command itself cannot read the password, also under `NOPASSWD`.
 - **Given** the output or error text contains the sudo password **Then** the output is withheld (see "Withheld output") and the Connection is closed.
 - Known limit: a Misled agent that changed the Login user's shell files with `ssh_run` can make approving sudo reveal the password. `NOPASSWD`, or a password used only on that Host, is the real fix.
