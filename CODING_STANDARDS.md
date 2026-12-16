@@ -4,7 +4,7 @@ The rules to hold while writing and reviewing code in `src/`, `scripts/`, `harne
 
 ## Checks
 
-- `pnpm typecheck`: the Effect build of `tsc` (`effect-tsgo tsc`) with the strict options in `tsconfig.json` and the Effect correctness rules of its `@effect/language-service` plugin. Every rule of the pinned `@effect/tsgo` is listed there as `error` or `off`; a rule that an upgrade adds runs at its own default until it is listed, so an upgrade lists its new rules. These rules have no baseline: the code passes all of them. Plain `tsc` does not run them.
+- `pnpm typecheck`: the Effect build of `tsc` (`effect-tsgo tsc`) with the strict options in `tsconfig.json` and the Effect correctness rules of its `@effect/language-service` plugin. Every rule of the pinned `@effect/tsgo` is listed there as `error` or `off`, except the deprecated `preferSchemaOverJson`, which Effect replaced with `globalJson` and `globalJsonInEffect` (both listed); a rule that an upgrade adds runs at its own default until it is listed, so an upgrade lists its new rules. These rules have no baseline: the code passes all of them. Plain `tsc` does not run them.
 - `pnpm lint`: type-aware oxlint (`.oxlintrc.json`): the TypeScript rules (types, promises, switches, complexity) and, through `@effect/tsgo`, the global API rules and `node-builtin-import`.
 - Each rule below names the check that enforces it: `tsc` rules in camelCase as `tsconfig.json` lists them, oxlint rules in kebab-case.
 - The pre-commit hook (`scripts/git-hooks/pre-commit`, installed by `pnpm install`) runs both when a commit touches a `.ts` file, `.oxlintrc.json`, `lint-baseline.json`, `tsconfig.json` or `package.json`. They check the working tree, not only what is staged.
@@ -42,7 +42,7 @@ Inside `Effect.gen`, a failure is a value in the error channel, not a thrown exc
 
 - Fail with `return yield* new SomeError(...)`, never `throw`.
 - No `try`/`catch` inside a generator: use `Effect.try` or `Effect.tryPromise`, with a `catch` (`tryCatchInEffectGen`, `effectTryWithoutCatch`).
-- No synchronous Schema decode inside an Effect: use `Schema.decodeUnknown` (`schemaSyncInEffect`).
+- No synchronous Schema decode inside an Effect: use `Schema.decodeUnknownEffect` (`schemaSyncInEffect`).
 - Never catch an Effect that cannot fail (`catchUnfailableEffect`), and never leave an error unhandled where the type says it must be (`missingEffectError`).
 - Every error in the error channel is a `Data.TaggedError` (`ConfigError`, `ToolError`, …), never the global `Error`, and keeps the underlying error as `cause`, in tests too (`globalErrorInEffectFailure`, `globalErrorInEffectCatch`, `unknownInEffectCatch`). No lint rule checks `cause`: a new error class has it, and an existing one gains it when its file is touched.
 
