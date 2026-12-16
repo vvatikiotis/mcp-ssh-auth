@@ -626,9 +626,10 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           message: `REFUSED: via ${describe(via)} differs from ~/.ssh/config, where ssh -G gives ${describe(route.via)} (ProxyJump or ProxyCommand) for '${host}'. Not connecting. State the via that ssh_hosts reports, or leave it out when it reports none.`,
         });
       }
-      let login: LoginMethod = resolved.keyOnly ? "key-only" : "keys";
+      const keyOnly = resolved.identityFileIn.length > 0;
+      let login: LoginMethod = keyOnly ? "key-only" : "keys";
       let entry: string | undefined;
-      if (!resolved.keyOnly) {
+      if (!keyOnly) {
         const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser).pipe(
           Effect.mapError((e) => new ToolError({ message: `${e.message} Not connecting.` })),
         );
