@@ -95,9 +95,6 @@
     "eslint(complexity)": 3,
     "typescript(no-non-null-assertion)": 6
   },
-  "src/stdio.ts": {
-    "typescript(no-misused-promises)": 3
-  },
   "src/tail-buffer.ts": {
     "typescript(no-non-null-assertion)": 1
   },
