@@ -138,7 +138,7 @@ test("with no UI to ask the Operator (print or JSON mode), an ask tool is blocke
   answer = pick("Allow once");
   expect(await call("ssh_connect", { host: "h" }, false)).toEqual({
     block: true,
-    reason: "ssh_connect needs the Operator's approval, and pi has no UI to ask",
+    reason: "ssh_connect needs the Operator's approval, and pi has no UI to ask for it, so it was blocked. Only a pi session with a UI can approve it",
   });
   expect(prompts).toEqual([]);
 });

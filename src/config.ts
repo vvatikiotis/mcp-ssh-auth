@@ -67,8 +67,8 @@ export const PassKeyPaths = Schema.Struct({
 });
 
 /**
- * The problem with the `pass` keys of a parsed config file, as "<key>: <problem>", or their values. Only the rules of
- * PassKeyPaths are checked.
+ * The problem with the `pass` keys of a parsed config file, as "<key>: <problem>. Fix the file and run this again.", or
+ * their values. Only the rules of PassKeyPaths are checked.
  */
 export const checkPassKeyPaths = (parsed: Record<string, unknown>): { readonly problem: string } | typeof PassKeyPaths.Type => {
   const picked = Object.fromEntries(Object.entries(parsed).filter(([key]) => Object.hasOwn(PassKeyPaths.fields, key)));
@@ -77,7 +77,7 @@ export const checkPassKeyPaths = (parsed: Record<string, unknown>): { readonly p
   const problem = problemOf(decoded);
   switch (problem._tag) {
     case "InFile":
-      return { problem: `${problem.field}: ${problem.message}` };
+      return { problem: `${problem.field}: ${problem.message}. Fix the file and run this again.` };
     case "Unnamed": {
       const keys = Object.keys(PassKeyPaths.fields).join(", ");
       return { problem: `${keys}: could not be checked, so nothing was installed. This is a bug, not a problem in the file: report it` };

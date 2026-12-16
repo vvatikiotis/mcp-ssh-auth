@@ -145,7 +145,7 @@ test("refuses a pass_store, pass_path or gpg_path that is not an absolute path, 
   await writeConfig("hosts: {}\npass_path: bin/pass\n");
   const result = install();
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("pass_path: must be an absolute path");
+  expect(result.stderr).toContain("config.yaml: pass_path: must be an absolute path. Fix the file and run this again.");
   await expect(readFile(settingsFile(), "utf8")).rejects.toThrow();
 });
 
@@ -219,6 +219,6 @@ test("refuses a config file that is not valid YAML, and writes nothing", async (
   await writeConfig("pass_store: [\n");
   const result = install();
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("config.yaml: not valid YAML");
+  expect(result.stderr).toMatch(/config\.yaml: not valid YAML: .+ at line 2, column 1\. Fix the file and run this again\./);
   await expect(readFile(settingsFile(), "utf8")).rejects.toThrow();
 });
