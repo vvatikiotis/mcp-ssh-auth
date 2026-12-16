@@ -76,9 +76,6 @@
     "effecttsgo(process-env)": 1,
     "eslint(complexity)": 3
   },
-  "src/tail-buffer.ts": {
-    "typescript(no-non-null-assertion)": 1
-  },
   "src/transfer.ts": {
     "effecttsgo(global-date)": 1,
     "effecttsgo(global-date-in-effect)": 2,
