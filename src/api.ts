@@ -304,6 +304,80 @@ export const makeApi = (options: ApiOptions): Api => {
       return accessToken;
     });
 
+  /** The request of one call, sent with the headers that prove it. */
+  type SendRequest = (headers: Readonly<Record<string, string>>) => Effect.Effect<HttpResponse, HttpError>;
+
+  /**
+   * Send `request` with the profile's Access token: the held one while it is valid, else a new one; a 401 to the held
+   * one renews it once. Adds the client secret's forms and every token used to `forms`.
+   */
+  const sendWithToken = (
+    profile: ApiProfile,
+    auth: Extract<ApiAuth, { type: "client_credentials" }>,
+    socketPath: string,
+    credential: Redacted.Redacted<string>,
+    forms: Array<Redacted.Redacted<string>>,
+    request: SendRequest,
+  ) =>
+    Effect.gen(function* () {
+      forms.push(credential, clientSecretBasic(auth.clientId, credential));
+      const held = tokens.get(profile.name);
+      const valid = held !== undefined && (held.expiresAt === undefined || Date.now() < held.expiresAt) ? held : undefined;
+      if (valid) forms.push(valid.token);
+      const token = valid ? valid.token : yield* fetchToken(profile, auth, socketPath, credential, forms);
+      const sent = yield* Effect.result(request({ Authorization: `Bearer ${Redacted.value(token)}` }));
+      if (valid && sent._tag === "Success" && sent.success.status === 401) {
+        const renewed = yield* fetchToken(profile, auth, socketPath, credential, forms);
+        return yield* Effect.result(request({ Authorization: `Bearer ${Redacted.value(renewed)}` }));
+      }
+      return sent;
+    });
+
+  /** Send `request` with the Credential as the profile's type sends it. Adds its forms to `forms`. */
+  const sendWithCredential = (
+    profile: ApiProfile,
+    auth: Exclude<ApiAuth, { type: "client_credentials" }>,
+    credential: Redacted.Redacted<string>,
+    forms: Array<Redacted.Redacted<string>>,
+    request: SendRequest,
+  ) =>
+    Effect.gen(function* () {
+      const authorization = authorize(auth, credential);
+      forms.push(...authorization.forms);
+      if (!Object.values(authorization.headers).every(fitsHeader)) {
+        return yield* new ToolError({
+          message: `The Credential of API profile '${profile.name}' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent.`,
+        });
+      }
+      return yield* Effect.result(request(authorization.headers));
+    });
+
+  /** The tool result of a sent request, withheld when it carries one of `forms`. */
+  const resultOf = (
+    profile: ApiProfile,
+    method: string,
+    forms: ReadonlyArray<Redacted.Redacted<string>>,
+    sent: Result.Result<HttpResponse, HttpError>,
+  ) =>
+    Effect.gen(function* () {
+      if (sent._tag === "Failure") {
+        if (leaked(forms, [[sent.failure.message, false]])) return yield* withhold(profile);
+        const failure = failureText(profile, "the request", sent.failure);
+        return yield* new ToolError({
+          message: method === "GET" ? failure : `${failure.replace(/\.?$/, ".")} ${MAY_HAVE_APPLIED}`,
+        });
+      }
+      const response = sent.success;
+      const { statusLine, output, leaks } = readResponse(response, forms);
+      if (leaks) return yield* withhold(profile);
+      if (isBinary(response)) {
+        return yield* new ToolError({
+          message: `${statusLine}: the response of API profile '${profile.name}' is binary; only text is returned. Use ssh_get to download files.`,
+        });
+      }
+      return { text: `${statusLine}\n${output.text}`, isError: response.status >= 400 };
+    });
+
   const call = (name: string, method: string, path: string, payload?: Payload) =>
     Effect.gen(function* () {
       const profile = yield* profileOf(name);
@@ -317,7 +391,7 @@ export const makeApi = (options: ApiOptions): Api => {
       const credential = yield* readEntry(options.credentials, auth.entry, options.readTimeoutMs).pipe(
         Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was sent.` })),
       );
-      const request = (headers: Readonly<Record<string, string>>) =>
+      const request: SendRequest = (headers) =>
         send(profile, socketPath, {
           method,
           path: checked.path,
@@ -327,44 +401,11 @@ export const makeApi = (options: ApiOptions): Api => {
 
       /** Every form of a Credential or Access token used in this call so far. */
       const forms: Array<Redacted.Redacted<string>> = [];
-      let sent: Result.Result<HttpResponse, HttpError>;
-      if (auth.type === "client_credentials") {
-        forms.push(credential, clientSecretBasic(auth.clientId, credential));
-        const held = tokens.get(name);
-        const valid = held !== undefined && (held.expiresAt === undefined || Date.now() < held.expiresAt) ? held : undefined;
-        if (valid) forms.push(valid.token);
-        const token = valid ? valid.token : yield* fetchToken(profile, auth, socketPath, credential, forms);
-        sent = yield* Effect.result(request({ Authorization: `Bearer ${Redacted.value(token)}` }));
-        if (valid && sent._tag === "Success" && sent.success.status === 401) {
-          const renewed = yield* fetchToken(profile, auth, socketPath, credential, forms);
-          sent = yield* Effect.result(request({ Authorization: `Bearer ${Redacted.value(renewed)}` }));
-        }
-      } else {
-        const authorization = authorize(auth, credential);
-        forms.push(...authorization.forms);
-        if (!Object.values(authorization.headers).every(fitsHeader)) {
-          return yield* new ToolError({
-            message: `The Credential of API profile '${name}' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent.`,
-          });
-        }
-        sent = yield* Effect.result(request(authorization.headers));
-      }
-      if (sent._tag === "Failure") {
-        if (leaked(forms, [[sent.failure.message, false]])) return yield* withhold(profile);
-        const failure = failureText(profile, "the request", sent.failure);
-        return yield* new ToolError({
-          message: method === "GET" ? failure : `${failure.replace(/\.?$/, ".")} ${MAY_HAVE_APPLIED}`,
-        });
-      }
-      const response = sent.success;
-      const { statusLine, output, leaks } = readResponse(response, forms);
-      if (leaks) return yield* withhold(profile);
-      if (isBinary(response)) {
-        return yield* new ToolError({
-          message: `${statusLine}: the response of API profile '${name}' is binary; only text is returned. Use ssh_get to download files.`,
-        });
-      }
-      return { text: `${statusLine}\n${output.text}`, isError: response.status >= 400 };
+      const sent =
+        auth.type === "client_credentials"
+          ? yield* sendWithToken(profile, auth, socketPath, credential, forms, request)
+          : yield* sendWithCredential(profile, auth, credential, forms, request);
+      return yield* resultOf(profile, method, forms, sent);
     });
 
   return {
