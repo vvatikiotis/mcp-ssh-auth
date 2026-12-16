@@ -200,7 +200,8 @@ const tools: ReadonlyArray<ToolSpec> = [
       name: "ssh_hosts",
       description:
         "List the Hosts in the Allowlist: for each, the Login user, the Route (address and via) from ~/.ssh/config, " +
-        "whether sudo is allowed, the login method, and whether a Connection is open. Reads no Credential.",
+        "whether sudo is allowed, whether a Connection is open, and the login method: key-only, keys, or keys then password. " +
+        "For key-only and keys, login_note says what that means for login and sudo. Reads no Credential.",
       annotations: { readOnlyHint: true },
     },
     NoArgs,

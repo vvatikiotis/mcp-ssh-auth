@@ -382,7 +382,7 @@ export const makeApi = (options: ApiOptions): Api => {
     Effect.gen(function* () {
       const profile = yield* profileOf(name);
       const { baseUrl, auth } = profile;
-      const checked = checkPath(baseUrl, profile.denyPaths, path);
+      const checked = checkPath(profile, path);
       if (!checked.ok) return yield* new ToolError({ message: `${checked.reason} Nothing was sent.` });
       const socketPath = yield* options.connections.forward(profile.host, profile.name, {
         host: baseUrl.hostname,

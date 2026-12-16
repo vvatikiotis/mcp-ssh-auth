@@ -144,6 +144,11 @@ Host example-host
   IdentityFile ~/.ssh/id_example-host
 `;
 
+const KEY_ONLY_NOTE = "Its own Host block in ~/.ssh/config sets IdentityFile: password login is off, and its pass entry is never read for login.";
+const keysNote = (alias: string, user: string) =>
+  `No pass entry named ${alias}/${user}, or ending with /${alias}/${user}, exists: ssh_connect offers no password, and the sudo tools fail. ` +
+  "For password login or sudo, the Operator adds that entry to the pass store.";
+
 const hostsOf = async (f: Fixture) => {
   const result = await f.callTool("ssh_hosts");
   expect(result.isError).toBeFalsy();
@@ -173,9 +178,16 @@ describe("ssh_hosts", () => {
         via: "bastion",
         sudo_allowed: false,
         login_method: "key-only",
+        login_note: KEY_ONLY_NOTE,
         connection_open: false,
       },
     ]);
+  });
+
+  test("login_note follows login_method in each entry", async () => {
+    fixture = await startFixture({ config: "hosts:\n  example-host: { sudo: false }\n", sshConfig });
+    const text = textOf(await fixture.callTool("ssh_hosts"));
+    expect(text).toMatch(/"login_method": "key-only",\n\s*"login_note": "/);
   });
 
   test("an alias ssh -G cannot resolve is reported in its entry; other entries still return", async () => {
@@ -222,7 +234,7 @@ describe("ssh_hosts", () => {
     expect(wild).not.toHaveProperty("problem");
   });
 
-  test("a single pass entry, or none, is not listed: only the login method says whether one exists", async () => {
+  test("a single pass entry, or none, is not listed: only the login method says whether one exists, and a Host with none says what that means", async () => {
     fixture = await startFixture({
       config: "hosts:\n  example-host-2: { sudo: true }\n  example-host-3: { sudo: true }\n",
       sshConfig: `${sshConfig}\nHost example-host-3\n  HostName 192.0.2.11\n  User example-user\n`,
@@ -230,7 +242,8 @@ describe("ssh_hosts", () => {
     });
     const [exampleHost2, exampleHost3] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
     expect(exampleHost2).toMatchObject({ login_method: "keys then password" });
-    expect(exampleHost3).toMatchObject({ login_method: "key-only" });
+    expect(exampleHost2).not.toHaveProperty("login_note");
+    expect(exampleHost3).toMatchObject({ login_method: "keys", login_note: keysNote("example-host-3", "example-user") });
     for (const entry of [exampleHost2, exampleHost3]) {
       expect(entry).not.toHaveProperty("pass_entry");
       expect(entry).not.toHaveProperty("pass_entries");
@@ -274,6 +287,7 @@ describe("ssh_hosts", () => {
         sudo_allowed: false,
         connection_open: false,
         login_method: "key-only",
+        login_note: KEY_ONLY_NOTE,
         problem: cannotLookUp("example-host", "admin"),
       },
       {
@@ -286,11 +300,19 @@ describe("ssh_hosts", () => {
     ]);
   });
 
-  test("a pass store folder that does not exist holds no entries: every Host is key-only, with no problem", async () => {
+  test("a pass store folder that does not exist holds no entries: a Host that is not key-only logs in with keys, with no problem", async () => {
     fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: true }\n", sshConfig });
     await rm(fixture.passStore, { recursive: true });
     expect(await hostsOf(fixture)).toEqual([
-      { host: "example-host-2", login_user: "example-user", address: "192.0.2.10:22", sudo_allowed: true, login_method: "key-only", connection_open: false },
+      {
+        host: "example-host-2",
+        login_user: "example-user",
+        address: "192.0.2.10:22",
+        sudo_allowed: true,
+        login_method: "keys",
+        login_note: keysNote("example-host-2", "example-user"),
+        connection_open: false,
+      },
     ]);
   });
 });

@@ -24,6 +24,8 @@ export interface ApiProfile {
   readonly host: string;
   /** The base URL as seen from the Host. */
   readonly baseUrl: URL;
+  /** `base_url` as the Operator wrote it in the config file, for messages. */
+  readonly baseUrlAsWritten: string;
   readonly auth: ApiAuth;
   /** `deny_paths`, as written. */
   readonly denyPaths: ReadonlyArray<string>;
@@ -228,6 +230,7 @@ const parseProfile = (
       name,
       host: p.host,
       baseUrl,
+      baseUrlAsWritten: p.base_url,
       auth: auth.value,
       denyPaths: p.deny_paths,
       ...(read === undefined ? {} : { ca: read.ca }),

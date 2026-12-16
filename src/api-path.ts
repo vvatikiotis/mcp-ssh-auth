@@ -1,6 +1,7 @@
 /**
  * Path checks for the `api_*` tools (SPEC.md "Path checks"): every check runs before anything is sent.
  */
+import type { ApiProfile } from "./api-profiles.ts";
 
 export type PathCheck =
   | { readonly ok: true; /** The normalised path, with its query string: what is sent. */ readonly path: string }
@@ -44,13 +45,24 @@ const climbsAboveRoot = (path: string) => {
   return false;
 };
 
-export const checkPath = (baseUrl: URL, denyPaths: ReadonlyArray<string>, path: string): PathCheck => {
+/** Why `path` is refused for climbing: base_url is named only when it has a path, which `path` cannot climb above. */
+const climbReason = (baseUrl: URL, baseUrlAsWritten: string, path: string) => {
+  const above = baseUrl.pathname === "/"
+    ? ""
+    : ` The path is relative to the profile's base_url, ${baseUrlAsWritten}, and nothing above it can be reached.`;
+  return `path '${path}' climbs above '/' with '..'.${above} Remove the '..' that climbs.`;
+};
+
+export const checkPath = (
+  { baseUrl, baseUrlAsWritten, denyPaths }: Pick<ApiProfile, "baseUrl" | "baseUrlAsWritten" | "denyPaths">,
+  path: string,
+): PathCheck => {
   if (!path.startsWith("/")) return refuse("path must start with '/'.");
   if (/[\p{Cc} ]/u.test(path)) return refuse("path must not contain a control character or a space.");
   if (/%(2f|5c)/i.test(path)) {
     return refuse("path must not contain an encoded '/' (%2F) or '\\' (%5C); web servers disagree on what these mean.");
   }
-  if (climbsAboveRoot(path)) return refuse("path must not climb above '/' with '..'.");
+  if (climbsAboveRoot(path)) return refuse(climbReason(baseUrl, baseUrlAsWritten, path));
   // The URL parser resolves `.` and `..` segments, plain or percent-encoded, and reads `\` as `/`. Repeated `/` are
   // then merged, as many web servers do, so what is matched is what the server sees.
   const url = URL.parse(baseUrl.origin + path);
