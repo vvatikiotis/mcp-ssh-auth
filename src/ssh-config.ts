@@ -273,6 +273,105 @@ const blockSets = (
   const accountHome = userInfo().homedir;
   const home = process.env.HOME ?? accountHome;
   let next = 0;
+  /** Whether the block a `Host`/`Match` header starts applies to the alias. */
+  const headerApplies = (header: RegExpMatchArray, parseOnly: boolean): boolean => {
+    const tokens = (header[2] ?? "").split(/\s+/);
+    const wildcard = includeWildcard && header[1]?.toLowerCase() === "host" && tokens.includes("*");
+    return !parseOnly && (tokens.includes(alias) || wildcard);
+  };
+  /** The arguments of an `Include` that the check expands itself, checked before ssh's files for it are scanned. */
+  const checkedIncludeArgs = (
+    include: ReadonlyArray<string>,
+    file: string,
+    depth: number,
+    at: string,
+  ): Effect.Effect<string[], SshResolveError> =>
+    Effect.gen(function* () {
+      if (depth === 0 && !scannedFileRead) {
+        return yield* new SshResolveError({
+          message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh's debug output has changed (it does not say it read ${file}), so the MCP server cannot know what ssh read.`,
+        });
+      }
+      const args = include.filter((arg) => !skipped(arg));
+      for (const arg of args) {
+        // ssh expands ~ and a relative path under $HOME (OpenSSH 10.2) or the account's home folder (other builds).
+        if (!arg.startsWith("/") && resolve(home) !== resolve(accountHome)) {
+          return yield* new SshResolveError({
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' is expanded under the home folder, and $HOME (${home}) is not the home folder of the Operator's account (${accountHome}), which ssh may use instead ${at}.`,
+          });
+        }
+        const reason = mayDiffer(arg);
+        if (reason !== undefined) {
+          return yield* new SshResolveError({
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' holds ${reason}, which ssh may expand differently ${at}.`,
+          });
+        }
+      }
+      return args;
+    });
+  /** Scan the files ssh reported for the `Include` at `line` of `file`: their paths, and whether one sets the keyword. */
+  const scanReported = (
+    file: string,
+    depth: number,
+    line: number,
+    inBlock: boolean,
+  ): Effect.Effect<{ readonly reported: ReadonlySet<string>; readonly found: boolean }, SshResolveError> =>
+    Effect.gen(function* () {
+      // ssh's files for this Include come next; each is scanned, so that the next Include finds its own files.
+      const fromHere = (inc: Inclusion | undefined): inc is Inclusion =>
+        inc?.depth === depth && inc.line === line && namesFile(inc.parent, file);
+      const reported = new Set<string>();
+      let found = false;
+      for (let inc = inclusions[next]; fromHere(inc); inc = inclusions[next]) {
+        next++;
+        reported.add(resolve(inc.file));
+        if (yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly)) found = true;
+      }
+      return { reported, found };
+    });
+  /** Fails if an argument's paths, as the check expands them, are ones ssh may read differently or did not report. */
+  const checkPathsReported = (
+    args: ReadonlyArray<string>,
+    reported: ReadonlySet<string>,
+    at: string,
+  ): Effect.Effect<void, SshResolveError> =>
+    Effect.gen(function* () {
+      for (const arg of args) {
+        const named = yield* Effect.promise(() => includePaths(arg, home));
+        if ("nonAscii" in named) {
+          return yield* new SshResolveError({
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh may match the Include argument '${arg}' differently against ${named.nonAscii}, which holds a name outside ASCII ${at}.`,
+          });
+        }
+        if ("folder" in named) {
+          const verb = /[*?[]/.test(arg) ? "matches" : "names";
+          return yield* new SshResolveError({
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' ${verb} the folder ${named.folder}, which ssh may read differently on another platform ${at}.`,
+          });
+        }
+        const missed = named.paths.map((path) => resolve(path)).find((path) => !reported.has(path));
+        if (missed !== undefined) {
+          return yield* new SshResolveError({
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh did not report ${missed}, which exists ${at}.`,
+          });
+        }
+      }
+    });
+  /** Check and follow the `Include` on line `index + 1` of `file`: whether a file it included sets the keyword. */
+  const scanInclude = (
+    include: ReadonlyArray<string>,
+    file: string,
+    index: number,
+    depth: number,
+    inBlock: boolean,
+  ): Effect.Effect<boolean, SshResolveError> =>
+    Effect.gen(function* () {
+      const at = `(Include at ${file} line ${index + 1})`;
+      const args = yield* checkedIncludeArgs(include, file, depth, at);
+      const { reported, found } = yield* scanReported(file, depth, index + 1, inBlock);
+      yield* checkPathsReported(args, reported, at);
+      return found;
+    });
   // Every line is scanned, even after the keyword is found, so that every Include is checked.
   const scan = (
     file: string,
@@ -288,60 +387,9 @@ const blockSets = (
         const header = text.match(/^(Host|Match)(?:\s*=\s*|\s+)(.+)$/i);
         const include = header ? undefined : includeArgs(line);
         if (header) {
-          const tokens = (header[2] ?? "").split(/\s+/);
-          const wildcard = includeWildcard && header[1]?.toLowerCase() === "host" && tokens.includes("*");
-          inBlock = !parseOnly && (tokens.includes(alias) || wildcard);
+          inBlock = headerApplies(header, parseOnly);
         } else if (include) {
-          if (depth === 0 && !scannedFileRead) {
-            return yield* new SshResolveError({
-              message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh's debug output has changed (it does not say it read ${file}), so the MCP server cannot know what ssh read.`,
-            });
-          }
-          const at = `(Include at ${file} line ${index + 1})`;
-          const args = include.filter((arg) => !skipped(arg));
-          for (const arg of args) {
-            // ssh expands ~ and a relative path under $HOME (OpenSSH 10.2) or the account's home folder (other builds).
-            if (!arg.startsWith("/") && resolve(home) !== resolve(accountHome)) {
-              return yield* new SshResolveError({
-                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' is expanded under the home folder, and $HOME (${home}) is not the home folder of the Operator's account (${accountHome}), which ssh may use instead ${at}.`,
-              });
-            }
-            const reason = mayDiffer(arg);
-            if (reason !== undefined) {
-              return yield* new SshResolveError({
-                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' holds ${reason}, which ssh may expand differently ${at}.`,
-              });
-            }
-          }
-          // ssh's files for this Include come next; each is scanned, so that the next Include finds its own files.
-          const fromHere = (inc: Inclusion | undefined): inc is Inclusion =>
-            inc?.depth === depth && inc.line === index + 1 && namesFile(inc.parent, file);
-          const reported = new Set<string>();
-          for (let inc = inclusions[next]; fromHere(inc); inc = inclusions[next]) {
-            next++;
-            reported.add(resolve(inc.file));
-            if (yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly)) found = true;
-          }
-          for (const arg of args) {
-            const named = yield* Effect.promise(() => includePaths(arg, home));
-            if ("nonAscii" in named) {
-              return yield* new SshResolveError({
-                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh may match the Include argument '${arg}' differently against ${named.nonAscii}, which holds a name outside ASCII ${at}.`,
-              });
-            }
-            if ("folder" in named) {
-              const verb = /[*?[]/.test(arg) ? "matches" : "names";
-              return yield* new SshResolveError({
-                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' ${verb} the folder ${named.folder}, which ssh may read differently on another platform ${at}.`,
-              });
-            }
-            const missed = named.paths.map((path) => resolve(path)).find((path) => !reported.has(path));
-            if (missed !== undefined) {
-              return yield* new SshResolveError({
-                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh did not report ${missed}, which exists ${at}.`,
-              });
-            }
-          }
+          if (yield* scanInclude(include, file, index, depth, inBlock)) found = true;
         } else if (inBlock && setting.test(text)) {
           found = true;
         }
