@@ -204,6 +204,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - Result: combined stdout and stderr, then `[exit N]`. A non-zero exit or a timeout is an error result.
 - Timeout: `timeout` is in seconds, 60 by default, up to 120. **Given** a value above 120, or one that is not a positive whole number, **Then** the call fails without running, naming the allowed range. On timeout the local client is killed; the remote process may keep running. Longer jobs are started in the background (for example with `nohup … &`) and checked on later.
 - Output: the agent gets the last 2000 lines or the last 50 KB, whichever is smaller; the MCP server keeps at most the last 1 MB in memory. A cut never splits a character. Truncation is stated at the start of the result.
+  - **Given** the limit on output kept in memory is below 0 (a bug in the MCP server: every such limit is the fixed 1 MB) **Then** none of the output is kept and the result states that it was truncated; the call does not crash.
 
 ### Running commands with sudo
 
