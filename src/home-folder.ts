@@ -8,7 +8,8 @@
 const kindOf = (char: string): string | undefined => {
   if (char === "*" || char === "?" || char === "[") return "a glob character";
   if (char === "\\") return "a backslash";
-  if (char.codePointAt(0)! > 0x7f) return "a character outside ASCII";
+  const code = char.codePointAt(0);
+  if (code !== undefined && code > 0x7f) return "a character outside ASCII";
   return undefined;
 };
 

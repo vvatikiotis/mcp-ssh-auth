@@ -50,9 +50,6 @@
   "src/files.ts": {
     "effecttsgo(node-builtin-import)": 2
   },
-  "src/home-folder.ts": {
-    "typescript(no-non-null-assertion)": 1
-  },
   "src/http-client.ts": {
     "effecttsgo(global-timers-in-effect)": 1,
     "effecttsgo(node-builtin-import)": 2
