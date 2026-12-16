@@ -8,7 +8,7 @@ import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
 import { type CredentialsOptions, passCommand, readEntry } from "./credentials.ts";
 import { cutForAgent } from "./output.ts";
-import { findPassEntries } from "./pass-store.ts";
+import { findPassEntries, passCommandLine } from "./pass-store.ts";
 import { type RunResult, runProcess } from "./run-process.ts";
 import {
   CONNECT_TIMEOUT_S,
@@ -34,6 +34,8 @@ const CONNECT_CAP_MS = CONNECT_CAP_S * 1000;
 const CONTROL_TIMEOUT_MS = 10_000;
 
 export interface ConnectionsOptions {
+  /** The config file, for messages that send the Operator to it. */
+  readonly configFile: string;
   readonly ssh: SshConfigOptions;
   /** Where `pass`, `gpg` and the `pass` store are. */
   readonly credentials: CredentialsOptions;
@@ -205,7 +207,7 @@ const knownLine = (line: string, known: KnownNames) =>
  * only what the MCP server knows, are shown; the other lines are counted. The askpass helper's own lines (tagged) are
  * neither.
  */
-const loginReason = (stderr: string, tag: string, known: KnownNames) => {
+const loginReason = (stderr: string, tag: string, known: KnownNames, alias: string) => {
   const lines = stderr
     .split("\n")
     .map((line) => line.trim())
@@ -215,7 +217,9 @@ const loginReason = (stderr: string, tag: string, known: KnownNames) => {
   const note =
     others === 0
       ? []
-      : [`(ssh printed ${others} other ${others === 1 ? "line" : "lines"}, not shown: they can come from the Host.)`];
+      : [
+          `(ssh printed ${others} other ${others === 1 ? "line" : "lines"}, not shown: they can come from the Host. The Operator sees them with 'ssh ${alias}' by hand.)`,
+        ];
   return { shown: shown.join("\n"), text: [...shown, ...note].join("\n") };
 };
 
@@ -263,6 +267,10 @@ const makeLoginClock = (capMs: number, readMs: number) => {
   };
 };
 
+/** Why the `pass` entries of a Host are ambiguous, naming them and the rule that matched them. */
+const ambiguous = (host: string, loginUser: string, entries: ReadonlyArray<string>) =>
+  `The pass entry of '${host}' as '${loginUser}' is ambiguous: ${entries.join(", ")} (every entry named ${host}/${loginUser}, or ending with /${host}/${loginUser}, matches).`;
+
 const routeText = (route: Route) => (route.via === undefined ? `address ${route.address}` : `address ${route.address}, via ${route.via}`);
 
 const describe = (value: string | undefined) => (value === undefined ? "absent" : `'${value}'`);
@@ -279,17 +287,24 @@ interface FailedLogin {
   readonly expired: "connect" | "read" | undefined;
   readonly tag: string;
   readonly readTimeoutMs: number;
+  /** The `pass` store, for the command that adds a missing entry. */
+  readonly passStore: string;
 }
 
 /** Why the keys, or the keys and the password, were refused: a line that starts with a newline. */
-const permissionDeniedHint = ({ host, loginUser, login, entry, events }: FailedLogin) => {
+const permissionDeniedHint = ({ host, loginUser, login, entry, events, passStore }: FailedLogin) => {
   if (login === "key-only") {
-    return `\n'${host}' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.`;
+    return `\n'${host}' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${loginUser}'.`;
   }
   if (entry === undefined) {
-    return `\nThe keys were refused, and no pass entry <…>/${host}/${loginUser} exists, so no password was offered.`;
+    return (
+      `\nThe keys were refused, and no pass entry <…>/${host}/${loginUser} exists, so no password was offered. ` +
+      `For password login, the Operator adds it: ${passCommandLine(passStore, "insert", `${host}/${loginUser}`)}.`
+    );
   }
-  if (events.passwordSent) return `\nThe keys and the password from pass entry ${entry} were refused.`;
+  if (events.passwordSent) {
+    return `\nThe keys and the password from pass entry ${entry} were refused. The Operator checks that its first line is the current password of '${loginUser}' on '${host}'.`;
+  }
   return `\nThe keys were refused, and the Host did not ask for a password.`;
 };
 
@@ -297,9 +312,10 @@ const permissionDeniedHint = ({ host, loginUser, login, entry, events }: FailedL
 const failedLoginReason = (failed: FailedLogin) => {
   const { host, loginUser, resolved, entry, result, events, expired, tag, readTimeoutMs } = failed;
   const hosts = new Set([host, resolved.hostname, ...resolved.jumpHosts].map((name) => name.toLowerCase()));
-  const { shown, text: reason } = loginReason(result.stderr, tag, { loginUser, hosts });
+  const { shown, text: reason } = loginReason(result.stderr, tag, { loginUser, hosts }, host);
   if (expired === "read") {
-    return `reading pass entry ${entry} timed out after ${readTimeoutMs / 1000} s.${reason ? `\n${reason}` : ""}`;
+    const retry = " On a retry, the Operator answers the pinentry if it asks for the gpg passphrase.";
+    return `reading pass entry ${entry} timed out after ${readTimeoutMs / 1000} s.${retry}${reason ? `\n${reason}` : ""}`;
   }
   if (expired === "connect") {
     return `timed out after ${CONNECT_CAP_S} s.${reason ? `\n${reason}` : ""}`;
@@ -472,6 +488,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         expired,
         tag,
         readTimeoutMs: options.readTimeoutMs,
+        passStore: options.credentials.passStore,
       });
       return yield* loginFailure(host, handle.loginUser, [...events.errors, why].filter(Boolean).join("\n"));
     });
@@ -517,7 +534,11 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
 
   const connect: Connections["connect"] = ({ entry, host, address, via, root }) =>
     Effect.gen(function* () {
-      if (!entry) return yield* new ToolError({ message: `'${host}' is not in the Allowlist.` });
+      if (!entry) {
+        return yield* new ToolError({
+          message: `'${host}' is not in the Allowlist. ssh_hosts lists the Hosts in it; only the Operator adds one, under hosts: in ${options.configFile}.`,
+        });
+      }
       const existing = current(host);
       if (existing) {
         return {
@@ -541,7 +562,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
             duration: CONNECT_CAP_MS,
             orElse: () =>
               Effect.fail(
-                new ToolError({ message: `Connecting to '${host}' timed out after ${CONNECT_CAP_S} s, before the login started.` }),
+                new ToolError({
+                  message: `Connecting to '${host}' timed out after ${CONNECT_CAP_S} s, before the login started (in ssh -G, or looking up its pass entry). The Operator checks that 'ssh -G ${host}' answers at once.`,
+                }),
               ),
           }),
         );
@@ -595,12 +618,12 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       }
       if (address !== route.address) {
         return yield* new ToolError({
-          message: `REFUSED: address '${address}' differs from ~/.ssh/config, where ssh -G gives '${route.address}' for '${host}'. Not connecting.`,
+          message: `REFUSED: address '${address}' differs from ~/.ssh/config, where ssh -G gives '${route.address}' for '${host}'. Not connecting. State the address that ssh_hosts reports.`,
         });
       }
       if (via !== route.via) {
         return yield* new ToolError({
-          message: `REFUSED: via ${describe(via)} differs from ~/.ssh/config, where ssh -G gives ${describe(route.via)} (ProxyJump or ProxyCommand) for '${host}'. Not connecting.`,
+          message: `REFUSED: via ${describe(via)} differs from ~/.ssh/config, where ssh -G gives ${describe(route.via)} (ProxyJump or ProxyCommand) for '${host}'. Not connecting. State the via that ssh_hosts reports, or leave it out when it reports none.`,
         });
       }
       let login: LoginMethod = resolved.keyOnly ? "key-only" : "keys";
@@ -611,7 +634,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         );
         if (entries.length > 1) {
           return yield* new ToolError({
-            message: `The pass entry of '${host}' as '${loginUser}' is ambiguous: ${entries.join(", ")}. Not connecting: the Operator keeps one of them.`,
+            message: `${ambiguous(host, loginUser, entries)} Not connecting: the Operator keeps one of them.`,
           });
         }
         if (entries.length === 1) [login, entry] = ["keys-then-password", entries[0]];
@@ -697,12 +720,14 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const [only] = entries;
       if (only === undefined) {
         return yield* new ToolError({
-          message: `sudo is unavailable on '${host}': no pass entry <…>/${host}/${loginUser} holds the sudo password of '${loginUser}'. Nothing was run.`,
+          message:
+            `sudo is unavailable on '${host}': no pass entry <…>/${host}/${loginUser} holds the sudo password of '${loginUser}'. Nothing was run. ` +
+            `For sudo, the Operator adds it: ${passCommandLine(options.credentials.passStore, "insert", `${host}/${loginUser}`)}.`,
         });
       }
       if (entries.length > 1) {
         return yield* new ToolError({
-          message: `The pass entry of '${host}' as '${loginUser}' is ambiguous: ${entries.join(", ")}. Nothing was run: the Operator keeps one of them.`,
+          message: `${ambiguous(host, loginUser, entries)} Nothing was run: the Operator keeps one of them.`,
         });
       }
       return yield* readEntry(options.credentials, only, options.readTimeoutMs).pipe(
@@ -714,7 +739,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     Effect.gen(function* () {
       if (entry && !entry.sudo) {
         return yield* new ToolError({
-          message: `sudo is not allowed on '${host}': its Allowlist entry has sudo: false. Nothing was run.`,
+          message: `sudo is not allowed on '${host}': its Allowlist entry has sudo: false. Nothing was run. Only the Operator changes that, at hosts.${host}.sudo in ${options.configFile}.`,
         });
       }
       const handle = yield* requireOpen(host);

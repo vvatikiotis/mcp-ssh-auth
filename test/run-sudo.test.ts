@@ -124,7 +124,9 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     const readsAfterLogin = (await pass.runs()).length;
     const result = await sudo(f, "touch /tmp/sudo-false-ran");
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("sudo is not allowed on 'example-host-5': its Allowlist entry has sudo: false. Nothing was run.");
+    expect(textOf(result)).toBe(
+      `sudo is not allowed on 'example-host-5': its Allowlist entry has sudo: false. Nothing was run. Only the Operator changes that, at hosts.example-host-5.sudo in ${f.configFile}.`,
+    );
     expect((await pass.runs()).length).toBe(readsAfterLogin);
     expect(await remoteFileExists(f, "example-host-5", "/tmp/sudo-false-ran")).toBe(false);
   });
@@ -135,7 +137,8 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     const result = await f.callTool("ssh_run_sudo", { host: "dkey", command: "touch /tmp/no-entry-ran" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      "sudo is unavailable on 'dkey': no pass entry <…>/dkey/keyuser holds the sudo password of 'keyuser'. Nothing was run.",
+      "sudo is unavailable on 'dkey': no pass entry <…>/dkey/keyuser holds the sudo password of 'keyuser'. Nothing was run. " +
+        `For sudo, the Operator adds it: PASSWORD_STORE_DIR=${f.passStore} pass insert dkey/keyuser.`,
     );
     expect(await pass.runs()).toEqual([]);
     expect(await remoteFileExists(f, "dkey", "/tmp/no-entry-ran")).toBe(false);
@@ -148,7 +151,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     const result = await f.callTool("ssh_run_sudo", { host: "dkey", command: "touch /tmp/unreadable-store-ran" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `The pass store '${f.passStore}' cannot be read (EACCES), so the pass entry of 'dkey' as 'keyuser' cannot be looked up. Nothing was run.`,
+      `The pass store '${f.passStore}' cannot be read (EACCES), so the pass entry of 'dkey' as 'keyuser' cannot be looked up. The Operator makes it, and every folder in it, readable by this OS user. Nothing was run.`,
     );
     expect(await pass.runs()).toEqual([]);
     expect(await remoteFileExists(f, "dkey", "/tmp/unreadable-store-ran")).toBe(false);
@@ -159,7 +162,8 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     await connect(f, "dkey");
     const result = await f.callTool("ssh_run_sudo", { host: "dkey", command: "true" });
     expect(textOf(result)).toBe(
-      "The pass entry of 'dkey' as 'keyuser' is ambiguous: a/dkey/keyuser, b/dkey/keyuser. Nothing was run: the Operator keeps one of them.",
+      "The pass entry of 'dkey' as 'keyuser' is ambiguous: a/dkey/keyuser, b/dkey/keyuser (every entry named dkey/keyuser, or ending with /dkey/keyuser, matches). " +
+        "Nothing was run: the Operator keeps one of them.",
     );
     expect(await pass.runs()).toEqual([]);
   });
@@ -177,7 +181,10 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     await connect(f, "dkey");
     const result = await f.callTool("ssh_run_sudo", { host: "dkey", command: "touch /tmp/empty-entry-ran" });
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("pass entry dkey/keyuser has an empty first line; nothing was sent. Nothing was run.");
+    expect(textOf(result)).toBe(
+      "pass entry dkey/keyuser has an empty first line; nothing was sent. " +
+        `The Operator puts the Credential on its first line: PASSWORD_STORE_DIR=${f.passStore} pass edit dkey/keyuser. Nothing was run.`,
+    );
     expect(await remoteFileExists(f, "dkey", "/tmp/empty-entry-ran")).toBe(false);
   });
 
@@ -191,7 +198,9 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     const { f } = await startKeyuser(`${PWUSER_PASSWORD}\n`, { passSleepS: 5, readTimeoutMs: 1000 });
     await connect(f, "dkey");
     const result = await f.callTool("ssh_run_sudo", { host: "dkey", command: "touch /tmp/slow-entry-ran" });
-    expect(textOf(result)).toBe("Reading pass entry dkey/keyuser timed out after 1 s. Nothing was run.");
+    expect(textOf(result)).toBe(
+      "Reading pass entry dkey/keyuser timed out after 1 s. On a retry, the Operator answers the pinentry if it asks for the gpg passphrase. Nothing was run.",
+    );
     expect(await remoteFileExists(f, "dkey", "/tmp/slow-entry-ran")).toBe(false);
   });
 

@@ -3,6 +3,9 @@
 /** One shell word in single quotes: the shell takes it literally. */
 export const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
+/** One shell word, for a command the Operator copies: as it is when the shell takes it literally, else in single quotes. */
+export const shellWord = (s: string) => (/^[A-Za-z0-9_./@%+=:,-]+$/.test(s) ? s : shQuote(s));
+
 /**
  * `command` through sudo, with the sudo password on stdin. `exec` and absolute paths, so a `sudo` or `env` function,
  * alias or planted program in the Login user's shell files does not get the password; `-k` asks for the password

@@ -117,7 +117,9 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const readsAfterLogin = (await pass.runs()).length;
       const result = await transfer(f, tool);
       expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe("sudo is not allowed on 'example-host-5': its Allowlist entry has sudo: false. Nothing was run.");
+      expect(textOf(result)).toBe(
+        `sudo is not allowed on 'example-host-5': its Allowlist entry has sudo: false. Nothing was run. Only the Operator changes that, at hosts.example-host-5.sudo in ${f.configFile}.`,
+      );
       expect((await pass.runs()).length).toBe(readsAfterLogin);
       expect(sshd.exec(`ls -A ${remote}`).trim()).toBe(tool === "ssh_get_sudo" ? "down" : "");
       expect(existsSync(join(f.workDir, "down"))).toBe(false);
@@ -129,7 +131,8 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const { f, pass } = await connected({ passEntries: [], keyLogin: true });
       const result = await transfer(f, tool);
       expect(textOf(result)).toBe(
-        "sudo is unavailable on 'example-host-5': no pass entry <…>/example-host-5/pwuser holds the sudo password of 'pwuser'. Nothing was run.",
+        "sudo is unavailable on 'example-host-5': no pass entry <…>/example-host-5/pwuser holds the sudo password of 'pwuser'. Nothing was run. " +
+          `For sudo, the Operator adds it: PASSWORD_STORE_DIR=${f.passStore} pass insert example-host-5/pwuser.`,
       );
       expect(await pass.runs()).toEqual([]);
       expect(sshd.exec(`ls -A ${remote}`).trim()).toBe(tool === "ssh_get_sudo" ? "down" : "");

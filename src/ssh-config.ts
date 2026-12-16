@@ -91,7 +91,13 @@ const sshG = (alias: string, options: SshConfigOptions) =>
           .filter((line) => !/^OpenSSH_[^\s,]+, /.test(line))
           .filter((line) => !line.startsWith("Pseudo-terminal will not be allocated"))
           .join("; ");
-        resume(Effect.fail(new SshResolveError({ message: `ssh -G cannot resolve '${alias}': ${reason || error.message}` })));
+        resume(
+          Effect.fail(
+            new SshResolveError({
+              message: `ssh -G cannot resolve '${alias}': ${reason || error.message} ('ssh -G ${alias}' shows the same error; Operator-Guide.md, "Error messages").`,
+            }),
+          ),
+        );
       },
     );
   });
@@ -330,7 +336,7 @@ const blockSets = (
     Effect.gen(function* () {
       if (depth === 0 && !scannedFileRead) {
         return yield* new SshResolveError({
-          message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh's debug output has changed (it does not say it read ${file}), so the MCP server cannot know what ssh read.`,
+          message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh's debug output has changed (it does not say it read ${file}), so the MCP server cannot know what ssh read. Report it, with the output of 'ssh -V'; meanwhile, copy the included blocks into ~/.ssh/config.`,
         });
       }
       const args = include.filter((arg) => !skipped(arg));
@@ -338,13 +344,13 @@ const blockSets = (
         // ssh expands ~ and a relative path under $HOME (OpenSSH 10.2) or the account's home folder (other builds).
         if (!arg.startsWith("/") && resolve(home) !== resolve(accountHome)) {
           return yield* new SshResolveError({
-            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' is expanded under the home folder, and $HOME (${home}) is not the home folder of the Operator's account (${accountHome}), which ssh may use instead ${at}.`,
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' is expanded under the home folder, and $HOME (${home}) is not the home folder of the Operator's account (${accountHome}), which ssh may use instead ${at}. Write an absolute path in that Include, or start the harness with HOME set to ${accountHome}.`,
           });
         }
         const reason = mayDiffer(arg);
         if (reason !== undefined) {
           return yield* new SshResolveError({
-            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' holds ${reason}, which ssh may expand differently ${at}.`,
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' holds ${reason}, which ssh may expand differently ${at}. Rewrite it as Operator-Guide.md, "Include lines", says.`,
           });
         }
       }
@@ -381,19 +387,19 @@ const blockSets = (
         const named = yield* Effect.promise(() => includePaths(arg, home));
         if ("nonAscii" in named) {
           return yield* new SshResolveError({
-            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh may match the Include argument '${arg}' differently against ${named.nonAscii}, which holds a name outside ASCII ${at}.`,
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh may match the Include argument '${arg}' differently against ${named.nonAscii}, which holds a name outside ASCII ${at}. Rename or move the files there whose names are outside ASCII, even those the glob does not match.`,
           });
         }
         if ("folder" in named) {
           const verb = /[*?[]/.test(arg) ? "matches" : "names";
           return yield* new SshResolveError({
-            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' ${verb} the folder ${named.folder}, which ssh may read differently on another platform ${at}.`,
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' ${verb} the folder ${named.folder}, which ssh may read differently on another platform ${at}. Change the Include so that it names files only.`,
           });
         }
         const missed = named.paths.map((path) => resolve(path)).find((path) => !reported.has(path));
         if (missed !== undefined) {
           return yield* new SshResolveError({
-            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh did not report ${missed}, which exists ${at}.`,
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh did not report ${missed}, which exists ${at}. Run 'ssh -vvv -G ${alias}' and look for an 'Including file' line for it; if there is none, ssh's debug output has changed: report it.`,
           });
         }
       }

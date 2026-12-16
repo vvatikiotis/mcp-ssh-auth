@@ -7,6 +7,7 @@ import { chmod, mkdir, readdir, readFile, readlink, realpath, rename, rm, symlin
 import { basename, dirname, join } from "node:path";
 import { Data, Effect, Redacted } from "effect";
 import { isExecutableFile } from "./files.ts";
+import { passCommandLine } from "./pass-store.ts";
 import { runProcess } from "./run-process.ts";
 
 /** Searched for `pass` and `gpg`, in this order, unless `pass_path` or `gpg_path` is set. */
@@ -155,10 +156,22 @@ export const readEntry = (
     const { pass, env } = yield* passCommand(options);
     const result = yield* runProcess(pass, ["show", "--", entry], { env, timeoutMs, stdoutLimit: ENTRY_MAX_BYTES });
     const fail = (message: string) => new CredentialError({ message });
-    if (result.timedOut) return yield* fail(`Reading pass entry ${entry} timed out after ${timeoutMs / 1000} s.`);
-    if (result.code !== 0) return yield* fail(`pass could not read entry ${entry} (exit ${result.code ?? "by a signal"}).`);
+    if (result.timedOut) {
+      return yield* fail(
+        `Reading pass entry ${entry} timed out after ${timeoutMs / 1000} s. On a retry, the Operator answers the pinentry if it asks for the gpg passphrase.`,
+      );
+    }
+    if (result.code !== 0) {
+      return yield* fail(
+        `pass could not read entry ${entry} (exit ${result.code ?? "by a signal"}). The Operator sees why with: ${passCommandLine(options.passStore, "show", entry)} > /dev/null.`,
+      );
+    }
     const [first = ""] = (result.stdout ?? Buffer.alloc(0)).toString("utf8").split("\n");
     const line = first.replace(/\r$/, "");
-    if (line === "") return yield* fail(`pass entry ${entry} has an empty first line; nothing was sent.`);
+    if (line === "") {
+      return yield* fail(
+        `pass entry ${entry} has an empty first line; nothing was sent. The Operator puts the Credential on its first line: ${passCommandLine(options.passStore, "edit", entry)}.`,
+      );
+    }
     return Redacted.make(line);
   });

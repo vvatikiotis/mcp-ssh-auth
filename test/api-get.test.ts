@@ -2,7 +2,7 @@
  * api_get with a bearer API profile. The local test sshd is the Host; a small HTTP server on its loopback is the
  * API. The MCP server gets the Credential from a fake `pass` (`pass_path`) that prints a chosen entry.
  */
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -123,6 +123,22 @@ const socketsIn = async (f: Fixture) => {
   const entries = await f.sockets();
   return Promise.all(entries.map(async (name) => ({ name, socket: (await stat(join(f.socketDir, name))).isSocket() })));
 };
+
+describe("an entry pass cannot read", () => {
+  test("fails the call, naming the entry and the command with which the Operator sees why; nothing is sent", async () => {
+    const folder = await mkdtemp(join(scratch, "failing-"));
+    const failing = join(folder, "pass");
+    await writeFile(failing, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    fixture = await startApiFixture(sshd, failing, appProfile());
+    await connect(fixture);
+    const result = await fixture.callTool("api_get", { profile: "app", path: "/x" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `pass could not read entry api/app (exit 1). The Operator sees why with: PASSWORD_STORE_DIR=${fixture.passStore} pass show api/app > /dev/null. Nothing was sent.`,
+    );
+    expect(api.seen).toHaveLength(0);
+  });
+});
 
 describe("a Credential that cannot be sent in an HTTP header", () => {
   const profileWith = (auth: string) =>
