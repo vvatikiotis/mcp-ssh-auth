@@ -60,9 +60,6 @@
   "src/main.ts": {
     "effecttsgo(node-builtin-import)": 1
   },
-  "src/output.ts": {
-    "typescript(no-non-null-assertion)": 1
-  },
   "src/pass-store.ts": {
     "effecttsgo(node-builtin-import)": 1,
     "typescript(consistent-type-assertions)": 1
