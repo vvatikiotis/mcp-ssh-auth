@@ -292,6 +292,20 @@ const putSuccessText = (o: {
         : `New file, mode ${o.newMode ?? DEFAULT_MODE}.`,
   ].join("\n");
 
+/** The text of a successful `ssh_get` or `ssh_get_sudo`. */
+const getSuccessText = (o: {
+  readonly where: string;
+  readonly loginUser: string;
+  readonly throughSudo: boolean;
+  readonly dest: string;
+  readonly replaced: boolean;
+  readonly data: Buffer;
+}) =>
+  [
+    `Downloaded ${o.where} as ${o.throughSudo ? "root through sudo" : o.loginUser} to ${o.dest}${o.replaced ? ", replacing the local file" : ""}.`,
+    `Size: ${o.data.length} bytes. SHA-256: ${sha256(o.data)}.`,
+  ].join("\n");
+
 export const makeTransfers = (options: TransfersOptions): Transfers => {
   const { connections } = options;
   const seconds = `${options.timeoutMs / 1000} s`;
@@ -495,19 +509,20 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       return true;
     });
 
-  const get: Transfers["get"] = ({ host, entry, remotePath, localPath, overwrite, sudo }) =>
+  /**
+   * Turn the download's result into the call's failure: withheld first, then over the size limit, timed out, vanished
+   * or failed. Otherwise, the downloaded bytes.
+   */
+  const checkGetResult = (o: {
+    readonly tool: string;
+    readonly host: string;
+    readonly where: string;
+    readonly handle: ConnectionHandle;
+    readonly password: Redacted.Redacted<string> | undefined;
+    readonly result: RunResult;
+  }) =>
     Effect.gen(function* () {
-      const tool = sudo ? "ssh_get_sudo" : "ssh_get";
-      yield* checkRemotePath(remotePath);
-      const dest = yield* resolveLocalPath(localPath, options.localPaths);
-      yield* checkDestination(dest, overwrite);
-      const { handle, password } = yield* connectionFor({ host, entry }, sudo);
-      const where = `${host}:${remotePath}`;
-      const result = yield* runScript(handle, getScript(tool, remotePath), {
-        password,
-        timeoutMs: options.timeoutMs,
-        stdoutLimit: TRANSFER_MAX_BYTES,
-      });
+      const { tool, host, where, handle, password, result } = o;
       // Through sudo, the file is the command's output: it is withheld, and not written, if it holds the password.
       if (
         password !== undefined &&
@@ -531,7 +546,23 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           message: `${tool} from ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`} The local file was not changed.`,
         });
       }
-      const data = result.stdout ?? Buffer.alloc(0);
+      return result.stdout ?? Buffer.alloc(0);
+    });
+
+  const get: Transfers["get"] = ({ host, entry, remotePath, localPath, overwrite, sudo }) =>
+    Effect.gen(function* () {
+      const tool = sudo ? "ssh_get_sudo" : "ssh_get";
+      yield* checkRemotePath(remotePath);
+      const dest = yield* resolveLocalPath(localPath, options.localPaths);
+      yield* checkDestination(dest, overwrite);
+      const { handle, password } = yield* connectionFor({ host, entry }, sudo);
+      const where = `${host}:${remotePath}`;
+      const result = yield* runScript(handle, getScript(tool, remotePath), {
+        password,
+        timeoutMs: options.timeoutMs,
+        stdoutLimit: TRANSFER_MAX_BYTES,
+      });
+      const data = yield* checkGetResult({ tool, host, where, handle, password, result });
       // Check again just before writing: a folder on the way may have been replaced during the download.
       const again = yield* resolveLocalPath(localPath, options.localPaths);
       if (again !== dest) {
@@ -542,10 +573,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       const replaced = yield* checkDestination(dest, overwrite);
       yield* writeLocal(dest, data, overwrite);
       return {
-        text: [
-          `Downloaded ${where} as ${password === undefined ? handle.loginUser : "root through sudo"} to ${dest}${replaced ? ", replacing the local file" : ""}.`,
-          `Size: ${data.length} bytes. SHA-256: ${sha256(data)}.`,
-        ].join("\n"),
+        text: getSuccessText({ where, loginUser: handle.loginUser, throughSudo: password !== undefined, dest, replaced, data }),
       };
     });
 
