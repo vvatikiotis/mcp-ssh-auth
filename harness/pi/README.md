@@ -33,12 +33,14 @@ Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP se
 1. Install the guardrails package, if pi does not have it yet: `pi install npm:@aliou/pi-guardrails`.
 2. Write `~/.config/ssh-secrets-mcp/config.yaml` first if you set `pass_store`: the installer reads it.
 3. Run `pnpm setup:pi` (or `node scripts/install-pi.ts`) from this repository. It:
-   - copies `ssh-secrets-mcp-approvals.ts` into `~/.pi/agent/extensions/`, replacing an earlier copy;
    - merges `guardrails.json` into `~/.pi/agent/extensions/guardrails.json`. Your other settings and rules stay. Rules whose `id`, and auto-deny patterns whose `description`, start with `ssh-secrets-mcp` are replaced by the shipped ones. `enabled`, `features.policies` and `features.permissionGate` are set to `true`;
    - keeps the previous `guardrails.json` as `guardrails.json.bak`;
-   - gives a `pass_store` from the config file no access, like `~/.password-store`.
+   - gives a `pass_store` from the config file no access, like `~/.password-store`;
+   - copies `ssh-secrets-mcp-approvals.ts` into `~/.pi/agent/extensions/`, replacing an earlier copy. This comes last, after `guardrails.json` is written.
 
-   It writes nothing, and says why, if the config file or `guardrails.json` cannot be parsed, if the config file has a key the MCP server does not know (a typo such as `pass_stor`, at the top level or in a Host entry), if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if `guardrails.json` has `permissionGate.allowedPatterns`. guardrails lets a command that matches an allowed pattern through before it checks the auto-deny patterns, and a pattern matches as a substring, so an allowed `git` would let `git status; pass show x` run.
+   It changes none of your settings, and says why, if the config file or `guardrails.json` cannot be read or parsed, if a folder or file it writes cannot be created or written, if the config file has a key the MCP server does not know (a typo such as `pass_stor`, at the top level or in a Host entry), if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if `guardrails.json` has `permissionGate.allowedPatterns`. guardrails lets a command that matches an allowed pattern through before it checks the auto-deny patterns, and a pattern matches as a substring, so an allowed `git` would let `git status; pass show x` run.
+
+   If only the copy of the approval extension fails, `guardrails.json` is already installed: the installer says so, and why. Do not register or use the MCP server in pi until a rerun succeeds: without the approval extension, pi does not ask you before the MCP server's tools run. An earlier copy, if any, stays in place.
 
    With `PI_CODING_AGENT_DIR` set, it installs in `$PI_CODING_AGENT_DIR/extensions/` instead, where pi and guardrails then read it, and makes that `extensions/` folder, `settings.json` and `mcp.json` in `$PI_CODING_AGENT_DIR` read-only too.
 4. Register the MCP server at user level, under the name `ssh-secrets-mcp`. The installer prints the exact command, for example:

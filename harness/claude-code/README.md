@@ -26,7 +26,7 @@ Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP se
    - the previous file is kept as `~/.claude/settings.json.bak`;
    - a `pass_store` from the config file is denied like `~/.password-store`.
 
-   It writes nothing, and says why, if the config file or `~/.claude/settings.json` cannot be parsed, if the config file has a key the MCP server does not know (a typo such as `pass_stor`, at the top level or in a Host entry), if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if your user settings set `sandbox.allowUnsandboxedCommands` to anything but `false` or `sandbox.failIfUnavailable` to anything but `true`, set `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`, or have an `allowRead` entry that re-opens a denied read place.
+   It changes none of your settings, and says why, if the config file or `~/.claude/settings.json` cannot be read or parsed, if `~/.claude` or a file it writes cannot be created or written, if the config file has a key the MCP server does not know (a typo such as `pass_stor`, at the top level or in a Host entry), if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if your user settings set `sandbox.allowUnsandboxedCommands` to anything but `false` or `sandbox.failIfUnavailable` to anything but `true`, set `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`, or have an `allowRead` entry that re-opens a denied read place.
 3. Register the MCP server at user level, under the name `ssh-secrets-mcp`. The installer prints the exact command, for example:
 
    ```sh
