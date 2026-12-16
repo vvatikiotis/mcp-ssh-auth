@@ -12,7 +12,7 @@
     "prepare": "git config core.hooksPath scripts/git-hooks",
     "start": "node src/main.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "effect-tsgo tsc --noEmit",
     "lint": "node scripts/lint.ts",
     "docs:check": "node scripts/docs-check.ts",
     "setup:claude-code": "node scripts/install-claude-code.ts",
