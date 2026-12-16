@@ -36,8 +36,7 @@
     "effecttsgo(global-date)": 4,
     "effecttsgo(global-date-in-effect)": 2,
     "effecttsgo(global-timers)": 1,
-    "effecttsgo(node-builtin-import)": 4,
-    "eslint(complexity)": 1
+    "effecttsgo(node-builtin-import)": 4
   },
   "src/control-dir.ts": {
     "effecttsgo(global-date)": 1,

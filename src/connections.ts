@@ -267,6 +267,53 @@ const routeText = (route: Route) => (route.via === undefined ? `address ${route.
 
 const describe = (value: string | undefined) => (value === undefined ? "absent" : `'${value}'`);
 
+/** A master login that did not succeed, and what `failedLoginReason` needs to say why. */
+interface FailedLogin {
+  readonly host: string;
+  readonly loginUser: string;
+  readonly resolved: ResolvedHost;
+  readonly login: LoginMethod;
+  readonly entry: string | undefined;
+  readonly result: RunResult;
+  readonly events: AskpassEvents;
+  readonly expired: "connect" | "read" | undefined;
+  readonly tag: string;
+  readonly readTimeoutMs: number;
+}
+
+/** Why the keys, or the keys and the password, were refused: a line that starts with a newline. */
+const permissionDeniedHint = ({ host, loginUser, login, entry, events }: FailedLogin) => {
+  if (login === "key-only") {
+    return `\n'${host}' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.`;
+  }
+  if (entry === undefined) {
+    return `\nThe keys were refused, and no pass entry <…>/${host}/${loginUser} exists, so no password was offered.`;
+  }
+  if (events.passwordSent) return `\nThe keys and the password from pass entry ${entry} were refused.`;
+  return `\nThe keys were refused, and the Host did not ask for a password.`;
+};
+
+/** Why the login failed, without the askpass helper's errors, which the caller puts before it. */
+const failedLoginReason = (failed: FailedLogin) => {
+  const { host, loginUser, resolved, entry, result, events, expired, tag, readTimeoutMs } = failed;
+  const hosts = new Set([host, resolved.hostname, ...resolved.jumpHosts].map((name) => name.toLowerCase()));
+  const { shown, text: reason } = loginReason(result.stderr, tag, { loginUser, hosts });
+  if (expired === "read") {
+    return `reading pass entry ${entry} timed out after ${readTimeoutMs / 1000} s.${reason ? `\n${reason}` : ""}`;
+  }
+  if (expired === "connect") {
+    return `timed out after ${CONNECT_CAP_S} s.${reason ? `\n${reason}` : ""}`;
+  }
+  if (/timed out/i.test(shown)) {
+    return `timed out after ${CONNECT_TIMEOUT_S} s.${reason ? `\n${reason}` : ""}`;
+  }
+  let why = shown ? reason : [`ssh exited with ${result.code}`, reason].filter(Boolean).join("\n");
+  if (/Permission denied/.test(shown) && events.errors.length === 0) {
+    why += permissionDeniedHint(failed);
+  }
+  return why;
+};
+
 export const makeConnections = (options: ConnectionsOptions): Connections => {
   const open = new Map<string, Connection>();
   /**
@@ -414,31 +461,19 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         const how = events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
         return { how, remainingMs };
       }
-      const hosts = new Set([host, resolved.hostname, ...resolved.jumpHosts].map((name) => name.toLowerCase()));
-      const { shown, text: reason } = loginReason(result.stderr, tag, { loginUser: handle.loginUser, hosts });
-      const fail = (why: string) => loginFailure(host, handle.loginUser, [...events.errors, why].filter(Boolean).join("\n"));
-      if (expired === "read") {
-        return yield* fail(`reading pass entry ${entry} timed out after ${options.readTimeoutMs / 1000} s.${reason ? `\n${reason}` : ""}`);
-      }
-      if (expired === "connect") {
-        return yield* fail(`timed out after ${CONNECT_CAP_S} s.${reason ? `\n${reason}` : ""}`);
-      }
-      if (/timed out/i.test(shown)) {
-        return yield* fail(`timed out after ${CONNECT_TIMEOUT_S} s.${reason ? `\n${reason}` : ""}`);
-      }
-      let why = shown ? reason : [`ssh exited with ${result.code}`, reason].filter(Boolean).join("\n");
-      if (/Permission denied/.test(shown) && events.errors.length === 0) {
-        if (login === "key-only") {
-          why += `\n'${host}' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.`;
-        } else if (entry === undefined) {
-          why += `\nThe keys were refused, and no pass entry <…>/${host}/${handle.loginUser} exists, so no password was offered.`;
-        } else if (events.passwordSent) {
-          why += `\nThe keys and the password from pass entry ${entry} were refused.`;
-        } else {
-          why += `\nThe keys were refused, and the Host did not ask for a password.`;
-        }
-      }
-      return yield* fail(why);
+      const why = failedLoginReason({
+        host,
+        loginUser: handle.loginUser,
+        resolved,
+        login,
+        entry,
+        result,
+        events,
+        expired,
+        tag,
+        readTimeoutMs: options.readTimeoutMs,
+      });
+      return yield* loginFailure(host, handle.loginUser, [...events.errors, why].filter(Boolean).join("\n"));
     });
 
   /**
