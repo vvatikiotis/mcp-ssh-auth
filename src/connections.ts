@@ -180,8 +180,8 @@ const portOk = (port: string) => Number(port) <= 65535;
 
 /** A host as ssh prints it, `name` or `[name]:port`, naming a known host. */
 const hostOk = (host: string, known: KnownNames) => {
-  const bracketed = /^\[(.+)\]:(\d{1,5})$/.exec(host);
-  if (bracketed) return known.hosts.has(bracketed[1]!.toLowerCase()) && portOk(bracketed[2]!);
+  const [, name, port] = /^\[(.+)\]:(\d{1,5})$/.exec(host) ?? [];
+  if (name !== undefined && port !== undefined) return known.hosts.has(name.toLowerCase()) && portOk(port);
   return known.hosts.has(host.toLowerCase());
 };
 
@@ -655,7 +655,8 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   const sudoPassword = (host: string, loginUser: string) =>
     Effect.gen(function* () {
       const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser);
-      if (entries.length === 0) {
+      const [only] = entries;
+      if (only === undefined) {
         return yield* new ToolError({
           message: `sudo is unavailable on '${host}': no pass entry <…>/${host}/${loginUser} holds the sudo password of '${loginUser}'. Nothing was run.`,
         });
@@ -665,7 +666,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           message: `The pass entry of '${host}' as '${loginUser}' is ambiguous: ${entries.join(", ")}. Nothing was run: the Operator keeps one of them.`,
         });
       }
-      return yield* readEntry(options.credentials, entries[0]!, options.readTimeoutMs).pipe(
+      return yield* readEntry(options.credentials, only, options.readTimeoutMs).pipe(
         Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was run.` })),
       );
     });
