@@ -23,8 +23,6 @@
       "Edit(~/.gnupg/**)",
       "Read(~/.ssh/**)",
       "Edit(~/.ssh/**)",
-      "Edit(//opt/homebrew/**)",
-      "Edit(//usr/local/**)",
       "Edit(//tmp/ssh-secrets-mcp-*/**)",
       "Edit(//private/tmp/ssh-secrets-mcp-*/**)",
       "Edit(~/.config/ssh-secrets-mcp/**)",
@@ -37,7 +35,7 @@
     "failIfUnavailable": true,
     "filesystem": {
       "denyRead": ["~/.password-store", "~/.gnupg", "~/.ssh"],
-      "denyWrite": ["/opt/homebrew", "/usr/local", "~/.config/ssh-secrets-mcp", "~/.ssh/config"]
+      "denyWrite": ["~/.config/ssh-secrets-mcp", "~/.ssh/config"]
     }
   }
 }

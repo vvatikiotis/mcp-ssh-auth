@@ -132,25 +132,37 @@ test("a pass_store from the config file gets no access, like ~/.password-store, 
   }
 });
 
-test("the folders of pass_path and gpg_path from the config file are read-only, like /opt/homebrew", async () => {
+test("the folders of pass_path and gpg_path from the config file are not locked: the Operator keeps the OS's programs safe", async () => {
   await writeConfig(`pass_path: /opt/local/bin/pass\ngpg_path: ${home}/bin/gpg\nhosts: {}\n`);
   expect(install().status).toBe(0);
   const config = await installed();
-  for (const target of ["/opt/local/bin/pass", "/opt/local/bin/new-program", `${home}/bin/gpg`, "~/bin/gpg"]) {
-    expect(refusedBy(config, "write", target, home), target).toBeDefined();
-    expect(refusedBy(config, "read", target, home), target).toBeUndefined();
+  for (const target of ["/opt/local/bin/pass", "/opt/local/bin/new-program", `${home}/bin/gpg`, "~/bin/gpg", "/opt/homebrew/bin/gpg", "/usr/local/bin/pass"]) {
+    expect(refusedBy(config, "write", target, home), target).toBeUndefined();
   }
-  expect(refusedBy(config, "write", "/opt/local/lib/x", home)).toBeUndefined();
+});
+
+test("running it again drops a lock on the Homebrew folders that an earlier version installed", async () => {
+  const earlier = {
+    policies: {
+      rules: [{ id: "ssh-secrets-mcp-read-only", protection: "readOnly", patterns: [{ pattern: "^/opt/homebrew(/|$)", regex: true }] }],
+    },
+  };
+  await mkdir(extensions(), { recursive: true });
+  await writeFile(guardrailsFile(), JSON.stringify(earlier));
+  expect(install().status).toBe(0);
+  const config = await installed();
+  expect(refusedBy(config, "write", "/opt/homebrew/bin/gpg", home)).toBeUndefined();
+  expect(refusedBy(config, "write", `${home}/.ssh/config`, home)).toBeDefined();
 });
 
 test("running it again after a config key changes drops the rule for the old path", async () => {
-  await writeConfig("pass_path: /opt/local/bin/pass\nhosts: {}\n");
+  await writeConfig("pass_store: /opt/a/store\nhosts: {}\n");
   install();
-  await writeConfig("pass_path: /usr/pkg/bin/pass\nhosts: {}\n");
+  await writeConfig("pass_store: /opt/b/store\nhosts: {}\n");
   expect(install().status).toBe(0);
   const config = await installed();
-  expect(refusedBy(config, "write", "/opt/local/bin/pass", home)).toBeUndefined();
-  expect(refusedBy(config, "write", "/usr/pkg/bin/pass", home)).toBeDefined();
+  expect(refusedBy(config, "read", "/opt/a/store/x.gpg", home)).toBeUndefined();
+  expect(refusedBy(config, "read", "/opt/b/store/x.gpg", home)).toBeDefined();
 });
 
 /** Expects the installer to refuse, saying why, and to leave ~/.pi untouched. */

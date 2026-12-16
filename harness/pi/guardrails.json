@@ -53,19 +53,11 @@
       },
       {
         "id": "ssh-secrets-mcp-read-only",
-        "description": "ssh-secrets-mcp: the folders of pass and gpg, the config folder and ~/.ssh/config change only by hand",
+        "description": "ssh-secrets-mcp: the control socket folder, the config folder and ~/.ssh/config change only by hand",
         "protection": "readOnly",
         "onlyIfExists": false,
         "respectCwd": false,
         "patterns": [
-          {
-            "pattern": "^/opt/homebrew(/|$)",
-            "regex": true
-          },
-          {
-            "pattern": "^/usr/local(/|$)",
-            "regex": true
-          },
           {
             "pattern": "^(/private)?/tmp/ssh-secrets-mcp-[0-9]+(/|$)",
             "regex": true

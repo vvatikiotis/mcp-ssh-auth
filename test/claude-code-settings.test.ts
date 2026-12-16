@@ -64,19 +64,21 @@ test("Unix sockets are not opened: allowUnixSockets and allowAllUnixSockets are 
   expect(sandbox?.network ?? {}).not.toHaveProperty("allowAllUnixSockets");
 });
 
-test("the Homebrew folders, the config folder and ~/.ssh/config are read-only for sandboxed commands", async () => {
+test("the config folder and ~/.ssh/config are read-only for sandboxed commands", async () => {
   const { sandbox } = await shipped();
-  expect(sandbox?.filesystem?.denyWrite).toEqual(
-    expect.arrayContaining(["/opt/homebrew", "/usr/local", "~/.config/ssh-secrets-mcp", "~/.ssh/config"]),
-  );
+  expect(sandbox?.filesystem?.denyWrite).toEqual(expect.arrayContaining(["~/.config/ssh-secrets-mcp", "~/.ssh/config"]));
+});
+
+test("the Homebrew folders are not locked: the Operator keeps the OS's programs safe", async () => {
+  const { permissions, sandbox } = await shipped();
+  const all = [...(permissions?.deny ?? []), ...(sandbox?.filesystem?.denyWrite ?? [])];
+  expect(all.filter((rule) => /\/opt\/homebrew|\/usr\/local/.test(rule))).toEqual([]);
 });
 
 test("the file tools cannot write the read-only places, nor read or write the denied read places", async () => {
   const { permissions } = await shipped();
   expect(permissions?.deny).toEqual(
     expect.arrayContaining([
-      "Edit(//opt/homebrew/**)",
-      "Edit(//usr/local/**)",
       "Edit(//tmp/ssh-secrets-mcp-*/**)",
       "Edit(//private/tmp/ssh-secrets-mcp-*/**)",
       "Edit(~/.config/ssh-secrets-mcp/**)",

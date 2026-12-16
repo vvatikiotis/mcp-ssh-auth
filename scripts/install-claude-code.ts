@@ -4,9 +4,8 @@
  *
  * Usage: node scripts/install-claude-code.ts
  *
- * Reads `pass_store`, `pass_path` and `gpg_path` from ~/.config/ssh-secrets-mcp/config.yaml: the `pass` store they
- * name is denied like ~/.password-store, and the folders of `pass` and `gpg` are made read-only like /opt/homebrew.
- * Run it again after changing those keys.
+ * Reads `pass_store` from ~/.config/ssh-secrets-mcp/config.yaml: the `pass` store it names is denied like
+ * ~/.password-store. Run it again after changing that key.
  */
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -56,12 +55,6 @@ function settingsFor(keys: PassKeys, uid: number): Json {
   if (keys.pass_store) {
     denyRead.push(keys.pass_store);
     deny.push(`Read(/${keys.pass_store}/**)`, `Edit(/${keys.pass_store}/**)`);
-  }
-  for (const program of [keys.pass_path, keys.gpg_path]) {
-    if (!program) continue;
-    const folder = dirname(program);
-    denyWrite.push(folder);
-    deny.push(`Edit(/${folder}/**)`);
   }
   return { permissions: { deny }, sandbox: { filesystem: { denyRead, denyWrite } } };
 }

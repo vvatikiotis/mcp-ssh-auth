@@ -105,14 +105,12 @@ test("a pass_store in the config file is denied like ~/.password-store", async (
   );
 });
 
-test("the folders of pass_path and gpg_path in the config file are read-only, like /opt/homebrew", async () => {
+test("the folders of pass_path and gpg_path in the config file are not locked: the Operator keeps the OS's programs safe", async () => {
   await writeConfig("hosts: {}\npass_path: /opt/tools/pass/bin/pass\ngpg_path: /Users/op/gnupg/bin/gpg\n");
   expect(install().status).toBe(0);
   const after = await installed();
-  expect(after.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(["/opt/tools/pass/bin", "/Users/op/gnupg/bin"]));
-  expect(after.permissions.deny).toEqual(
-    expect.arrayContaining(["Edit(//opt/tools/pass/bin/**)", "Edit(//Users/op/gnupg/bin/**)"]),
-  );
+  const all: string[] = [...after.permissions.deny, ...after.sandbox.filesystem.denyWrite];
+  expect(all.filter((rule) => rule.includes("/opt/tools") || rule.includes("/Users/op/gnupg"))).toEqual([]);
 });
 
 test("refuses a pass_store, pass_path or gpg_path that is not an absolute path, and writes nothing", async () => {
