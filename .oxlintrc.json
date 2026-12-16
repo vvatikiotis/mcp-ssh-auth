@@ -81,7 +81,9 @@
   "overrides": [
     {
       "files": [
-        "src/main.ts"
+        "src/main.ts",
+        "scripts/install-claude-code.ts",
+        "scripts/install-pi.ts"
       ],
       "rules": {
         "effecttsgo/process-env": "off"
