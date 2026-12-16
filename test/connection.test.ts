@@ -181,7 +181,7 @@ describe("login rules", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
       `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        `'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
+        `'example-host-4' is key-only (its Host block in ${join(f.dir, "ssh_config")} sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
     );
     await expectNoConnection(f);
   });
@@ -236,7 +236,22 @@ describe("login rules", () => {
     });
     expect(textOf(await connect(f))).toBe(
       `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        `'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
+        `'example-host-4' is key-only (its Host block in ${included} sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
+    );
+    await expectNoConnection(f);
+  });
+
+  test("a key-only Host whose key is refused names every file whose block for it sets IdentityFile", async () => {
+    const first = join(sshd.dir, "include-key-1.conf");
+    const second = join(sshd.dir, "include-key-2.conf");
+    await writeFile(first, `IdentityFile ${sshd.otherKey}\n`);
+    await writeFile(second, `IdentityFile ${sshd.otherKey}\n`);
+    const f = await start({
+      sshConfig: sshd.hostBlock("example-host-4", { identityFile: sshd.otherKey, extra: `  Include ${first}\n  Include ${second}` }),
+    });
+    expect(textOf(await connect(f))).toBe(
+      `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
+        `'example-host-4' is key-only (its Host blocks in ${join(f.dir, "ssh_config")}, ${first} and ${second} set IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
     );
     await expectNoConnection(f);
   });
@@ -673,7 +688,7 @@ describe("ssh_connect returns no text that can come from the Host", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
       `Login to 'example-host-4' as '${bannerSshd.user}' failed: ${bannerSshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        `'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${bannerSshd.user}'.`,
+        `'example-host-4' is key-only (its Host block in ${join(f.dir, "ssh_config")} sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${bannerSshd.user}'.`,
     );
     expect(textOf(result)).not.toContain(HOST_SECRET);
     expect(textOf(result)).not.toContain("Welcome");
@@ -718,7 +733,7 @@ describe("ssh_connect returns no text that can come from the Host", () => {
           `Bad owner or permissions on ${sshd.clientKey}\n` +
           `${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
           "(ssh printed 8 other lines, not shown: they can come from the Host. The Operator sees them with 'ssh example-host-4' by hand.)\n" +
-          `'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
+          `'example-host-4' is key-only (its Host block in ${join(f.dir, "ssh_config")} sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
       );
       expect(textOf(result).toLowerCase()).not.toContain(HOST_SECRET.toLowerCase());
       await expectNoConnection(f);

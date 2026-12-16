@@ -20,7 +20,15 @@ import {
   type ConnectionHandle,
 } from "./ssh-args.ts";
 import { sudoCommand } from "./shell.ts";
-import { type ResolvedHost, type Route, resolveHost, SAFE_PATH, SSH_BIN, type SshConfigOptions } from "./ssh-config.ts";
+import {
+  identityFileBlocks,
+  type ResolvedHost,
+  type Route,
+  resolveHost,
+  SAFE_PATH,
+  SSH_BIN,
+  type SshConfigOptions,
+} from "./ssh-config.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { mustWithhold, WITHHELD_MESSAGE } from "./withheld.ts";
 
@@ -292,9 +300,9 @@ interface FailedLogin {
 }
 
 /** Why the keys, or the keys and the password, were refused: a line that starts with a newline. */
-const permissionDeniedHint = ({ host, loginUser, login, entry, events, passStore }: FailedLogin) => {
+const permissionDeniedHint = ({ host, loginUser, resolved, login, entry, events, passStore }: FailedLogin) => {
   if (login === "key-only") {
-    return `\n'${host}' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${loginUser}'.`;
+    return `\n'${host}' is key-only (its Host ${identityFileBlocks(resolved.identityFileIn)} IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${loginUser}'.`;
   }
   if (entry === undefined) {
     return (
