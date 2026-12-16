@@ -8,6 +8,9 @@ import { errorCode } from "./files.ts";
  */
 export class PassStoreError extends Data.TaggedError("PassStoreError")<{ readonly message: string; readonly cause: unknown }> {}
 
+const isMissingFolder = (cause: unknown, folder: string) =>
+  errorCode(cause) === "ENOENT" && cause instanceof Error && "path" in cause && cause.path === folder;
+
 /**
  * The SSH/sudo entries of a Host in the `pass` store: every entry named `<alias>/<login-user>` or
  * ending with `/<alias>/<login-user>`. Only file names are read; nothing is decrypted. A store folder that does not
@@ -22,12 +25,12 @@ export const findPassEntries = (
     try: () => readdir(store, { recursive: true }),
     catch: (cause) =>
       new PassStoreError({
-        message: `The pass store '${store}' cannot be read (${errorCode(cause)}), so the pass entry of '${alias}' as '${loginUser}' cannot be looked up.`,
+        message: `The pass store '${store}' cannot be read (${errorCode(cause) ?? "no error code"}), so the pass entry of '${alias}' as '${loginUser}' cannot be looked up.`,
         cause,
       }),
   }).pipe(
     Effect.catchIf(
-      (e) => errorCode(e.cause) === "ENOENT",
+      (e) => isMissingFolder(e.cause, store),
       () => Effect.succeed<ReadonlyArray<string>>([]),
     ),
     Effect.map((files) => {
