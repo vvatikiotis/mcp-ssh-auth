@@ -230,6 +230,8 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - A new file gets `mode` (default `0644`). With `ssh_put` it belongs to the Login user and their default group. With `ssh_put_sudo` it belongs to `owner`, given as `user` or `user:group`, by name or number (default `root:root`; `user` alone leaves the group `root`). The result names the owner, group and mode the file got.
 - An existing file keeps its owner, group and mode. **Given** `mode` or `owner` is passed for an existing file **Then** the call fails without writing, naming the file's current owner, group and mode.
 - `ssh_get` and `ssh_get_sudo`: refuse an existing local file unless `overwrite: true`; a failed download leaves the local file unchanged. With `overwrite: true` the download replaces the local file with a new one and never writes into the old one, so other hard links to the old file keep their content. A downloaded file gets mode `0600`, also when it replaces one.
+  - **Given** no local file existed when the call began, `overwrite` is not set, and one was created at that path before the download was written **Then** the call fails, leaving that file as it is: "The local file <path> was created during the download; it was not replaced. Set overwrite: true to replace it."
+  - **Given** writing the local file fails any other way **Then** the call fails: "Writing the local file <path> failed: <reason>. It was not changed." This includes a failure that carries no operating-system error code (one that is not an error object, or is empty): it never counts as the file having been created during the download, and it never crashes the call.
 - Results show paths, size and SHA-256, never file contents.
 
 ### Calling a REST API
