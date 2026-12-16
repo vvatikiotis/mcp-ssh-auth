@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema, SchemaIssue } from "effect";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { stableNodePath } from "../scripts/install-shared.ts";
+import { runsAsRoot } from "./fixture.ts";
 import { refusedBy } from "./guardrails.ts";
 
 const repo = join(import.meta.dirname, "..");
@@ -247,4 +248,18 @@ test("refuses, writing nothing, when guardrails.json is not valid JSON", async (
 test("refuses, writing nothing, when guardrails.json has allowed command patterns, which skip the auto-deny patterns", async () => {
   await writeGuardrails({ permissionGate: { allowedPatterns: [{ pattern: "git" }] } });
   await expectRefusal("permissionGate.allowedPatterns");
+});
+
+test.skipIf(runsAsRoot)("refuses, writing nothing and without a stack trace, when guardrails.json cannot be read", async () => {
+  await writeGuardrails({ enabled: false });
+  await chmod(guardrailsFile(), 0o000);
+  const result = install();
+  await chmod(guardrailsFile(), 0o600);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(
+    `Nothing installed. ${guardrailsFile()}: cannot be read (EACCES). Make it readable by this OS user and run this again.\n`,
+  );
+  expect(JSON.parse(await readFile(guardrailsFile(), "utf8"))).toEqual({ enabled: false });
+  await expect(readFile(`${guardrailsFile()}.bak`, "utf8")).rejects.toThrow();
+  await expect(readFile(join(extensions(), "ssh-secrets-mcp-approvals.ts"))).rejects.toThrow();
 });

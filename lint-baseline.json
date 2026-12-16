@@ -16,7 +16,7 @@
   },
   "scripts/install-shared.ts": {
     "effecttsgo(node-builtin-import)": 2,
-    "typescript(consistent-type-assertions)": 4
+    "typescript(consistent-type-assertions)": 3
   },
   "src/api-profiles.ts": {
     "effecttsgo(node-builtin-import)": 3

@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema, SchemaIssue } from "effect";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { stableNodePath } from "../scripts/install-shared.ts";
+import { runsAsRoot } from "./fixture.ts";
 
 const repo = join(import.meta.dirname, "..");
 const script = join(repo, "scripts", "install-claude-code.ts");
@@ -221,4 +222,29 @@ test("refuses a config file that is not valid YAML, and writes nothing", async (
   expect(result.status).toBe(1);
   expect(result.stderr).toMatch(/config\.yaml: not valid YAML: .+ at line 2, column 1\. Fix the file and run this again\./);
   await expect(readFile(settingsFile(), "utf8")).rejects.toThrow();
+});
+
+test.skipIf(runsAsRoot)("refuses, without a stack trace, a user settings file it cannot read, and leaves it as it was", async () => {
+  await writeSettings({ theme: "dark" });
+  await chmod(settingsFile(), 0o000);
+  const result = install();
+  await chmod(settingsFile(), 0o600);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(
+    `Nothing installed. ${settingsFile()}: cannot be read (EACCES). Make it readable by this OS user and run this again.\n`,
+  );
+  expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual({ theme: "dark" });
+  await expect(readFile(`${settingsFile()}.bak`, "utf8")).rejects.toThrow();
+});
+
+test.skipIf(runsAsRoot)("refuses, without a stack trace, a config file it cannot read, and leaves the settings as they were", async () => {
+  await writeSettings({ theme: "dark" });
+  await writeConfig("hosts: {}\n");
+  const config = join(home, ".config", "ssh-secrets-mcp", "config.yaml");
+  await chmod(config, 0o000);
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(`Nothing installed. ${config}: cannot be read (EACCES). Make it readable by this OS user and run this again.\n`);
+  expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual({ theme: "dark" });
+  await expect(readFile(`${settingsFile()}.bak`, "utf8")).rejects.toThrow();
 });

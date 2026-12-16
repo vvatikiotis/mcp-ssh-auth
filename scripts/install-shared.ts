@@ -3,6 +3,7 @@ import { readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { normalize } from "node:path";
 import { parse } from "yaml";
 import { checkPassKeyPaths, unknownConfigKey } from "../src/config.ts";
+import { errorCode } from "../src/files.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
@@ -12,13 +13,15 @@ export const isObject = (v: Json | undefined): v is JsonObject => typeof v === "
 /** The installer refuses: nothing is installed, and the Operator gets `message`. */
 export class InstallError extends Error {}
 
-/** The file's text, or undefined when there is none. */
+/** The file's text, or undefined when there is none; refuses a file that exists but cannot be read. */
 export async function readIfExists(file: string): Promise<string | undefined> {
   try {
     return await readFile(file, "utf8");
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw e;
+    const code = errorCode(e);
+    if (code === "ENOENT") return undefined;
+    const fix = code === "EACCES" || code === "EPERM" ? "Make it readable by this OS user" : "Fix that";
+    throw new InstallError(`${file}: cannot be read (${code ?? "no error code"}). ${fix} and run this again.`, { cause: e });
   }
 }
 
