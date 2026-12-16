@@ -12,6 +12,10 @@ export const isInside = (path: string, folder: string, options: { readonly ignor
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
 
+/** The `code` of a failed file operation, such as `ENOENT`; `undefined` when the error has none. */
+export const errorCode = (e: unknown): string | undefined =>
+  e instanceof Error && "code" in e && typeof e.code === "string" ? e.code : undefined;
+
 /** True if `file` exists, is a regular file (symlinks followed), and this process may run it. */
 export const isExecutableFile = (file: string) => {
   try {

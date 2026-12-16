@@ -8,7 +8,7 @@ import { dirname, resolve } from "node:path";
 import { Exit, Schema } from "effect";
 import type { AllowlistEntry } from "./config.ts";
 import { configProblem, firstProblem, issueOf } from "./config-problem.ts";
-import { isInside } from "./files.ts";
+import { errorCode, isInside } from "./files.ts";
 
 /** How the Credential is sent: one `auth.type` per way. */
 export type ApiAuth =
@@ -169,10 +169,6 @@ const readCaFile = (value: string, configDir: string): { readonly ca: string } |
   }
   return { ca: text };
 };
-
-/** The `code` of a failed file operation, such as `ENOENT`; `undefined` when the error has none. */
-const errorCode = (e: unknown): string | undefined =>
-  e instanceof Error && "code" in e && typeof e.code === "string" ? e.code : undefined;
 
 /** A profile as written in the config file, but for the fields of its `auth` type (see decodeAuth). */
 const profileSchema = (allowlist: ReadonlyArray<AllowlistEntry>) =>

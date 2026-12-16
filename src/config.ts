@@ -5,7 +5,7 @@ import { Data, Effect, Exit, Schema } from "effect";
 import { parseDocument } from "yaml";
 import { type ApiProfiles, parseApiProfiles } from "./api-profiles.ts";
 import { configProblem, firstProblem, issueOf } from "./config-problem.ts";
-import { isExecutableFile } from "./files.ts";
+import { errorCode, isExecutableFile } from "./files.ts";
 
 /** The config file is not usable. Every tool call fails with `message`. */
 export class ConfigError extends Data.TaggedError("ConfigError")<{ readonly message: string }> {}
@@ -72,8 +72,13 @@ export const PassKeyPaths = Schema.Struct({
  */
 export const checkPassKeyPaths = (parsed: Record<string, unknown>): { readonly problem: string } | typeof PassKeyPaths.Type => {
   const picked = Object.fromEntries(Object.entries(parsed).filter(([key]) => Object.hasOwn(PassKeyPaths.fields, key)));
-  const issue = issueOf(Schema.decodeUnknownExit(PassKeyPaths)(picked));
-  if (issue === undefined) return picked as typeof PassKeyPaths.Type;
+  const decoded = Schema.decodeUnknownExit(PassKeyPaths)(picked);
+  if (Exit.isSuccess(decoded)) return decoded.value;
+  const issue = issueOf(decoded);
+  if (issue === undefined) {
+    const keys = Object.keys(PassKeyPaths.fields).join(", ");
+    return { problem: `${keys}: could not be checked, so nothing was installed. This is a bug, not a problem in the file: report it` };
+  }
   const { field, message } = firstProblem(issue);
   return { problem: `${field}: ${message}` };
 };
@@ -117,20 +122,24 @@ const firstLine = (message: string) => (message.split("\n")[0] ?? "").replace(/:
 /** Parse YAML text. Duplicate keys and unresolved aliases are errors. */
 const parseYaml = (file: string, text: string): Effect.Effect<unknown, ConfigError> =>
   Effect.try({
-    try: () => {
+    try: (): unknown => {
       const doc = parseDocument(text);
       const [error] = doc.errors;
       if (error) throw error;
-      return doc.toJS() as unknown;
+      return doc.toJS();
     },
     catch: (e) => fail(file, `not valid YAML: ${firstLine(e instanceof Error ? e.message : String(e))}`),
   });
 
-/** Check the parsed file, except `api:`; the first problem found is reported. */
-const decodeConfig = (file: string, parsed: unknown): Effect.Effect<Omit<Config, "api">, ConfigError> => {
+/** The parsed file as a mapping; an empty file is an empty mapping. */
+const asMapping = (file: string, parsed: unknown): Effect.Effect<Record<string, unknown>, ConfigError> => {
   const raw = parsed ?? {};
-  if (typeof raw !== "object" || Array.isArray(raw)) return Effect.fail(fail(file, "the file must be a YAML mapping"));
-  const { api: _api, ...checked } = raw as Record<string, unknown>;
+  return isMapping(raw) ? Effect.succeed(raw) : Effect.fail(fail(file, "the file must be a YAML mapping"));
+};
+
+/** Check the parsed file, except `api:`; the first problem found is reported. */
+const decodeConfig = (file: string, raw: Record<string, unknown>): Effect.Effect<Omit<Config, "api">, ConfigError> => {
+  const { api: _api, ...checked } = raw;
   const decoded = Schema.decodeUnknownExit(ConfigSchema)(checked, { onExcessProperty: "error" });
   if (Exit.isFailure(decoded)) {
     const issue = issueOf(decoded);
@@ -152,11 +161,11 @@ export const loadConfig = (file: string): Effect.Effect<Config, ConfigError> =>
     const text = yield* Effect.tryPromise({
       try: () => readFile(file, "utf8"),
       catch: (e) => {
-        const code = (e as NodeJS.ErrnoException).code;
+        const code = errorCode(e);
         return fail(file, code === "ENOENT" ? "the file is missing" : `the file cannot be read (${code})`);
       },
     });
-    const raw = yield* parseYaml(file, text);
+    const raw = yield* asMapping(file, yield* parseYaml(file, text));
     const config = yield* decodeConfig(file, raw);
-    return { ...config, api: parseApiProfiles(file, (raw as { api?: unknown }).api, config.hosts) };
+    return { ...config, api: parseApiProfiles(file, raw["api"], config.hosts) };
   });
