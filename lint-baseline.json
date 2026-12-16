@@ -73,8 +73,7 @@
   },
   "src/ssh-config.ts": {
     "effecttsgo(node-builtin-import)": 3,
-    "effecttsgo(process-env)": 1,
-    "eslint(complexity)": 1
+    "effecttsgo(process-env)": 1
   },
   "src/transfer.ts": {
     "effecttsgo(global-date)": 1,
