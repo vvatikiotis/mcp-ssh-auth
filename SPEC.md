@@ -193,6 +193,8 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - **Given** a Connection to the Host is already open **Then** `ssh_connect` reports it and opens nothing.
 - **Given** a Connection to the Host is being opened by another call **Then** the call fails with "REFUSED: a Connection … is being opened".
 - **Given** the login fails **Then** the error says why (timed out, key-only and key refused, no entry so no password offered), without any Credential.
+- **Given** a key-only Host **When** the login fails because the Host refused the key **Then** the error names the file that holds the `IdentityFile` line of the Host's own block, as the `login_note` of `ssh_hosts` does (see "Listing Hosts"): written with `~/` for the home folder, a file outside it by its full path, and every such file when there are several.
+  Example: example-host-2, its own block in `~/.ssh/conf.d/example-host-2.conf` (included by `~/.ssh/config`) setting `IdentityFile`: "'example-host-2' is key-only (its Host block in ~/.ssh/conf.d/example-host-2.conf sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for 'example-user'."
 - No text that can come from the Host reaches the agent. The MCP server does not hold the login password (the askpass helper reads it), so it cannot search for it as "Withheld output" does; a Host that received the password could otherwise print it back, disguised or not.
   - The login runs with ssh's `LogLevel=ERROR`, so ssh does not print what the Host sends at lower levels: login banners, keyboard-interactive instructions, and the Host's reasons for disconnecting.
   - Of ssh's own error output, only whole lines matching ssh's known error messages are returned: `Permission denied (…)` (only when every listed name is an SSH authentication method), `Host key verification failed.`, `No <key type> host key is known for <host> and you have requested strict checking.` (a known SSH key type), `Connection refused`, `Connection timed out`, `Operation timed out`, `Connection timed out during banner exchange`, `Connection to <host> port <port> timed out`, `Connection reset by <host> port <port>`, `Could not resolve hostname …`, `No route to host`, `Network is unreachable`, `Connection closed by <host> port <port>`, `kex_exchange_identification: Connection closed by remote host`, `kex_exchange_identification: read: Connection reset by peer`, `Connection reset by peer` (macOS's ssh prints it when the reset comes during the TCP connection, Linux's ssh prints the `kex_exchange_identification` line), and `Bad owner or permissions on <local path>`. ssh may put `ssh: connect to host <host> port <port>: ` before the connection errors.
@@ -374,23 +376,7 @@ The setup of both harnesses relies on claims about the harnesses (the Claude Cod
 
 ## Approved, not implemented
 
-The Operator approved these on 2026-12-16, after a scan of the repository for places where the code and this spec disagree. Each names the scenario under "Implemented behavior" that it keeps or replaces.
-
-### A local file created during a download
-
-- The scenario in "Transferring files" stays as written: **Given** no local file existed when `ssh_get` or `ssh_get_sudo` began, `overwrite` is not set, and one was created at that path before the download was written **Then** the call fails, leaving that file as it is: "The local file <path> was created during the download; it was not replaced. Set overwrite: true to replace it."
-- Today the check made just before the write finds that file first and fails with "The local file <path> exists. Set overwrite: true to replace it. Nothing was downloaded.", which is wrong at that point: the download happened. The code changes to give the message above. The check made before the download keeps its message.
-
-### Owner, group and mode of a file `ssh_put` creates
-
-- The rule in "Transferring files" stays as written: the result names the owner, group and mode the new file got. Today `ssh_put` names only the mode ("New file, mode 0644."); `ssh_put_sudo` names all three. The code changes so that `ssh_put` names all three too.
-
-### The file named when a key-only login fails
-
-Replaces "key-only and key refused" in "Connecting" ("**Given** the login fails").
-
-- **Given** a key-only Host **When** `ssh_connect` or `ssh_connect_root` fails because the Host refused the key **Then** the error names the file that holds the `IdentityFile` line of the Host's own block, as the `login_note` of `ssh_hosts` does (see "Listing Hosts"): written with `~/` for the home folder, a file outside it by its full path, and every such file when there are several. Today it always names `~/.ssh/config`.
-  Example: example-host-2, its own block in `~/.ssh/conf.d/example-host-2.conf` (included by `~/.ssh/config`) setting `IdentityFile`: "'example-host-2' is key-only (its Host block in ~/.ssh/conf.d/example-host-2.conf sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for 'example-user'."
+None.
 
 ### Coverage gaps
 
