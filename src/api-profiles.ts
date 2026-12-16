@@ -111,12 +111,12 @@ const AUTH_TYPES = {
 type AuthType = keyof typeof AUTH_TYPES;
 const isAuthType = (type: string): type is AuthType => Object.hasOwn(AUTH_TYPES, type);
 
-/** `auth`: a mapping whose `type` is one of AUTH_TYPES. The type's own Struct checks the other fields (see profileSchema). */
+/** `auth`: a mapping whose `type` is one of AUTH_TYPES. The type's own Struct checks the other fields (see decodeAuth). */
 const Auth = Schema.StructWithRest(
   Schema.Struct({
     type: TextWhere((type) =>
       isAuthType(type) ? undefined : `unknown type '${type}'; supported: ${Object.keys(AUTH_TYPES).join(", ")}`,
-    ),
+    ).pipe(Schema.refine(isAuthType)),
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
@@ -160,7 +160,7 @@ const readCaFile = (value: string, configDir: string): { readonly ca: string } |
     if (!isInside(realpathSync(path), realpathSync(configDir))) return outside;
     text = readFileSync(path, "utf8");
   } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
+    const code = errorCode(e);
     return { problem: code === "ENOENT" ? `'${path}' does not exist` : `'${path}' cannot be read (${code})` };
   }
   const blocks = [...text.matchAll(PEM_BLOCK)];
@@ -170,7 +170,11 @@ const readCaFile = (value: string, configDir: string): { readonly ca: string } |
   return { ca: text };
 };
 
-/** A profile as written in the config file. */
+/** The `code` of a failed file operation, such as `ENOENT`; `undefined` when the error has none. */
+const errorCode = (e: unknown): string | undefined =>
+  e instanceof Error && "code" in e && typeof e.code === "string" ? e.code : undefined;
+
+/** A profile as written in the config file, but for the fields of its `auth` type (see decodeAuth). */
 const profileSchema = (allowlist: ReadonlyArray<AllowlistEntry>) =>
   Schema.Struct({
     host: TextWhere((host) => (allowlist.some((h) => h.alias === host) ? undefined : `'${host}' is not in the Allowlist`)),
@@ -180,21 +184,38 @@ const profileSchema = (allowlist: ReadonlyArray<AllowlistEntry>) =>
       .annotate({ message: "must be a list of strings" })
       .annotateKey({ messageMissingKey: "missing (use [] when nothing is blocked)" }),
     ca_file: Schema.optionalKey(Text),
-  })
-    .annotate({ message: "must be a mapping", messageUnexpectedKey: "unknown field" })
-    .check(
-      // `auth` has a known type here; that type's Struct checks its other fields, and reports under `auth`.
-      Schema.makeFilter((raw) => {
-        const type = (raw.auth as { type: AuthType }).type;
-        const issue = issueOf(Schema.decodeUnknownExit(AUTH_TYPES[type])(raw.auth, { onExcessProperty: "error" }));
-        return issue === undefined ? true : { path: ["auth"], issue };
-      }),
-      Schema.makeFilter((raw) =>
-        raw.ca_file !== undefined && new URL(raw.base_url).protocol === "http:"
-          ? { path: ["ca_file"], issue: "is only for an https base_url" }
-          : true,
-      ),
-    );
+  }).annotate({ message: "must be a mapping", messageUnexpectedKey: "unknown field" });
+
+const STRICT = { onExcessProperty: "error" } as const;
+
+/** The `auth` mapping as an ApiAuth: the Struct of its `type` checks the other fields, and refuses any it does not take. */
+const decodeAuth = (auth: { readonly type: AuthType }): Exit.Exit<ApiAuth, Schema.SchemaError> => {
+  switch (auth.type) {
+    case "bearer":
+      return Exit.map(Schema.decodeUnknownExit(AUTH_TYPES.bearer)(auth, STRICT), ({ entry }): ApiAuth => ({ type: "bearer", entry }));
+    case "header":
+      return Exit.map(
+        Schema.decodeUnknownExit(AUTH_TYPES.header)(auth, STRICT),
+        ({ name, entry }): ApiAuth => ({ type: "header", name, entry }),
+      );
+    case "basic":
+      return Exit.map(
+        Schema.decodeUnknownExit(AUTH_TYPES.basic)(auth, STRICT),
+        ({ user, entry }): ApiAuth => ({ type: "basic", user, entry }),
+      );
+    case "client_credentials":
+      return Exit.map(
+        Schema.decodeUnknownExit(AUTH_TYPES.client_credentials)(auth, STRICT),
+        ({ token_path, client_id, entry }): ApiAuth => ({ type: "client_credentials", tokenPath: token_path, clientId: client_id, entry }),
+      );
+  }
+};
+
+/** The first problem of a failed decode, its field relative to the decoded value (`""` for the value itself). */
+const problemOf = (failed: Exit.Exit<unknown, Schema.SchemaError>): { readonly field: string; readonly message: string } => {
+  const issue = issueOf(failed);
+  return issue === undefined ? { field: "", message: "not valid" } : firstProblem(issue);
+};
 
 /** One profile: usable, or the problem as "<field>: <message>", the field relative to the profile ("" for itself). */
 const parseProfile = (
@@ -203,39 +224,28 @@ const parseProfile = (
   allowlist: ReadonlyArray<AllowlistEntry>,
   configDir: string,
 ): { readonly profile: ApiProfile } | { readonly field: string; readonly message: string } => {
-  const decoded = Schema.decodeUnknownExit(profileSchema(allowlist))(raw, { onExcessProperty: "error" });
-  if (Exit.isFailure(decoded)) {
-    const issue = issueOf(decoded);
-    return issue === undefined ? { field: "", message: "not valid" } : firstProblem(issue);
-  }
+  const decoded = Schema.decodeUnknownExit(profileSchema(allowlist))(raw, STRICT);
+  if (Exit.isFailure(decoded)) return problemOf(decoded);
   const p = decoded.value;
-  const auth = p.auth as { type: AuthType } & Record<string, string>;
+  const auth = decodeAuth(p.auth);
+  if (Exit.isFailure(auth)) {
+    const { field, message } = problemOf(auth);
+    return { field: field === "" ? "auth" : `auth.${field}`, message };
+  }
+  const baseUrl = new URL(p.base_url);
+  if (p.ca_file !== undefined && baseUrl.protocol === "http:") return { field: "ca_file", message: "is only for an https base_url" };
   const read = p.ca_file === undefined ? undefined : readCaFile(p.ca_file, configDir);
   if (read !== undefined && "problem" in read) return { field: "ca_file", message: read.problem };
   return {
     profile: {
       name,
       host: p.host,
-      baseUrl: new URL(p.base_url),
-      auth: toAuth(auth),
+      baseUrl,
+      auth: auth.value,
       denyPaths: p.deny_paths,
       ...(read === undefined ? {} : { ca: read.ca }),
     },
   };
-};
-
-/** The checked `auth` mapping as an ApiAuth. */
-const toAuth = (auth: { type: AuthType } & Record<string, string>): ApiAuth => {
-  switch (auth.type) {
-    case "bearer":
-      return { type: "bearer", entry: auth.entry! };
-    case "header":
-      return { type: "header", name: auth.name!, entry: auth.entry! };
-    case "basic":
-      return { type: "basic", user: auth.user!, entry: auth.entry! };
-    case "client_credentials":
-      return { type: "client_credentials", tokenPath: auth.token_path!, clientId: auth.client_id!, entry: auth.entry! };
-  }
 };
 
 /**
