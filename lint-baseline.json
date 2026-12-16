@@ -61,8 +61,7 @@
     "effecttsgo(node-builtin-import)": 1
   },
   "src/pass-store.ts": {
-    "effecttsgo(node-builtin-import)": 1,
-    "typescript(consistent-type-assertions)": 1
+    "effecttsgo(node-builtin-import)": 1
   },
   "src/run-process.ts": {
     "effecttsgo(global-timers)": 2,
