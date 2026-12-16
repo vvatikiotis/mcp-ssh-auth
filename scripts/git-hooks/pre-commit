@@ -3,7 +3,7 @@
 set -e
 staged=$(git diff --cached --name-only)
 # The docs drift check, when a commit touches the checked docs.
-if echo "$staged" | grep -qE '^(SPEC\.md|GLOSSARY\.md|AGENTS\.md|Operator-Guide\.md|docs/adr/)'; then
+if echo "$staged" | grep -qE '^(SPEC\.md|GLOSSARY\.md|AGENTS\.md|Operator-Guide\.md|CODING_STANDARDS\.md|docs/TESTING_STANDARDS\.md|docs/adr/)'; then
   pnpm -s docs:check
 fi
 # The type check and the lint ratchet (CODING_STANDARDS.md "Checks"), when a commit touches code or the lint setup.
