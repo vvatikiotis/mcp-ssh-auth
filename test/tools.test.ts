@@ -36,7 +36,7 @@ describe("config file errors", () => {
     const result = await fixture.callTool("ssh_hosts");
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `${fixture.configFile}: the file is missing. Fix the file and restart the MCP server.`,
+      `${fixture.configFile}: the file is missing; create it with a hosts: section (the Allowlist). Fix the file and restart the MCP server.`,
     );
   });
 
@@ -68,13 +68,13 @@ describe("config file errors", () => {
     ["an entry that is not a mapping", "hosts:\n  example-host-2: true\n", "hosts.example-host-2: must be a mapping"],
     ["a missing sudo", "hosts:\n  example-host-2: {}\n", "hosts.example-host-2.sudo: missing"],
     ["a sudo that is not a boolean", "hosts:\n  example-host-2: { sudo: yes please }\n", "hosts.example-host-2.sudo: must be true or false"],
-    ["an unknown field", "hosts:\n  example-host-2: { sudo: true, address: 192.0.2.15 }\n", "hosts.example-host-2.address: unknown field"],
-    ["an alias starting with -", "hosts:\n  -oProxyCommand=x: { sudo: true }\n", "hosts.-oProxyCommand=x: not a valid Host alias"],
-    ["an alias with a wildcard", "hosts:\n  'example*': { sudo: true }\n", "hosts.example*: not a valid Host alias"],
-    ["an alias with a space", "hosts:\n  'example 2': { sudo: true }\n", "hosts.example 2: not a valid Host alias"],
-    ["an alias with an @", "hosts:\n  example-user@example-host-2: { sudo: true }\n", "hosts.example-user@example-host-2: not a valid Host alias"],
-    ["an unknown top-level key (a typo of pass_store)", "hosts: {}\npass_stor: /x\n", "pass_stor: unknown field"],
-    ["an unknown top-level key beside a good file", "hosts:\n  example-host-2: { sudo: true }\napi: {}\ntimeout: 30\n", "timeout: unknown field"],
+    ["an unknown field", "hosts:\n  example-host-2: { sudo: true, address: 192.0.2.15 }\n", "hosts.example-host-2.address: unknown field; an Allowlist entry has only sudo"],
+    ["an alias starting with -", "hosts:\n  -oProxyCommand=x: { sudo: true }\n", "hosts.-oProxyCommand=x: not a valid Host alias (letters, digits, ., _ and -, not starting with - or .)"],
+    ["an alias with a wildcard", "hosts:\n  'example*': { sudo: true }\n", "hosts.example*: not a valid Host alias (letters, digits, ., _ and -, not starting with - or .)"],
+    ["an alias with a space", "hosts:\n  'example 2': { sudo: true }\n", "hosts.example 2: not a valid Host alias (letters, digits, ., _ and -, not starting with - or .)"],
+    ["an alias with an @", "hosts:\n  example-user@example-host-2: { sudo: true }\n", "hosts.example-user@example-host-2: not a valid Host alias (letters, digits, ., _ and -, not starting with - or .)"],
+    ["an unknown top-level key (a typo of pass_store)", "hosts: {}\npass_stor: /x\n", "pass_stor: unknown field; the known ones are hosts, api, pass_store, pass_path and gpg_path"],
+    ["an unknown top-level key beside a good file", "hosts:\n  example-host-2: { sudo: true }\napi: {}\ntimeout: 30\n", "timeout: unknown field; the known ones are hosts, api, pass_store, pass_path and gpg_path"],
   ])("%s fails every tool call, naming the field and the problem", async (_name, config, problem) => {
     fixture = await startFixture({ config });
     const result = await fixture.callTool("ssh_hosts");
@@ -776,7 +776,9 @@ describe("control socket folder", () => {
     });
     const result = await fixture.callTool("ssh_hosts");
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toMatch(/^Control socket folder .* is not a folder owned by this user; not using it\.$/);
+    expect(textOf(result)).toBe(
+      `Control socket folder ${fixture.controlDir} is not a folder; not using it. The Operator checks it with 'ls -ld ${fixture.controlDir}', removes it, and restarts the MCP server, which then creates it.`,
+    );
   });
 });
 

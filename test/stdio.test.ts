@@ -189,7 +189,8 @@ describe("a home folder the MCP server does not start in", () => {
       expect(code).not.toBe("still running");
       expect(code).not.toBe(0);
       expect(stderr).toBe(
-        `ssh-secrets-mcp cannot run with the home folder ${refusedHome}: its path holds '${char}', ${what}, which ssh may expand differently from platform to platform.\n`,
+        `ssh-secrets-mcp cannot run with the home folder ${refusedHome}: its path holds '${char}', ${what}, which ssh may expand differently from platform to platform. ` +
+          `Use an account whose home folder path holds none of *, ?, [, a backslash or a character outside ASCII, and leave HOME set to it (Operator-Guide.md, "Home folder").\n`,
       );
       expect(stdout).toBe("");
       expect(left).toEqual([]);

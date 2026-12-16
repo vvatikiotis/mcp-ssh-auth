@@ -52,7 +52,9 @@ describe("control socket folder", () => {
     await mkdir(join(base, "elsewhere"));
     await symlink(join(base, "elsewhere"), path);
     const error = await Effect.runPromise(Effect.flip(makeControlDir(path)));
-    expect(error.message).toBe(`Control socket folder ${path} is not a folder owned by this user; not using it.`);
+    expect(error.message).toBe(
+      `Control socket folder ${path} is a symlink, not a folder; not using it. The Operator checks it with 'ls -ld ${path}', removes it, and restarts the MCP server, which then creates it.`,
+    );
   });
 
   test("socket names change each time the MCP server starts", async () => {

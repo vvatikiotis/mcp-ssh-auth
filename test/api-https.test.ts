@@ -8,7 +8,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { connectExampleHost4, fakePass, startApiFixture } from "./api-server.ts";
@@ -175,7 +175,7 @@ describe("ca_file", () => {
     {
       name: "outside the config file's folder",
       caFile: () => join(scratch, "ca.pem"),
-      problem: () => `'${join(scratch, "ca.pem")}' is outside the folder`,
+      problem: (configDir: string) => `'${join(scratch, "ca.pem")}' is outside the folder ${configDir}, where ca_file must be`,
     },
     {
       name: "a relative path that leaves the config file's folder",
@@ -229,7 +229,7 @@ describe("ca_file", () => {
     const bad = await f.callTool("api_get", { profile: "bad", path: "/a" });
     expect(bad.isError).toBe(true);
     expect(textOf(bad)).toMatch(new RegExp(`^API profile 'bad' is not usable: ${f.configFile}: api\\.bad\\.ca_file: '`));
-    expect(textOf(bad)).toContain(problem());
+    expect(textOf(bad)).toContain(problem(dirname(f.configFile)));
     expect(textOf(bad)).toMatch(new RegExp(`\\. ${FIX}$`));
     expect(good.seen).toEqual([]);
     expect(await pass.runs()).toEqual([]);

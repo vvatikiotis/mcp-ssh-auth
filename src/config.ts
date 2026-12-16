@@ -39,7 +39,7 @@ const HostAlias = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9.
 
 const AllowlistEntrySchema = Schema.Struct({
   sudo: Schema.Boolean.annotate({ message: "must be true or false" }).annotateKey(missing),
-}).annotate({ message: "must be a mapping", messageUnexpectedKey: "unknown field" });
+}).annotate({ message: "must be a mapping", messageUnexpectedKey: "unknown field; an Allowlist entry has only sudo" });
 
 const ABSOLUTE = "must be an absolute path";
 const AbsolutePath = Schema.String.annotate({ message: ABSOLUTE }).check(Schema.makeFilter(isAbsolute, { message: ABSOLUTE }));
@@ -92,12 +92,15 @@ export const checkPassKeyPaths = (parsed: Record<string, unknown>): { readonly p
 const ConfigSchema = Schema.Struct({
   // A key that is not a HostAlias is an unexpected key of the Record.
   hosts: Schema.Record(HostAlias, AllowlistEntrySchema)
-    .annotate({ message: "must be a mapping", messageUnexpectedKey: "not a valid Host alias" })
+    .annotate({
+      message: "must be a mapping",
+      messageUnexpectedKey: "not a valid Host alias (letters, digits, ., _ and -, not starting with - or .)",
+    })
     .annotateKey(missing),
   pass_store: Schema.optionalKey(Folder),
   pass_path: Schema.optionalKey(Executable),
   gpg_path: Schema.optionalKey(Executable),
-}).annotate({ messageUnexpectedKey: "unknown field" });
+}).annotate({ messageUnexpectedKey: "unknown field; the known ones are hosts, api, pass_store, pass_path and gpg_path" });
 
 const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -160,7 +163,12 @@ export const loadConfig = (file: string): Effect.Effect<Config, ConfigError> =>
       try: () => readFile(file, "utf8"),
       catch: (e) => {
         const code = errorCode(e);
-        return fail(file, code === "ENOENT" ? "the file is missing" : `the file cannot be read (${code})`);
+        return fail(
+          file,
+          code === "ENOENT"
+            ? "the file is missing; create it with a hosts: section (the Allowlist)"
+            : `the file cannot be read (${code ?? "no error code"})`,
+        );
       },
     });
     const raw = yield* asMapping(file, yield* parseYaml(file, text));

@@ -80,7 +80,9 @@ const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 /** Each `auth.type`: the fields it takes besides `type`. Another field is refused, naming the type. */
 const authFields = <F extends Schema.Struct.Fields>(type: string, fields: F) =>
-  Schema.Struct({ type: Schema.String, ...fields }).annotate({ messageUnexpectedKey: `not a field of type ${type}` });
+  Schema.Struct({ type: Schema.String, ...fields }).annotate({
+    messageUnexpectedKey: `not a field of type ${type}, which takes ${Object.keys(fields).join(", ")}`,
+  });
 
 const AUTH_TYPES = {
   bearer: authFields("bearer", { entry: Text }),
@@ -155,7 +157,7 @@ const isCertificate = (block: string) => {
  */
 const readCaFile = (value: string, configDir: string): { readonly ca: string } | { readonly problem: string } => {
   const path = resolve(configDir, value);
-  const outside = { problem: `'${path}' is outside the folder ${configDir}` };
+  const outside = { problem: `'${path}' is outside the folder ${configDir}, where ca_file must be` };
   if (!isInside(path, configDir)) return outside;
   let text: string;
   try {
@@ -163,7 +165,7 @@ const readCaFile = (value: string, configDir: string): { readonly ca: string } |
     text = readFileSync(path, "utf8");
   } catch (e) {
     const code = errorCode(e);
-    return { problem: code === "ENOENT" ? `'${path}' does not exist` : `'${path}' cannot be read (${code})` };
+    return { problem: code === "ENOENT" ? `'${path}' does not exist` : `'${path}' cannot be read (${code ?? "no error code"})` };
   }
   const blocks = [...text.matchAll(PEM_BLOCK)];
   if (blocks.length === 0 || !blocks.every(([block]) => isCertificate(block))) {
@@ -182,7 +184,10 @@ const profileSchema = (allowlist: ReadonlyArray<AllowlistEntry>) =>
       .annotate({ message: "must be a list of strings" })
       .annotateKey({ messageMissingKey: "missing (use [] when nothing is blocked)" }),
     ca_file: Schema.optionalKey(Text),
-  }).annotate({ message: "must be a mapping", messageUnexpectedKey: "unknown field" });
+  }).annotate({
+    message: "must be a mapping",
+    messageUnexpectedKey: "unknown field; an API profile has host, base_url, auth, deny_paths and ca_file",
+  });
 
 const STRICT = { onExcessProperty: "error" } as const;
 

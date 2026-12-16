@@ -291,7 +291,7 @@ describe("API profiles are checked at start", () => {
     {
       name: "a field the auth.type does not have",
       lines: () => good.host + good.url() + "    auth: { type: bearer, entry: api/bad, name: X-Key }\n" + good.deny,
-      problem: "api.bad.auth.name: not a field of type bearer",
+      problem: "api.bad.auth.name: not a field of type bearer, which takes entry",
     },
     ...["Authorization", "cookie", "HOST"].map((header) => ({
       name: `a header profile named '${header}'`,
@@ -374,7 +374,7 @@ describe("API profiles are checked at start", () => {
     {
       name: "an unknown field",
       lines: () => good.host + good.url() + good.auth + good.deny + "    timeout: 5\n",
-      problem: "api.bad.timeout: unknown field",
+      problem: "api.bad.timeout: unknown field; an API profile has host, base_url, auth, deny_paths and ca_file",
     },
   ])("$name fails only the calls on that profile", async ({ lines, problem }) => {
     const { f, pass } = await start({ api: appProfile() + profile(lines()) });
