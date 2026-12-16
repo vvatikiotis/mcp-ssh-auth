@@ -374,7 +374,23 @@ The setup of both harnesses relies on claims about the harnesses (the Claude Cod
 
 ## Approved, not implemented
 
-None.
+The Operator approved these on 2026-12-16, after a scan of the repository for places where the code and this spec disagree. Each names the scenario under "Implemented behavior" that it keeps or replaces.
+
+### A local file created during a download
+
+- The scenario in "Transferring files" stays as written: **Given** no local file existed when `ssh_get` or `ssh_get_sudo` began, `overwrite` is not set, and one was created at that path before the download was written **Then** the call fails, leaving that file as it is: "The local file <path> was created during the download; it was not replaced. Set overwrite: true to replace it."
+- Today the check made just before the write finds that file first and fails with "The local file <path> exists. Set overwrite: true to replace it. Nothing was downloaded.", which is wrong at that point: the download happened. The code changes to give the message above. The check made before the download keeps its message.
+
+### Owner, group and mode of a file `ssh_put` creates
+
+- The rule in "Transferring files" stays as written: the result names the owner, group and mode the new file got. Today `ssh_put` names only the mode ("New file, mode 0644."); `ssh_put_sudo` names all three. The code changes so that `ssh_put` names all three too.
+
+### The file named when a key-only login fails
+
+Replaces "key-only and key refused" in "Connecting" ("**Given** the login fails").
+
+- **Given** a key-only Host **When** `ssh_connect` or `ssh_connect_root` fails because the Host refused the key **Then** the error names the file that holds the `IdentityFile` line of the Host's own block, as the `login_note` of `ssh_hosts` does (see "Listing Hosts"): written with `~/` for the home folder, a file outside it by its full path, and every such file when there are several. Today it always names `~/.ssh/config`.
+  Example: example-host-2, its own block in `~/.ssh/conf.d/example-host-2.conf` (included by `~/.ssh/config`) setting `IdentityFile`: "'example-host-2' is key-only (its Host block in ~/.ssh/conf.d/example-host-2.conf sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for 'example-user'."
 
 ### Coverage gaps
 
