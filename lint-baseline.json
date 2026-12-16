@@ -98,8 +98,7 @@
     "effecttsgo(global-date)": 1,
     "effecttsgo(global-date-in-effect)": 2,
     "effecttsgo(node-builtin-import)": 4,
-    "eslint(complexity)": 2,
-    "typescript(consistent-type-assertions)": 2
+    "eslint(complexity)": 2
   },
   "test/api-client-credentials.test.ts": {
     "effecttsgo(global-timers)": 1,

@@ -13,6 +13,7 @@ import { Effect, Redacted } from "effect";
 import { type Connections, type HostRequest, sshEnv, sshReason } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
+import { errorCode } from "./files.ts";
 import { runProcess } from "./run-process.ts";
 import { shQuote, sudoCommand } from "./shell.ts";
 import { mustWithhold } from "./withheld.ts";
@@ -263,10 +264,11 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     });
 
   /** The Connection a transfer uses, and for a `_sudo` tool the sudo password; fails as `ssh_run_sudo` does. */
-  const connectionFor = (request: HostRequest, sudo: boolean) =>
-    sudo
-      ? connections.sudo(request)
-      : connections.requireOpen(request.host).pipe(Effect.map((handle) => ({ handle, password: undefined as Redacted.Redacted<string> | undefined })));
+  const connectionFor = (
+    request: HostRequest,
+    sudo: boolean,
+  ): Effect.Effect<{ readonly handle: ConnectionHandle; readonly password: Redacted.Redacted<string> | undefined }, ToolError> =>
+    sudo ? connections.sudo(request) : connections.requireOpen(request.host).pipe(Effect.map((handle) => ({ handle, password: undefined })));
 
   /**
    * Run a script on the Host as the Login user, with `input` on stdin; or, given the sudo password, through sudo,
@@ -413,7 +415,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           catch: (e) =>
             new ToolError({
               message:
-                (e as NodeJS.ErrnoException).code === "EEXIST"
+                errorCode(e) === "EEXIST"
                   ? `The local file ${dest} was created during the download; it was not replaced. Set overwrite: true to replace it.`
                   : `Writing the local file ${dest} failed: ${e instanceof Error ? e.message : String(e)}. It was not changed.`,
             }),
