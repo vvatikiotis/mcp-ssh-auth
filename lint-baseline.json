@@ -23,8 +23,7 @@
   },
   "src/api.ts": {
     "effecttsgo(global-date-in-effect)": 2,
-    "effecttsgo(node-builtin-import)": 1,
-    "eslint(complexity)": 1
+    "effecttsgo(node-builtin-import)": 1
   },
   "src/askpass.ts": {
     "effecttsgo(node-builtin-import)": 3
