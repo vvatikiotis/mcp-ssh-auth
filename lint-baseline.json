@@ -45,8 +45,7 @@
     "effecttsgo(node-builtin-import)": 3
   },
   "src/credentials.ts": {
-    "effecttsgo(node-builtin-import)": 3,
-    "typescript(no-non-null-assertion)": 1
+    "effecttsgo(node-builtin-import)": 3
   },
   "src/files.ts": {
     "effecttsgo(node-builtin-import)": 2
