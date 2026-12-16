@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import type { AllowlistEntry, Config } from "./config.ts";
-import { findPassEntries } from "./pass-store.ts";
+import { findPassEntries, passCommandLine } from "./pass-store.ts";
 import { resolveHost, type SshConfigOptions } from "./ssh-config.ts";
 
 export interface HostsOptions {
@@ -38,13 +38,13 @@ const KEY_ONLY = {
 } as const;
 
 /** The login method of a Host that is not key-only, from the `pass` entries that match it, with a note when there is none. */
-const loginWith = (alias: string, loginUser: string, entries: ReadonlyArray<string>) =>
+const loginWith = (alias: string, loginUser: string, entries: ReadonlyArray<string>, passStore: string) =>
   entries.length === 0
     ? {
         login_method: "keys" as const,
         login_note:
           `No pass entry named ${alias}/${loginUser}, or ending with /${alias}/${loginUser}, exists: ssh_connect offers no password, ` +
-          "and the sudo tools fail. For password login or sudo, the Operator adds that entry to the pass store.",
+          `and the sudo tools fail. For password login or sudo, the Operator adds that entry: ${passCommandLine(passStore, "insert", `${alias}/${loginUser}`)}.`,
       }
     : { login_method: "keys then password" as const };
 
@@ -56,7 +56,7 @@ const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<H
     if (resolved._tag === "Failure") return { ...base, ...tail, problem: resolved.failure.message };
     const host = resolved.success;
     if (!host.explicitUser) {
-      const problem = `~/.ssh/config sets no User for '${entry.alias}'. ssh_connect will refuse it rather than log in as the local username.`;
+      const problem = `~/.ssh/config sets no User for '${entry.alias}'. ssh_connect will refuse it rather than log in as the local username. The Operator adds 'User <name>' to its Host block.`;
       return { ...base, ...host.route, ...tail, problem };
     }
     const found = yield* Effect.result(findPassEntries(options.passStore, entry.alias, host.loginUser));
@@ -73,7 +73,7 @@ const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<H
       login_user: host.loginUser,
       ...host.route,
       ...tail,
-      ...(host.keyOnly ? KEY_ONLY : loginWith(entry.alias, host.loginUser, entries)),
+      ...(host.keyOnly ? KEY_ONLY : loginWith(entry.alias, host.loginUser, entries, options.passStore)),
       ...passEntry,
     };
   });

@@ -145,9 +145,9 @@ Host example-host
 `;
 
 const KEY_ONLY_NOTE = "Its own Host block in ~/.ssh/config sets IdentityFile: password login is off, and its pass entry is never read for login.";
-const keysNote = (alias: string, user: string) =>
+const keysNote = (alias: string, user: string, passStore: string) =>
   `No pass entry named ${alias}/${user}, or ending with /${alias}/${user}, exists: ssh_connect offers no password, and the sudo tools fail. ` +
-  "For password login or sudo, the Operator adds that entry to the pass store.";
+  `For password login or sudo, the Operator adds that entry: PASSWORD_STORE_DIR=${passStore} pass insert ${alias}/${user}.`;
 
 const hostsOf = async (f: Fixture) => {
   const result = await f.callTool("ssh_hosts");
@@ -216,7 +216,7 @@ describe("ssh_hosts", () => {
       address: "192.0.2.14:22",
       sudo_allowed: true,
       connection_open: false,
-      problem: "~/.ssh/config sets no User for 'nouser'. ssh_connect will refuse it rather than log in as the local username.",
+      problem: "~/.ssh/config sets no User for 'nouser'. ssh_connect will refuse it rather than log in as the local username. The Operator adds 'User <name>' to its Host block.",
     });
     expect(exampleHost2).toMatchObject({ host: "example-host-2", login_user: "example-user" });
   });
@@ -243,7 +243,7 @@ describe("ssh_hosts", () => {
     const [exampleHost2, exampleHost3] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
     expect(exampleHost2).toMatchObject({ login_method: "keys then password" });
     expect(exampleHost2).not.toHaveProperty("login_note");
-    expect(exampleHost3).toMatchObject({ login_method: "keys", login_note: keysNote("example-host-3", "example-user") });
+    expect(exampleHost3).toMatchObject({ login_method: "keys", login_note: keysNote("example-host-3", "example-user", fixture.passStore) });
     for (const entry of [exampleHost2, exampleHost3]) {
       expect(entry).not.toHaveProperty("pass_entry");
       expect(entry).not.toHaveProperty("pass_entries");
@@ -269,6 +269,7 @@ describe("ssh_hosts", () => {
     await chmod(fixture.passStore, 0o000);
     const cannotLookUp = (host: string, user: string) =>
       `The pass store '${fixture?.passStore}' cannot be read (EACCES), so the pass entry of '${host}' as '${user}' cannot be looked up. ` +
+      "The Operator makes it, and every folder in it, readable by this OS user. " +
       "ssh_connect (unless the Host is key-only) and the sudo tools will fail rather than act as if there were none.";
     expect(await hostsOf(fixture)).toEqual([
       {
@@ -295,7 +296,7 @@ describe("ssh_hosts", () => {
         address: "192.0.2.14:22",
         sudo_allowed: false,
         connection_open: false,
-        problem: "~/.ssh/config sets no User for 'nouser'. ssh_connect will refuse it rather than log in as the local username.",
+        problem: "~/.ssh/config sets no User for 'nouser'. ssh_connect will refuse it rather than log in as the local username. The Operator adds 'User <name>' to its Host block.",
       },
     ]);
   });
@@ -310,7 +311,7 @@ describe("ssh_hosts", () => {
         address: "192.0.2.10:22",
         sudo_allowed: true,
         login_method: "keys",
-        login_note: keysNote("example-host-2", "example-user"),
+        login_note: keysNote("example-host-2", "example-user", fixture.passStore),
         connection_open: false,
       },
     ]);
@@ -483,7 +484,8 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     const exampleHost2Including = (include: string) => `${exampleHost2}  User ${me}\n  Include ${include}\n`;
     /** The problem for an alias whose ssh config, at `line`, includes `path` without ssh reporting it. */
     const cannotTell = (f: Fixture, path: string, line: number) =>
-      `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh did not report ${path}, which exists (Include at ${join(f.dir, "ssh_config")} line ${line}).`;
+      `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh did not report ${path}, which exists (Include at ${join(f.dir, "ssh_config")} line ${line}). ` +
+      "Run 'ssh -vvv -G example-host-2' and look for an 'Including file' line for it; if there is none, ssh's debug output has changed: report it.";
     const start = async (sshConfig: string) => {
       fixture = await startFixture({
         config: "hosts:\n  example-host-2: { sudo: false }\n",
@@ -571,7 +573,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       const f = await start(`${exampleHost2}  User ${me}\n  Include ${inc}/missing.conf\n`);
       const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
       expect(entry?.problem).toBe(
-        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh's debug output has changed (it does not say it read ${join(f.dir, "ssh_config")}), so the MCP server cannot know what ssh read.`,
+        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh's debug output has changed (it does not say it read ${join(f.dir, "ssh_config")}), so the MCP server cannot know what ssh read. Report it, with the output of 'ssh -V'; meanwhile, copy the included blocks into ~/.ssh/config.`,
       );
     });
 
@@ -586,7 +588,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
   describe("an Include argument ssh may expand differently", () => {
     /** The problem for an alias whose ssh config file `file`, at `line`, includes `arg`. */
     const mayDiffer = (arg: string, reason: string, file: string, line: number) =>
-      `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${arg}' holds ${reason}, which ssh may expand differently (Include at ${file} line ${line}).`;
+      `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${arg}' holds ${reason}, which ssh may expand differently (Include at ${file} line ${line}). Rewrite it as Operator-Guide.md, "Include lines", says.`;
 
     test.each([
       ["a character class in a bracket set", "conf.d/[[:alpha:]]*.conf", "conf.d/a.conf"],
@@ -628,7 +630,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
         await withHome(home, async () => {
           const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${arg}\n`);
           expect(entry?.problem).toBe(
-            `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${arg}' is expanded under the home folder, and $HOME (${home}) is not the home folder of the Operator's account (${userInfo().homedir}), which ssh may use instead (Include at ${join(fixture!.dir, "ssh_config")} line 4).`,
+            `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${arg}' is expanded under the home folder, and $HOME (${home}) is not the home folder of the Operator's account (${userInfo().homedir}), which ssh may use instead (Include at ${join(fixture!.dir, "ssh_config")} line 4). Write an absolute path in that Include, or start the harness with HOME set to ${userInfo().homedir}.`,
           );
         });
       },
@@ -656,7 +658,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       await make();
       const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/conf.d/*\n`);
       expect(entry?.problem).toBe(
-        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${inc}/conf.d/*' matches the folder ${inc}/conf.d/sub, which ssh may read differently on another platform (Include at ${join(fixture!.dir, "ssh_config")} line 4).`,
+        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${inc}/conf.d/*' matches the folder ${inc}/conf.d/sub, which ssh may read differently on another platform (Include at ${join(fixture!.dir, "ssh_config")} line 4). Change the Include so that it names files only.`,
       );
     });
 
@@ -673,7 +675,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       await make();
       const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/conf.d\n`);
       expect(entry?.problem).toBe(
-        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${inc}/conf.d' names the folder ${inc}/conf.d, which ssh may read differently on another platform (Include at ${join(fixture!.dir, "ssh_config")} line 4).`,
+        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${inc}/conf.d' names the folder ${inc}/conf.d, which ssh may read differently on another platform (Include at ${join(fixture!.dir, "ssh_config")} line 4). Change the Include so that it names files only.`,
       );
     });
 
@@ -704,7 +706,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       }
       const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/conf.d/*.conf\n`);
       expect(entry?.problem).toBe(
-        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh may match the Include argument '${inc}/conf.d/*.conf' differently against ${inc}/conf.d, which holds a name outside ASCII (Include at ${join(fixture!.dir, "ssh_config")} line 4).`,
+        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh may match the Include argument '${inc}/conf.d/*.conf' differently against ${inc}/conf.d, which holds a name outside ASCII (Include at ${join(fixture!.dir, "ssh_config")} line 4). Rename or move the files there whose names are outside ASCII, even those the glob does not match.`,
       );
     });
 
@@ -721,7 +723,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       host: "example-host-2",
       sudo_allowed: false,
       connection_open: false,
-      problem: "ssh -G cannot resolve 'example-host-2': Too many recursive configuration includes",
+      problem: `ssh -G cannot resolve 'example-host-2': Too many recursive configuration includes ('ssh -G example-host-2' shows the same error; Operator-Guide.md, "Error messages").`,
     });
   });
 });

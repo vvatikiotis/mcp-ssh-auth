@@ -386,6 +386,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
           gpgFolder: join(controlDir.subfolder, GPG_FOLDER),
         };
         const connections = makeConnections({
+          configFile: options.configFile,
           ssh,
           credentials,
           readTimeoutMs: options.readTimeoutMs ?? READ_TIMEOUT_MS,

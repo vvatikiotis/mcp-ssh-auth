@@ -201,7 +201,7 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
     const result = await connect(f);
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(
-      /^Login to 'example-host-5' as 'pwuser' failed: .*Permission denied.*\nThe keys and the password from pass entry example-user\/example-host-5\/pwuser were refused\.$/s,
+      /^Login to 'example-host-5' as 'pwuser' failed: .*Permission denied.*\nThe keys and the password from pass entry example-user\/example-host-5\/pwuser were refused\. The Operator checks that its first line is the current password of 'pwuser' on 'example-host-5'\.$/s,
     );
     expect(textOf(result)).not.toContain("wrong-password");
     expect(await pass.runs()).toBe(1);
@@ -310,7 +310,8 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
     const result = await connect(f);
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      "The pass entry of 'example-host-5' as 'pwuser' is ambiguous: example-host-5/pwuser, work/example-host-5/pwuser. Not connecting: the Operator keeps one of them.",
+      "The pass entry of 'example-host-5' as 'pwuser' is ambiguous: example-host-5/pwuser, work/example-host-5/pwuser " +
+        "(every entry named example-host-5/pwuser, or ending with /example-host-5/pwuser, matches). Not connecting: the Operator keeps one of them.",
     );
     expect(await pass.runs()).toBe(0);
     await expectNoConnection(f);
@@ -320,7 +321,8 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
     const pass = await fakePass(`${PWUSER_PASSWORD}\\n`);
     const f = await start({ pass: pass.path, passEntries: [] });
     const result = await connect(f);
-    expect(textOf(result)).toMatch(/no pass entry <…>\/example-host-5\/pwuser exists, so no password was offered\.$/);
+    expect(textOf(result)).toMatch(/no pass entry <…>\/example-host-5\/pwuser exists, so no password was offered\. /);
+    expect(textOf(result)).toMatch(/For password login, the Operator adds it: PASSWORD_STORE_DIR=\S+ pass insert example-host-5\/pwuser\.$/);
     expect(await pass.runs()).toBe(0);
   });
 });

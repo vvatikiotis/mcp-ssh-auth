@@ -1,6 +1,15 @@
 import { readdir } from "node:fs/promises";
 import { Data, Effect } from "effect";
 import { errorCode } from "./files.ts";
+import { shellWord } from "./shell.ts";
+
+/** A `pass` command for the Operator to run in a terminal, on the `pass` store `store`. */
+export const passCommandLine = (store: string, ...args: ReadonlyArray<string>) =>
+  [`PASSWORD_STORE_DIR=${shellWord(store)}`, "pass", ...args.map(shellWord)].join(" ");
+
+/** What the Operator does when listing the `pass` store failed with `code`; empty when the code says nothing about it. */
+const storeFix = (code: string | undefined) =>
+  code === "EACCES" || code === "EPERM" ? " The Operator makes it, and every folder in it, readable by this OS user." : "";
 
 /**
  * The `pass` store could not be listed. `message` names the store folder, the error code and the entry looked for;
@@ -25,7 +34,7 @@ export const findPassEntries = (
     try: () => readdir(store, { recursive: true }),
     catch: (cause) =>
       new PassStoreError({
-        message: `The pass store '${store}' cannot be read (${errorCode(cause) ?? "no error code"}), so the pass entry of '${alias}' as '${loginUser}' cannot be looked up.`,
+        message: `The pass store '${store}' cannot be read (${errorCode(cause) ?? "no error code"}), so the pass entry of '${alias}' as '${loginUser}' cannot be looked up.${storeFix(errorCode(cause))}`,
         cause,
       }),
   }).pipe(

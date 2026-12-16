@@ -66,7 +66,9 @@ describe.each(["ssh_connect", "ssh_connect_root"])("%s refuses without connectin
     const f = await start({ sshConfig: sshd.hostBlock("example-host-4") + sshd.hostBlock("other") });
     const result = await f.callTool(tool, { host: "other", address: sshd.address });
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("'other' is not in the Allowlist.");
+    expect(textOf(result)).toBe(
+      `'other' is not in the Allowlist. ssh_hosts lists the Hosts in it; only the Operator adds one, under hosts: in ${f.configFile}.`,
+    );
     await expectNoConnection(f);
   });
 
@@ -85,7 +87,7 @@ describe.each(["ssh_connect", "ssh_connect_root"])("%s refuses without connectin
     const result = await f.callTool(tool, { host: "example-host-4", address: "127.0.0.2:22" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `REFUSED: address '127.0.0.2:22' differs from ~/.ssh/config, where ssh -G gives '${sshd.address}' for 'example-host-4'. Not connecting.`,
+      `REFUSED: address '127.0.0.2:22' differs from ~/.ssh/config, where ssh -G gives '${sshd.address}' for 'example-host-4'. Not connecting. State the address that ssh_hosts reports.`,
     );
     await expectNoConnection(f);
   });
@@ -94,7 +96,7 @@ describe.each(["ssh_connect", "ssh_connect_root"])("%s refuses without connectin
     const f = await start();
     const result = await f.callTool(tool, { host: "example-host-4", address: sshd.address, via: "bastion" });
     expect(textOf(result)).toBe(
-      "REFUSED: via 'bastion' differs from ~/.ssh/config, where ssh -G gives absent (ProxyJump or ProxyCommand) for 'example-host-4'. Not connecting.",
+      "REFUSED: via 'bastion' differs from ~/.ssh/config, where ssh -G gives absent (ProxyJump or ProxyCommand) for 'example-host-4'. Not connecting. State the via that ssh_hosts reports, or leave it out when it reports none.",
     );
     await expectNoConnection(f);
   });
@@ -103,7 +105,7 @@ describe.each(["ssh_connect", "ssh_connect_root"])("%s refuses without connectin
     const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { extra: "  ProxyJump bastion" }) });
     const result = await f.callTool(tool, { host: "example-host-4", address: sshd.address });
     expect(textOf(result)).toBe(
-      "REFUSED: via absent differs from ~/.ssh/config, where ssh -G gives 'bastion' (ProxyJump or ProxyCommand) for 'example-host-4'. Not connecting.",
+      "REFUSED: via absent differs from ~/.ssh/config, where ssh -G gives 'bastion' (ProxyJump or ProxyCommand) for 'example-host-4'. Not connecting. State the via that ssh_hosts reports, or leave it out when it reports none.",
     );
     await expectNoConnection(f);
   });
@@ -112,7 +114,7 @@ describe.each(["ssh_connect", "ssh_connect_root"])("%s refuses without connectin
     const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { extra: "  ProxyCommand nc %h %p" }) });
     const result = await f.callTool(tool, { host: "example-host-4", address: sshd.address, via: "nc other 22" });
     expect(textOf(result)).toBe(
-      "REFUSED: via 'nc other 22' differs from ~/.ssh/config, where ssh -G gives 'nc %h %p' (ProxyJump or ProxyCommand) for 'example-host-4'. Not connecting.",
+      "REFUSED: via 'nc other 22' differs from ~/.ssh/config, where ssh -G gives 'nc %h %p' (ProxyJump or ProxyCommand) for 'example-host-4'. Not connecting. State the via that ssh_hosts reports, or leave it out when it reports none.",
     );
     await expectNoConnection(f);
   });
@@ -134,7 +136,7 @@ describe("ssh_connect_root refuses without connecting", () => {
     const result = await f.callTool("ssh_connect_root", { host: "example-host-4", address: "127.0.0.2:22" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `REFUSED: address '127.0.0.2:22' differs from ~/.ssh/config, where ssh -G gives '${sshd.address}' for 'example-host-4'. Not connecting.`,
+      `REFUSED: address '127.0.0.2:22' differs from ~/.ssh/config, where ssh -G gives '${sshd.address}' for 'example-host-4'. Not connecting. State the address that ssh_hosts reports.`,
     );
     await expectNoConnection(f);
   });
@@ -160,7 +162,7 @@ describe("login rules", () => {
     expect(result.isError).toBe(true);
     // ssh's warning shows the fingerprint the Host sent: it is counted, not shown.
     expect(textOf(result)).toMatch(
-      /^Login to 'example-host-4' as '.+' failed: Host key verification failed\.\n\(ssh printed \d+ other lines, not shown: they can come from the Host\.\)$/,
+      /^Login to 'example-host-4' as '.+' failed: Host key verification failed\.\n\(ssh printed \d+ other lines, not shown: they can come from the Host\. The Operator sees them with 'ssh example-host-4' by hand\.\)$/,
     );
     await expectNoConnection(f);
   });
@@ -179,7 +181,7 @@ describe("login rules", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
       `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        "'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.",
+        `'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
     );
     await expectNoConnection(f);
   });
@@ -192,7 +194,8 @@ describe("login rules", () => {
     const result = await connect(f);
     expect(textOf(result)).toBe(
       `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        `The keys were refused, and no pass entry <…>/example-host-4/${sshd.user} exists, so no password was offered.`,
+        `The keys were refused, and no pass entry <…>/example-host-4/${sshd.user} exists, so no password was offered. ` +
+        `For password login, the Operator adds it: PASSWORD_STORE_DIR=${f.passStore} pass insert example-host-4/${sshd.user}.`,
     );
     await expectNoConnection(f);
   });
@@ -203,7 +206,7 @@ describe("login rules", () => {
     const result = await connect(f);
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `The pass store '${f.passStore}' cannot be read (EACCES), so the pass entry of 'example-host-4' as '${sshd.user}' cannot be looked up. Not connecting.`,
+      `The pass store '${f.passStore}' cannot be read (EACCES), so the pass entry of 'example-host-4' as '${sshd.user}' cannot be looked up. The Operator makes it, and every folder in it, readable by this OS user. Not connecting.`,
     );
     await expectNoConnection(f);
   });
@@ -233,7 +236,7 @@ describe("login rules", () => {
     });
     expect(textOf(await connect(f))).toBe(
       `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        "'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.",
+        `'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
     );
     await expectNoConnection(f);
   });
@@ -670,7 +673,7 @@ describe("ssh_connect returns no text that can come from the Host", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
       `Login to 'example-host-4' as '${bannerSshd.user}' failed: ${bannerSshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        "'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.",
+        `'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${bannerSshd.user}'.`,
     );
     expect(textOf(result)).not.toContain(HOST_SECRET);
     expect(textOf(result)).not.toContain("Welcome");
@@ -714,8 +717,8 @@ describe("ssh_connect returns no text that can come from the Host", () => {
           "Connection reset by 127.0.0.1 port 22\n" +
           `Bad owner or permissions on ${sshd.clientKey}\n` +
           `${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-          "(ssh printed 8 other lines, not shown: they can come from the Host.)\n" +
-          "'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused.",
+          "(ssh printed 8 other lines, not shown: they can come from the Host. The Operator sees them with 'ssh example-host-4' by hand.)\n" +
+          `'example-host-4' is key-only (its Host block in ~/.ssh/config sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
       );
       expect(textOf(result).toLowerCase()).not.toContain(HOST_SECRET.toLowerCase());
       await expectNoConnection(f);
@@ -733,7 +736,7 @@ describe("ssh_connect returns no text that can come from the Host", () => {
         `Login to 'example-host-4' as '${sshd.user}' failed: timed out after 10 s.\n` +
           "Connection to example-host-4 port 22 timed out\n" +
           `${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-          "(ssh printed 1 other line, not shown: they can come from the Host.)",
+          "(ssh printed 1 other line, not shown: they can come from the Host. The Operator sees them with 'ssh example-host-4' by hand.)",
       );
       await expectNoConnection(f);
     } finally {
