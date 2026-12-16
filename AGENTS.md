@@ -7,13 +7,14 @@
 - `Operator-Guide.md`: what the Operator sets up by hand (the home folder, `~/.ssh/config`), and what to do when the MCP server refuses a Host. It restates rules of `SPEC.md` for the Operator; `SPEC.md` stays the authority.
 - `docs/macos-checks.md`: the Operator's steps for the checks only a Mac can run, the release check and the macOS checks, with a results template. It restates rules of `SPEC.md` as steps; `SPEC.md` stays the authority.
 - `docs/adr/`: hard-to-reverse decisions, written to the ADR format of the user-level `domain-modeling` skill: a changed decision gets a new ADR, and the old one is deleted.
+- `CODING_STANDARDS.md`: how the code is written, with the worked testing examples in `docs/TESTING_STANDARDS.md`. Read both before changing code. The pre-commit hook runs `pnpm typecheck` and `pnpm lint`; run `pnpm test` yourself before committing a code change.
 
 ## Writing the docs
 
 - Use each concept's glossary term, every time, in every doc. Bold marks glossary terms only, plus the **Given**/**When**/**Then**/**And** keywords that the `behavior-specification` skill asks for.
 - Name tools as the threat model in `SPEC.md` does: _the MCP server's tools_ and _the harness's tools_.
 - Every approved change ripples. When the **Operator** approves a change to a rule, name or value, find every passage in `SPEC.md`, `GLOSSARY.md`, `Operator-Guide.md`, `docs/macos-checks.md`, `docs/adr/` and this file that restates or depends on it, and update them in the same edit. The edit is done when a search of all of them for the old wording finds only what you meant to keep.
-- Before committing a change to these docs, run `pnpm docs:check` (it does not scan `docs/macos-checks.md`). It reports, with file and line, the banned phrases listed in `scripts/docs-check.ts`, bold words that are neither glossary terms nor the keywords above, and links or quoted section names (`see "Heading"`, `in "Heading"`) that match no heading. To run it before every commit that touches these docs: `git config core.hooksPath scripts/git-hooks`.
+- Before committing a change to these docs, run `pnpm docs:check` (it does not scan `docs/macos-checks.md`). It reports, with file and line, the banned phrases listed in `scripts/docs-check.ts`, bold words that are neither glossary terms nor the keywords above, and links or quoted section names (`see "Heading"`, `in "Heading"`) that match no heading. The pre-commit hook (`scripts/git-hooks/pre-commit`, installed by `pnpm install`) runs it before every commit that touches these docs.
 
 ## Decisions
 

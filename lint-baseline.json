@@ -1,0 +1,264 @@
+{
+  "scripts/docs-check.ts": {
+    "effecttsgo(global-console)": 1,
+    "effecttsgo(node-builtin-import)": 2,
+    "eslint(complexity)": 1
+  },
+  "scripts/install-claude-code.ts": {
+    "effecttsgo(global-console)": 4,
+    "effecttsgo(node-builtin-import)": 2,
+    "typescript(consistent-type-assertions)": 1
+  },
+  "scripts/install-pi.ts": {
+    "effecttsgo(global-console)": 7,
+    "effecttsgo(node-builtin-import)": 2,
+    "effecttsgo(process-env)": 2,
+    "typescript(consistent-type-assertions)": 1
+  },
+  "scripts/install-shared.ts": {
+    "effecttsgo(node-builtin-import)": 2,
+    "typescript(consistent-type-assertions)": 4
+  },
+  "scripts/lint.ts": {
+    "effecttsgo(global-console)": 4,
+    "effecttsgo(node-builtin-import)": 3
+  },
+  "src/api-path.ts": {
+    "typescript(no-non-null-assertion)": 1
+  },
+  "src/api-profiles.ts": {
+    "effecttsgo(node-builtin-import)": 3,
+    "typescript(consistent-type-assertions)": 3,
+    "typescript(no-non-null-assertion)": 8
+  },
+  "src/api.ts": {
+    "effecttsgo(global-date-in-effect)": 2,
+    "effecttsgo(node-builtin-import)": 1,
+    "effecttsgo(try-catch-in-effect-gen)": 1,
+    "eslint(complexity)": 2,
+    "typescript(consistent-type-assertions)": 1,
+    "typescript(no-non-null-assertion)": 1
+  },
+  "src/askpass.ts": {
+    "effecttsgo(node-builtin-import)": 3
+  },
+  "src/config.ts": {
+    "effecttsgo(node-builtin-import)": 3,
+    "typescript(consistent-type-assertions)": 5
+  },
+  "src/connections.ts": {
+    "effecttsgo(global-date)": 4,
+    "effecttsgo(global-date-in-effect)": 2,
+    "effecttsgo(global-timers)": 1,
+    "effecttsgo(node-builtin-import)": 4,
+    "eslint(complexity)": 1,
+    "typescript(no-non-null-assertion)": 3
+  },
+  "src/control-dir.ts": {
+    "effecttsgo(global-date)": 1,
+    "effecttsgo(global-timers)": 2,
+    "effecttsgo(node-builtin-import)": 3
+  },
+  "src/credentials.ts": {
+    "effecttsgo(node-builtin-import)": 3,
+    "typescript(no-non-null-assertion)": 1
+  },
+  "src/files.ts": {
+    "effecttsgo(node-builtin-import)": 2
+  },
+  "src/home-folder.ts": {
+    "typescript(no-non-null-assertion)": 1
+  },
+  "src/http-client.ts": {
+    "effecttsgo(global-timers-in-effect)": 1,
+    "effecttsgo(node-builtin-import)": 2
+  },
+  "src/local-paths.ts": {
+    "effecttsgo(node-builtin-import)": 2
+  },
+  "src/main.ts": {
+    "effecttsgo(node-builtin-import)": 1
+  },
+  "src/output.ts": {
+    "typescript(no-non-null-assertion)": 1
+  },
+  "src/pass-store.ts": {
+    "effecttsgo(node-builtin-import)": 1,
+    "typescript(consistent-type-assertions)": 1
+  },
+  "src/run-process.ts": {
+    "effecttsgo(global-timers)": 2,
+    "effecttsgo(global-timers-in-effect)": 1,
+    "effecttsgo(node-builtin-import)": 2,
+    "typescript(consistent-type-assertions)": 1
+  },
+  "src/server.ts": {
+    "effecttsgo(node-builtin-import)": 1
+  },
+  "src/ssh-config.ts": {
+    "effecttsgo(node-builtin-import)": 3,
+    "effecttsgo(process-env)": 1,
+    "eslint(complexity)": 3,
+    "typescript(no-non-null-assertion)": 6
+  },
+  "src/stdio.ts": {
+    "typescript(no-misused-promises)": 3
+  },
+  "src/tail-buffer.ts": {
+    "typescript(no-non-null-assertion)": 1
+  },
+  "src/tool-args.ts": {
+    "typescript(consistent-type-assertions)": 4
+  },
+  "src/transfer.ts": {
+    "effecttsgo(global-date)": 1,
+    "effecttsgo(global-date-in-effect)": 2,
+    "effecttsgo(node-builtin-import)": 4,
+    "eslint(complexity)": 2,
+    "typescript(consistent-type-assertions)": 2
+  },
+  "test/api-client-credentials.test.ts": {
+    "effecttsgo(global-timers)": 1,
+    "effecttsgo(node-builtin-import)": 2
+  },
+  "test/api-get.test.ts": {
+    "effecttsgo(global-timers)": 1,
+    "effecttsgo(node-builtin-import)": 2,
+    "typescript(consistent-type-assertions)": 1
+  },
+  "test/api-https.test.ts": {
+    "effecttsgo(node-builtin-import)": 5,
+    "typescript(consistent-type-assertions)": 2
+  },
+  "test/api-server.ts": {
+    "effecttsgo(node-builtin-import)": 3,
+    "typescript(consistent-type-assertions)": 1
+  },
+  "test/api-write.test.ts": {
+    "effecttsgo(node-builtin-import)": 2
+  },
+  "test/askpass.test.ts": {
+    "effecttsgo(node-builtin-import)": 3
+  },
+  "test/claude-code-settings.test.ts": {
+    "effecttsgo(node-builtin-import)": 2,
+    "typescript(consistent-type-assertions)": 1,
+    "typescript(no-non-null-assertion)": 2
+  },
+  "test/connect-root.test.ts": {
+    "effecttsgo(global-timers)": 1,
+    "effecttsgo(node-builtin-import)": 1,
+    "typescript(consistent-type-assertions)": 1
+  },
+  "test/connection.test.ts": {
+    "effecttsgo(global-date)": 8,
+    "effecttsgo(global-random)": 1,
+    "effecttsgo(global-timers)": 8,
+    "effecttsgo(node-builtin-import)": 4,
+    "effecttsgo(process-env)": 1,
+    "typescript(consistent-type-assertions)": 4,
+    "typescript(no-non-null-assertion)": 1
+  },
+  "test/control-dir.test.ts": {
+    "effecttsgo(global-date)": 2,
+    "effecttsgo(node-builtin-import)": 4
+  },
+  "test/credentials.test.ts": {
+    "effecttsgo(node-builtin-import)": 2
+  },
+  "test/docker-sshd.ts": {
+    "effecttsgo(global-timers)": 1,
+    "effecttsgo(node-builtin-import)": 4
+  },
+  "test/docs-check-cli.test.ts": {
+    "effecttsgo(node-builtin-import)": 3
+  },
+  "test/fixture.ts": {
+    "effecttsgo(node-builtin-import)": 2,
+    "eslint(complexity)": 1,
+    "typescript(consistent-type-assertions)": 1,
+    "typescript(no-non-null-assertion)": 1
+  },
+  "test/guardrails.ts": {
+    "effecttsgo(node-builtin-import)": 1
+  },
+  "test/install-claude-code.test.ts": {
+    "effecttsgo(node-builtin-import)": 3,
+    "typescript(consistent-type-assertions)": 2,
+    "typescript(no-explicit-any)": 2,
+    "typescript(no-non-null-assertion)": 2,
+    "typescript(no-unsafe-assignment)": 3,
+    "typescript(no-unsafe-call)": 1,
+    "typescript(no-unsafe-member-access)": 22
+  },
+  "test/install-pi.test.ts": {
+    "effecttsgo(node-builtin-import)": 3,
+    "typescript(consistent-type-assertions)": 2,
+    "typescript(no-explicit-any)": 2,
+    "typescript(no-unsafe-argument)": 3,
+    "typescript(no-unsafe-assignment)": 4,
+    "typescript(no-unsafe-call)": 2,
+    "typescript(no-unsafe-member-access)": 8
+  },
+  "test/no-fallback.test.ts": {
+    "effecttsgo(global-random)": 1,
+    "effecttsgo(global-timers)": 1,
+    "effecttsgo(node-builtin-import)": 2
+  },
+  "test/pass-store.ts": {
+    "effecttsgo(node-builtin-import)": 3
+  },
+  "test/password-login.test.ts": {
+    "effecttsgo(global-date)": 8,
+    "effecttsgo(global-timers)": 1,
+    "effecttsgo(node-builtin-import)": 3,
+    "typescript(no-non-null-assertion)": 2
+  },
+  "test/pi-approvals.test.ts": {
+    "effecttsgo(node-builtin-import)": 2,
+    "typescript(consistent-type-assertions)": 1,
+    "typescript(no-non-null-assertion)": 10
+  },
+  "test/pi-guardrails.test.ts": {
+    "effecttsgo(node-builtin-import)": 2,
+    "typescript(consistent-type-assertions)": 1
+  },
+  "test/run-sudo.test.ts": {
+    "effecttsgo(node-builtin-import)": 2,
+    "typescript(consistent-type-assertions)": 1
+  },
+  "test/sshd.ts": {
+    "effecttsgo(global-timers)": 1,
+    "effecttsgo(node-builtin-import)": 3
+  },
+  "test/stable-node-path.test.ts": {
+    "effecttsgo(node-builtin-import)": 2
+  },
+  "test/stdio-server.ts": {
+    "typescript(consistent-type-assertions)": 1
+  },
+  "test/stdio.test.ts": {
+    "effecttsgo(global-date)": 2,
+    "effecttsgo(global-timers)": 5,
+    "effecttsgo(node-builtin-import)": 3,
+    "typescript(consistent-type-assertions)": 2,
+    "typescript(no-non-null-assertion)": 3,
+    "typescript(no-unsafe-assignment)": 1
+  },
+  "test/tools.test.ts": {
+    "effecttsgo(node-builtin-import)": 2,
+    "effecttsgo(process-env)": 1,
+    "typescript(consistent-type-assertions)": 18,
+    "typescript(no-non-null-assertion)": 7,
+    "typescript(no-unsafe-assignment)": 3
+  },
+  "test/transfer-sudo.test.ts": {
+    "effecttsgo(global-timers)": 1,
+    "effecttsgo(node-builtin-import)": 4
+  },
+  "test/transfer.test.ts": {
+    "effecttsgo(global-timers)": 3,
+    "effecttsgo(node-builtin-import)": 5,
+    "typescript(no-non-null-assertion)": 3
+  }
+}

@@ -1,0 +1,32 @@
+import { describe, expect, test } from "vitest";
+import { compare, countFindings, shrink } from "../scripts/lint.ts";
+
+const rule = "typescript(no-non-null-assertion)";
+
+describe("lint baseline", () => {
+  test("findings are counted per file and rule", () => {
+    const diagnostics = [
+      { filename: "src/a.ts", code: rule },
+      { filename: "src/a.ts", code: rule },
+      { filename: "src/b.ts", code: rule },
+    ];
+    expect(countFindings(diagnostics)).toEqual({ "src/a.ts": { [rule]: 2 }, "src/b.ts": { [rule]: 1 } });
+  });
+
+  test("a new finding, in a new file or above a file's baseline, fails", () => {
+    const { rose } = compare({ "src/a.ts": { [rule]: 3 }, "src/new.ts": { [rule]: 1 } }, { "src/a.ts": { [rule]: 2 } });
+    expect(rose).toEqual([`src/a.ts: ${rule}: 3 (baseline 2)`, `src/new.ts: ${rule}: 1 (baseline 0)`]);
+  });
+
+  test("a fixed finding is reported, so the baseline is lowered with the fix", () => {
+    const { rose, fell } = compare({}, { "src/a.ts": { [rule]: 1 } });
+    expect(rose).toEqual([]);
+    expect(fell).toEqual([`src/a.ts: ${rule}: 0 (baseline 1)`]);
+  });
+
+  test("the update lowers entries and drops cleared ones, but never raises or adds one", () => {
+    const baseline = { "src/a.ts": { [rule]: 2 }, "src/b.ts": { [rule]: 1 } };
+    const current = { "src/a.ts": { [rule]: 5 }, "src/new.ts": { [rule]: 1 } };
+    expect(shrink(baseline, current)).toEqual({ "src/a.ts": { [rule]: 2 } });
+  });
+});
