@@ -666,7 +666,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
             yield* Effect.promise(() => rm(socket, { force: true }));
             const why = result.timedOut ? "ssh -O forward timed out" : sshReason(result.stderr) || `ssh exited with ${result.code}`;
             return yield* new ToolError({
-              message: `Could not add the forward to ${remote.host}:${remote.port} on the Connection to '${host}': ${why}`,
+              message: `Could not add the forward to ${remote.host}:${remote.port} on the Connection to '${host}': ${why.replace(/\.$/, "")}. Nothing was sent.`,
             });
           }
           connection.forwards.set(key, socket);

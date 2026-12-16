@@ -214,7 +214,8 @@ describe("timeout and abort", () => {
     const result = await f.callTool("api_write", { profile: "app", method: "POST", path: "/slow", body: "{}" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      "The request to API profile 'app' timed out after 1 s. The API may still have applied the change; check before repeating it.",
+      `The request to API profile 'app' (http://localhost:${api.port}, as seen from 'example-host-4') timed out after 1 s. ` +
+        "The API may still have applied the change; check before repeating it.",
     );
     await expect.poll(() => api.aborted.map((r) => r.url)).toEqual(["/slow"]);
   });
@@ -225,7 +226,8 @@ describe("timeout and abort", () => {
     const result = await f.callTool("api_write", { profile: "app", method: "DELETE", path: "/users/7" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      "The request to API profile 'app' failed: socket hang up. The API may still have applied the change; check before repeating it.",
+      `The request to API profile 'app' (http://localhost:${api.port}, as seen from 'example-host-4') failed: socket hang up. ` +
+        "The API may still have applied the change; check before repeating it.",
     );
   });
 

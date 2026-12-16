@@ -212,7 +212,9 @@ describe("a failed token request", () => {
     server.token = () => {};
     const { f } = await start({ fixture: { apiTimeoutMs: 1_000 } });
     const result = await f.callTool("api_get", { profile: "kc", path: "/a" });
-    expect(textOf(result)).toBe("The token request to API profile 'kc' timed out after 1 s.");
+    expect(textOf(result)).toBe(
+      `The token request to API profile 'kc' (http://localhost:${server.port}, as seen from 'example-host-4') timed out after 1 s.`,
+    );
     await expect.poll(() => server.aborted.map((r) => r.url)).toEqual([TOKEN_PATH]);
     expect(apiRequests()).toEqual([]);
   });
