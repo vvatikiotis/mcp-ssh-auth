@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Schema, SchemaIssue } from "effect";
@@ -297,6 +297,18 @@ test("when only the approval extension cannot be written, says the guardrails ru
   expect(await installed()).toEqual(await shipped());
   expect(await tempFiles()).toEqual([]);
   expect(await readFile(join(extension, "keep"), "utf8")).toBe("x");
+});
+
+test("installs the approval extension with the shipped file's text and permission bits", async () => {
+  const copy = await copyRepo(join(home, "repo"));
+  const shippedFile = join(copy, "harness", "pi", "ssh-secrets-mcp-approvals.ts");
+  await chmod(shippedFile, 0o640);
+  const result = install({}, copy);
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  const extension = join(extensions(), "ssh-secrets-mcp-approvals.ts");
+  expect(await readFile(extension, "utf8")).toBe(await readFile(shippedFile, "utf8"));
+  expect((await stat(extension)).mode & 0o777).toBe(0o640);
 });
 
 test.each([

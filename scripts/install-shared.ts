@@ -1,5 +1,5 @@
 /** What both harness installers share: JSON values, refusals, reading the config file's `pass` keys, safe writes. */
-import { copyFile, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join, normalize } from "node:path";
 import { parse } from "yaml";
 import { checkPassKeyPaths, unknownConfigKey } from "../src/config.ts";
@@ -71,10 +71,25 @@ function shippedRefusal(repo: string, file: string, problem: string, cause?: unk
   );
 }
 
-/** The text of `file`, a path relative to `repo` of a file this repository ships; refuses when it cannot be read. */
-export async function readShipped(repo: string, file: string): Promise<string> {
+/** A file this repository ships, as read: its text and its permission bits (`mode & 0o777`). */
+export interface ShippedFile {
+  readonly text: string;
+  readonly mode: number;
+}
+
+/**
+ * The text and permission bits of `file`, a path relative to `repo` of a file this repository ships, both from one
+ * open of it; refuses when it cannot be read.
+ */
+export async function readShipped(repo: string, file: string): Promise<ShippedFile> {
   try {
-    return await readFile(join(repo, file), "utf8");
+    const handle = await open(join(repo, file));
+    try {
+      const { mode } = await handle.stat();
+      return { text: await handle.readFile("utf8"), mode: mode & 0o777 };
+    } finally {
+      await handle.close();
+    }
   } catch (e) {
     throw shippedRefusal(repo, file, `cannot be read (${errorCode(e) ?? "no error code"})`, e);
   }
@@ -82,7 +97,7 @@ export async function readShipped(repo: string, file: string): Promise<string> {
 
 /** The JSON object in `file`, a shipped file (see `readShipped`); refuses when it cannot be read or is not one. */
 export async function readShippedObject(repo: string, file: string): Promise<JsonObject> {
-  const json = parseJson(await readShipped(repo, file));
+  const json = parseJson((await readShipped(repo, file)).text);
   if (json === undefined) throw shippedRefusal(repo, file, "not valid JSON");
   if (!isObject(json)) throw shippedRefusal(repo, file, "not a JSON object");
   return json;
@@ -133,11 +148,15 @@ async function replaceAtomically(file: string, fill: (temp: string) => Promise<v
   }
 }
 
-/** Writes `text` to `file` atomically (see `replaceAtomically`). */
-export const writeAtomically = (file: string, text: string) => replaceAtomically(file, (temp) => writeFile(temp, text));
-
-/** Copies `from` to `to` atomically (see `replaceAtomically`). */
-export const copyAtomically = (from: string, to: string) => replaceAtomically(to, (temp) => copyFile(from, temp));
+/**
+ * Writes `text` to `file` atomically (see `replaceAtomically`). With `mode`, `file` gets those permission bits,
+ * whatever the umask; without it, the umask sets them.
+ */
+export const writeAtomically = (file: string, text: string, mode?: number) =>
+  replaceAtomically(file, async (temp) => {
+    await writeFile(temp, text);
+    if (mode !== undefined) await chmod(temp, mode);
+  });
 
 /**
  * The node to put in the registration command: `execPath`, unless it is a versioned Homebrew path

@@ -13,7 +13,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   backUp,
-  copyAtomically,
   createFolder,
   InstallError,
   isObject,
@@ -25,6 +24,7 @@ import {
   readPassKeys,
   readShipped,
   readShippedObject,
+  type ShippedFile,
   stableNodePath,
   writeAtomically,
 } from "./install-shared.ts";
@@ -127,10 +127,13 @@ function check(file: string, settings: JsonObject) {
 /** The installer wrote guardrails.json but not the approval extension: the Operator gets `message`, as it is. */
 class PartlyInstalled extends Error {}
 
-/** Copies the approval extension into `extensions`, last; when that fails, says what is installed and what is not. */
-async function installExtension(extensions: string, guardrails: string) {
+/**
+ * Writes `extension`, the shipped approval extension as read before anything was written, into `extensions`, last;
+ * when that fails, says what is installed and what is not.
+ */
+async function installExtension(extensions: string, guardrails: string, extension: ShippedFile) {
   try {
-    await copyAtomically(join(repo, shippedDir, EXTENSION), join(extensions, EXTENSION));
+    await writeAtomically(join(extensions, EXTENSION), extension.text, extension.mode);
   } catch (e) {
     if (!(e instanceof InstallError)) throw e;
     throw new PartlyInstalled(
@@ -149,7 +152,7 @@ async function main() {
   const extensions = join(agentDir(), "extensions");
   const keys = await readPassKeys(join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"));
   const raw = await readShippedObject(repo, join(shippedDir, "guardrails.json"));
-  await readShipped(repo, join(shippedDir, EXTENSION));
+  const extension = await readShipped(repo, join(shippedDir, EXTENSION));
   const shipped = withLocalPaths(raw, keys, process.env["PI_CODING_AGENT_DIR"]);
   const target = join(extensions, "guardrails.json");
   const current = await readIfExists(target);
@@ -158,7 +161,7 @@ async function main() {
   await createFolder(extensions);
   await backUp(target, current);
   await writeAtomically(target, `${JSON.stringify(merged, null, 2)}\n`);
-  await installExtension(extensions, target);
+  await installExtension(extensions, target, extension);
   console.log(`Installed the ssh-secrets-mcp approval extension and guardrails rules in ${extensions}.`);
   console.log("Install the guardrails package, if pi does not have it yet (once):");
   console.log("  pi install npm:@aliou/pi-guardrails");
