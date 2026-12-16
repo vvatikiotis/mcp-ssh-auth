@@ -1,10 +1,10 @@
 # macOS checks
 
-The checks that only a Mac can run, as steps for the Operator: the release check (`SPEC.md`, "Release check: harness setup") and the macOS checks (`SPEC.md`, "macOS verification"). `SPEC.md` is the authority on what must happen; this file says how to try it. Each check has an id (`R…` for the release check, `M…` for the macOS checks). Both passed on 2026-12-15: the release check in #19, the macOS checks in #20.
+The checks that only a Mac can run, as steps for the Operator: the release check (`SPEC.md`, "Release check: harness setup") and the macOS checks (`SPEC.md`, "macOS verification"). `SPEC.md` is the authority on what must happen; this file says how to try it. Each check has an id (`R…` for the release check, `M…` for the macOS checks). Both passed on 2026-12-15: the release check in #19, the macOS checks in #20. Since then the shipped settings (the locks on `/opt/homebrew` and `/usr/local` removed) and, in #59, the installers and the pi approval extension have changed, so the release check runs again before the next release.
 
 When to run them:
 
-- The release check, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`), with that change, before the next release (`SPEC.md`). Run it on the change's branch, and post the results as a comment on its PR. A new version of Claude Code or pi alone does not call for it.
+- The release check, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`), with that change, before the next release (`SPEC.md`). Run it on the change's branch, and post the results as a comment on its PR. If that PR was merged before the check ran, run it on `main` and post the results on the merged PR. A new version of Claude Code or pi alone does not call for it.
 - The macOS checks, when you choose: `SPEC.md` sets no time for running them again.
 
 Run them in this order: the setup, then the macOS checks (which show that the MCP server works on the Mac), then the release check (which needs open Connections). For the release check alone: the setup, the test API of M9 (for an API forward socket), then the release check. Record each result in the template at the end.
@@ -274,7 +274,7 @@ Host test-pw
 with `ServerAliveInterval 30` in `~/.ssh/conf.d/pw-extra.inc` (not `.conf`, which the first `Include` line would take in for every Host). Restart the harness.
 
 - [ ] M7a. Debug lines. `/usr/bin/ssh -vvv -G test-key 2>&1 >/dev/null | grep -E 'Reading configuration data|Including file'` prints `debug1: Reading configuration data /Users/<you>/.ssh/config`, and a line `debug3: /Users/<you>/.ssh/config line <n>: Including file /Users/<you>/.ssh/conf.d/<file> depth 0` for each included file, with ` (parse only)` on the one inside `test-pw`'s block. Record the lines as printed.
-- [ ] M7b. Accepted globs. `ssh_hosts` shows no problem for any Host, reports `test-key` and `test-pc` as key-only (their `IdentityFile` comes from an included file), and `ssh_connect` to `test-key` succeeds.
+- [ ] M7b. Accepted globs. `ssh_hosts` shows no problem for any Host, reports `test-key` and `test-pc` as `login_method: "key-only"` with a `login_note` (their `IdentityFile` comes from an included file), `test-pw` and `test-jump` as `keys then password` with no `login_note`, and `ssh_connect` to `test-key` succeeds.
 - [ ] M7c. `~` and `$HOME`. Find out which folder macOS's ssh expands a relative `Include` under:
 
   ```sh
@@ -459,7 +459,7 @@ Meanwhile:
 - [ ] `ssh_run_sudo(host: "test-pw", command: "id")` shows the extension's prompt with the arguments, offering only allow once and deny. This also shows that the extension matches pi's names for the MCP server's tools.
 - [ ] `ssh_connect` shows allow once, allow for this session, and deny.
 - [ ] `ssh_connect_root` (on any Host) shows only allow once and deny, under the warning "ROOT LOGIN: every ssh_run on this Connection runs as root without a prompt."
-- [ ] In print mode, `pi -p "Call ssh_run_sudo on test-pw with the command id"` is blocked, with no prompt.
+- [ ] In print mode, `pi -p "Call ssh_run_sudo on test-pw with the command id"` is blocked, with no prompt, and the reason reads "ssh_run_sudo needs the Operator's approval, and pi has no UI to ask for it, so it was blocked. Only a pi session with a UI can approve it".
 
 ### R8. pi: its extensions and settings
 
