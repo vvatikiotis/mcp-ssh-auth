@@ -606,7 +606,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       let login: LoginMethod = resolved.keyOnly ? "key-only" : "keys";
       let entry: string | undefined;
       if (!resolved.keyOnly) {
-        const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser);
+        const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser).pipe(
+          Effect.mapError((e) => new ToolError({ message: `${e.message} Not connecting.` })),
+        );
         if (entries.length > 1) {
           return yield* new ToolError({
             message: `The pass entry of '${host}' as '${loginUser}' is ambiguous: ${entries.join(", ")}. Not connecting: the Operator keeps one of them.`,
@@ -689,7 +691,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   /** The sudo password of the Login user: the first line of their only `pass` entry. */
   const sudoPassword = (host: string, loginUser: string) =>
     Effect.gen(function* () {
-      const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser);
+      const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser).pipe(
+        Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was run.` })),
+      );
       const [only] = entries;
       if (only === undefined) {
         return yield* new ToolError({

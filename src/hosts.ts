@@ -12,7 +12,7 @@ export interface HostsOptions {
 
 /**
  * One entry of the `ssh_hosts` result. Field names are what the agent sees, in this order. An alias that cannot be
- * connected to has a `problem`, and only the fields known before it.
+ * connected to, or whose `pass` entry cannot be looked up, has a `problem`, and only the fields known before it.
  */
 export interface HostListing {
   readonly host: string;
@@ -41,7 +41,13 @@ const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<H
       const problem = `~/.ssh/config sets no User for '${entry.alias}'. ssh_connect will refuse it rather than log in as the local username.`;
       return { ...base, ...host.route, ...tail, problem };
     }
-    const entries = yield* findPassEntries(options.passStore, entry.alias, host.loginUser);
+    const found = yield* Effect.result(findPassEntries(options.passStore, entry.alias, host.loginUser));
+    if (found._tag === "Failure") {
+      const problem = `${found.failure.message} ssh_connect (unless the Host is key-only) and the sudo tools will fail rather than act as if there were none.`;
+      const loginMethod = host.keyOnly ? { login_method: "key-only" as const } : {};
+      return { ...base, login_user: host.loginUser, ...host.route, ...tail, ...loginMethod, problem };
+    }
+    const entries = found.success;
     // Listed only when ambiguous: the login method already says whether there is one.
     const passEntry = entries.length > 1 ? { pass_entry: "ambiguous" as const, pass_entries: entries } : {};
     return {

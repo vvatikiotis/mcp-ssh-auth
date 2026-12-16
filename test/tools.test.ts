@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { type Fixture, startFixture, textOf } from "./fixture.ts";
+import { type Fixture, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 
 /** The account's home folder (from the passwd entry) as `userInfo` reports it: the real one unless a test sets it. */
 const account = vi.hoisted(() => ({ homedir: undefined as string | undefined }));
@@ -245,6 +245,53 @@ describe("ssh_hosts", () => {
     });
     const [exampleHost2] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
     expect(exampleHost2).toMatchObject({ pass_entry: "ambiguous", pass_entries: ["example-host-2/example-user", "work/example-host-2/example-user"] });
+  });
+
+  test.skipIf(runsAsRoot)("a pass store that cannot be read is reported in each Host's entry; every entry still returns", async () => {
+    fixture = await startFixture({
+      config: "hosts:\n  example-host-2: { sudo: true }\n  example-host: { sudo: false }\n  nouser: { sudo: false }\n",
+      sshConfig: `${sshConfig}\nHost nouser\n  HostName 192.0.2.14\n`,
+      passEntries: ["example-user/example-host-2/example-user"],
+    });
+    await chmod(fixture.passStore, 0o000);
+    const cannotLookUp = (host: string, user: string) =>
+      `The pass store '${fixture?.passStore}' cannot be read (EACCES), so the pass entry of '${host}' as '${user}' cannot be looked up. ` +
+      "ssh_connect (unless the Host is key-only) and the sudo tools will fail rather than act as if there were none.";
+    expect(await hostsOf(fixture)).toEqual([
+      {
+        host: "example-host-2",
+        login_user: "example-user",
+        address: "192.0.2.10:22",
+        sudo_allowed: true,
+        connection_open: false,
+        problem: cannotLookUp("example-host-2", "example-user"),
+      },
+      {
+        host: "example-host",
+        login_user: "admin",
+        address: "example-host.example.test:2222",
+        via: "bastion",
+        sudo_allowed: false,
+        connection_open: false,
+        login_method: "key-only",
+        problem: cannotLookUp("example-host", "admin"),
+      },
+      {
+        host: "nouser",
+        address: "192.0.2.14:22",
+        sudo_allowed: false,
+        connection_open: false,
+        problem: "~/.ssh/config sets no User for 'nouser'. ssh_connect will refuse it rather than log in as the local username.",
+      },
+    ]);
+  });
+
+  test("a pass store folder that does not exist holds no entries: every Host is key-only, with no problem", async () => {
+    fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: true }\n", sshConfig });
+    await rm(fixture.passStore, { recursive: true });
+    expect(await hostsOf(fixture)).toEqual([
+      { host: "example-host-2", login_user: "example-user", address: "192.0.2.10:22", sudo_allowed: true, login_method: "key-only", connection_open: false },
+    ]);
   });
 });
 

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { sudoCommand } from "../src/shell.ts";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
-import { type Fixture, startFixture, textOf } from "./fixture.ts";
+import { type Fixture, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startPassStore, type TestPassStore } from "./pass-store.ts";
 
 /** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
@@ -139,6 +139,19 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     );
     expect(await pass.runs()).toEqual([]);
     expect(await remoteFileExists(f, "dkey", "/tmp/no-entry-ran")).toBe(false);
+  });
+
+  test.skipIf(runsAsRoot)("a pass store that cannot be read fails naming the store and the error code, without running", async () => {
+    const { f, pass } = await startKeyuser(`${PWUSER_PASSWORD}\n`);
+    await connect(f, "dkey");
+    await chmod(f.passStore, 0o000);
+    const result = await f.callTool("ssh_run_sudo", { host: "dkey", command: "touch /tmp/unreadable-store-ran" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `The pass store '${f.passStore}' cannot be read (EACCES), so the pass entry of 'dkey' as 'keyuser' cannot be looked up. Nothing was run.`,
+    );
+    expect(await pass.runs()).toEqual([]);
+    expect(await remoteFileExists(f, "dkey", "/tmp/unreadable-store-ran")).toBe(false);
   });
 
   test("two matching pass entries fail with 'ambiguous', listing them, without reading either", async () => {
