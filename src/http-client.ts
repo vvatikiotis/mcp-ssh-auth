@@ -42,8 +42,28 @@ export interface HttpResponse {
   readonly truncated: boolean;
 }
 
-/** The request did not get a whole response. `timedOut`: it took longer than `timeoutMs`. */
-export class HttpError extends Data.TaggedError("HttpError")<{ readonly message: string; readonly timedOut: boolean }> {}
+/**
+ * The request did not get a whole response. `timedOut`: it took longer than `timeoutMs`. `untrustedIssuer`: the
+ * certificate failed verification because no trusted CA signed it; `message` is then OpenSSL's reason without the hint
+ * Node adds after it.
+ */
+export class HttpError extends Data.TaggedError("HttpError")<{
+  readonly message: string;
+  readonly timedOut: boolean;
+  readonly untrustedIssuer: boolean;
+}> {}
+
+/** OpenSSL's verification errors for a certificate that no trusted CA signed. */
+const UNTRUSTED_ISSUER_CODES: ReadonlySet<string> = new Set([
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+]);
+
+/** Whether a request error is one of UNTRUSTED_ISSUER_CODES. */
+const isUntrustedIssuer = (e: Error) => "code" in e && typeof e.code === "string" && UNTRUSTED_ISSUER_CODES.has(e.code);
 
 /** Send one request; interrupting the Effect (the tool call was aborted) cancels it. */
 export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpError> =>
@@ -56,7 +76,8 @@ export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpErro
       clearTimeout(timer);
       resume(effect);
     };
-    const fail = (message: string, timedOut = false) => settle(Effect.fail(new HttpError({ message, timedOut })));
+    const fail = (message: string, timedOut = false, untrustedIssuer = false) =>
+      settle(Effect.fail(new HttpError({ message, timedOut, untrustedIssuer })));
     const options = {
       socketPath: req.socketPath,
       method: req.method,
@@ -106,7 +127,10 @@ export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpErro
       fail(`no complete response within ${req.timeoutMs / 1000} s`, true);
       client.destroy();
     }, req.timeoutMs);
-    client.on("error", (e) => fail(e.message));
+    client.on("error", (e) => {
+      if (isUntrustedIssuer(e)) fail(e.message.split(";")[0] ?? e.message, false, true);
+      else fail(e.message);
+    });
     client.end(req.body);
     return Effect.sync(() => {
       settled = true;

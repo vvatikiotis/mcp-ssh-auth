@@ -121,30 +121,38 @@ describe("api_get on an https API profile", () => {
   });
 });
 
+/** What a certificate error says when the issuer is not trusted; Node's own hint (`--use-system-ca`) never shows. */
+const CA_ADVICE = "unable to verify the first certificate. Trust the CA in the system store, or set ca_file in the profile.";
+
 describe("a certificate that fails verification", () => {
   test.each([
     {
       name: "one signed by a CA the profile does not trust",
       api: () => profile("app", `https://localhost:${good.port}`),
       reason: "unable to verify the first certificate",
+      advice: true,
     },
     {
       name: "an expired one",
       api: () => profile("app", `https://localhost:${expired.port}`, "ca.pem"),
       reason: "certificate has expired",
+      advice: false,
     },
     {
       name: "one for another host name",
       api: () => profile("app", `https://127.0.0.1:${good.port}`, "ca.pem"),
       reason: "does not match certificate's altnames",
+      advice: false,
     },
-  ])("$name fails the call naming the reason, and no Credential is sent", async ({ api, reason }) => {
+  ])("$name fails the call naming the reason, and no Credential is sent", async ({ api, reason, advice }) => {
     const { f } = await start(api());
 
     const result = await f.callTool("api_get", { profile: "app", path: "/users" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(/^The request to API profile 'app' \(https:\/\/\S+, as seen from 'example-host-4'\) failed: /);
     expect(textOf(result)).toContain(reason);
+    expect(textOf(result).endsWith(CA_ADVICE)).toBe(advice);
+    expect(textOf(result)).not.toContain("--use-system-ca");
     expect(textOf(result)).not.toContain(CREDENTIAL);
     expect(good.seen).toEqual([]);
     expect(expired.seen).toEqual([]);

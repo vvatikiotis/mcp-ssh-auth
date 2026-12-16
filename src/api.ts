@@ -156,6 +156,9 @@ const portOf = (url: URL) => (url.port === "" ? (url.protocol === "https:" ? 443
 let cachedSystemCAs: ReadonlyArray<string> | undefined;
 const systemCAs = () => (cachedSystemCAs ??= [...new Set([...getCACertificates("default"), ...getCACertificates("system")])]);
 
+/** Added to a certificate error when no trusted CA signed the certificate: what the Operator can change. */
+const UNTRUSTED_ISSUER_ADVICE = "Trust the CA in the system store, or set ca_file in the profile.";
+
 /** For an https base URL: verify the certificate against its host name, with the system's CAs plus `ca_file`. */
 const tlsFor = (profile: ApiProfile): TlsOptions | undefined =>
   profile.baseUrl.protocol !== "https:"
@@ -217,7 +220,8 @@ export const makeApi = (options: ApiOptions): Api => {
       return `The Connection to '${profile.host}' vanished; ${what} to API profile '${profile.name}' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection.`;
     }
     const to = `${capitalize(what)} to API profile '${profile.name}' (${profile.baseUrlAsWritten}, as seen from '${profile.host}')`;
-    return error.timedOut ? `${to} timed out after ${options.requestTimeoutMs / 1000} s.` : `${to} failed: ${error.message}`;
+    if (error.timedOut) return `${to} timed out after ${options.requestTimeoutMs / 1000} s.`;
+    return error.untrustedIssuer ? `${to} failed: ${error.message}. ${UNTRUSTED_ISSUER_ADVICE}` : `${to} failed: ${error.message}`;
   };
 
   /** Send one request through the forward, to `path` on the profile's `base_url`. */
