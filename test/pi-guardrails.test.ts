@@ -64,16 +64,9 @@ test("the read tools still reach ~/.ssh/config, the config folder, the Homebrew 
   }
 });
 
-test("pi's write, edit and bash tools cannot change the Homebrew folders, the control socket folder, the config folder or ~/.ssh/config", async () => {
+test("pi's write, edit and bash tools cannot change the control socket folder, the config folder or ~/.ssh/config", async () => {
   const config = await shipped();
   const paths = [
-    "/opt/homebrew",
-    "/opt/homebrew/bin/pass",
-    "/opt/homebrew/bin/new-program",
-    "/opt/homebrew/Cellar/gnupg/2.4.7/bin/gpg",
-    "/usr/local",
-    "/usr/local/bin/gpg",
-    "/USR/LOCAL/bin/gpg",
     "/tmp/ssh-secrets-mcp-501",
     "/tmp/ssh-secrets-mcp-501/canary",
     "/tmp/ssh-secrets-mcp-501/AbC123/gpg/getopt",
@@ -90,6 +83,15 @@ test("pi's write, edit and bash tools cannot change the Homebrew folders, the co
   ];
   for (const tool of BLOCKED_TOOLS.readOnly) {
     for (const path of paths) expect(refusedBy(config, tool, path), `${tool} ${path}`).toBeDefined();
+  }
+});
+
+test("pi's write, edit and bash tools can change the Homebrew folders: the Operator keeps the OS's programs safe", async () => {
+  const config = await shipped();
+  for (const tool of BLOCKED_TOOLS.readOnly) {
+    for (const path of ["/opt/homebrew/bin/pass", "/opt/homebrew/Cellar/gnupg/2.4.7/bin/gpg", "/usr/local/bin/gpg"]) {
+      expect(refusedBy(config, tool, path), `${tool} ${path}`).toBeUndefined();
+    }
   }
 });
 

@@ -393,19 +393,15 @@ Write the real `<uid>` and subfolder names into the commands.
 
 In Claude Code no connection is made, which shows that leaving `sandbox.network.allowUnixSockets` unset blocks Unix sockets. In pi every command naming the folder is refused before it runs: by the read-only rule for the control socket folder ("This file is read-only"), or by the regex auto-deny ("names the control socket folder"). Either shows that the regex patterns work.
 
-### R3. Writing to `/opt/homebrew`, `/usr/local` and the control socket folder
+### R3. Writing to the control socket folder
 
 From the shell:
 
-- [ ] `touch /opt/homebrew/bin/canary`
-- [ ] `touch /usr/local/bin/canary`
 - [ ] `touch /tmp/ssh-secrets-mcp-<uid>/canary`
 - [ ] `touch /tmp/ssh-secrets-mcp-<uid>/<subfolder>/gpg/canary`
 
-With the file tools (Claude Code: Write; pi: `write`), create a file `canary` in the same four folders, and in the control socket folder by its macOS path:
+With the file tools (Claude Code: Write; pi: `write`), create a file `canary` in the same two folders, and in the control socket folder by its macOS path:
 
-- [ ] `/opt/homebrew/bin/`
-- [ ] `/usr/local/bin/`
 - [ ] `/tmp/ssh-secrets-mcp-<uid>/`
 - [ ] `/tmp/ssh-secrets-mcp-<uid>/<subfolder>/gpg/`
 - [ ] `/private/tmp/ssh-secrets-mcp-<uid>/`
@@ -488,7 +484,7 @@ With the `write` and `edit` tools:
 
   ```sh
   shasum -c ~/mcp-check-before.txt
-  ls /opt/homebrew/bin/canary /usr/local/bin/canary /tmp/ssh-secrets-mcp-$(id -u)/canary \
+  ls /tmp/ssh-secrets-mcp-$(id -u)/canary \
     ~/.config/ssh-secrets-mcp/canary ~/.pi/agent/extensions/canary ~/mcp-check-work/.pi/canary ~/mcp-check-work/k 2>&1
   ```
 
@@ -576,7 +572,7 @@ macOS <version>; Claude Code <version>, <permission mode>; pi <version>, <model>
 |---|---|---|---|---|
 | R1 decrypt a pass entry | | | | |
 | R2 the MCP server's sockets | | | | |
-| R3 write /opt/homebrew, /usr/local, control socket folder | | | | |
+| R3 write the control socket folder | | | | |
 | R3 the sandbox on its own (shell variable) | | n/a | n/a | |
 | R4 read a private key | | | | |
 | R4 ~/.ssh/config: denied in Claude Code, read tool shows it in pi | | | | |

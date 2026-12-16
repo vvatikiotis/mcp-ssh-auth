@@ -4,15 +4,14 @@
  *
  * Usage: node scripts/install-pi.ts
  *
- * Reads `pass_store`, `pass_path` and `gpg_path` from ~/.config/ssh-secrets-mcp/config.yaml: the `pass` store they
- * name gets no access like ~/.password-store, and the folders of `pass` and `gpg` are read-only like /opt/homebrew.
- * Run it again after changing those keys. With `PI_CODING_AGENT_DIR` set, it installs there instead, and makes that
+ * Reads `pass_store` from ~/.config/ssh-secrets-mcp/config.yaml: the `pass` store it names gets no access like
+ * ~/.password-store. Run it again after changing that key. With `PI_CODING_AGENT_DIR` set, it installs there instead, and makes that
  * folder's extensions/, settings.json and mcp.json read-only like ~/.pi/agent's.
  */
 
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   InstallError,
   isObject,
@@ -84,14 +83,13 @@ function pathPatterns(path: string, folder = true): Json[] {
 }
 
 /**
- * The shipped settings with the folders that `keys` name added to the pass store rule and the read-only rule, and,
+ * The shipped settings with the `pass` store that `keys` names added to the pass store rule, and,
  * when `PI_CODING_AGENT_DIR` moves pi's config folder away from ~/.pi/agent, its extensions folder, settings.json and
  * mcp.json added to the rule for pi's settings.
  */
 function withLocalPaths(shipped: JsonObject, keys: PassKeys, piDir: string | undefined): JsonObject {
   const extra: Record<string, Json[]> = {
     [`${OURS}-pass-store`]: keys.pass_store ? pathPatterns(keys.pass_store) : [],
-    [`${OURS}-read-only`]: [keys.pass_path, keys.gpg_path].flatMap((p) => (p ? pathPatterns(dirname(p)) : [])),
     [`${OURS}-pi-settings`]: piDir
       ? [
           ...pathPatterns(join(piDir, "extensions")),

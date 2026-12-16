@@ -12,15 +12,17 @@ The shipped pi setup (SPEC.md, "Harness setup" and "Tools and default approvals"
   The `_sudo` tools and `ssh_connect_root` offer only allow once and deny, and the `ssh_connect_root` prompt starts with "ROOT LOGIN: every ssh_run on this Connection runs as root without a prompt." Tools marked "allow" run without a prompt. Any of the MCP server's tools that this extension does not know prompts like an "ask" tool. Without a UI to ask (print or JSON mode), every "ask" tool is blocked.
 - `guardrails.json`, rules for the guardrails package (`@aliou/pi-guardrails`), merged into `~/.pi/agent/extensions/guardrails.json`:
   - `noAccess` (all of pi's tools, `bash` included) for `~/.password-store`, `~/.gnupg` and `~/.ssh`, except `~/.ssh/config`;
-  - `readOnly` (`write`, `edit` and `bash`) for `/opt/homebrew`, `/usr/local`, the control socket folder (`/tmp/ssh-secrets-mcp-<uid>`, also under macOS's `/private/tmp`), `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`;
+  - `readOnly` (`write`, `edit` and `bash`) for the control socket folder (`/tmp/ssh-secrets-mcp-<uid>`, also under macOS's `/private/tmp`), `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`;
   - `readOnly` for `~/.pi/agent/extensions/` (the approval extension and `guardrails.json`), `~/.pi/agent/settings.json`, `~/.pi/agent/mcp.json` and every `.pi/` folder under the working directory, so the agent cannot switch off the approval prompts or the rules, or override a rule by its id from a project's `.pi/extensions/guardrails.json`. Change them by hand. In a pi session started inside one of these folders, `bash` commands naming files there are refused;
   - `permissionGate.autoDenyPatterns` that refuse `bash` commands that run `pass`, decrypt with `gpg`, or match the regex `ssh-secrets-mcp-[0-9]` (the control socket folder, also under macOS's `/private/tmp`).
 
-  The file rules are case-insensitive regexes, so `~/.SSH/id_ed25519` (the same file on macOS) and dot files such as `~/.password-store/.git/config` match too. The `~/.password-store`, `~/.gnupg`, `~/.ssh` and `~/.config/ssh-secrets-mcp` rules also match a `$HOME/...` word that guardrails cannot expand. Every rule sets `onlyIfExists: false`, so a new file in `/opt/homebrew/bin` is refused too, and `respectCwd: false`, so the rules hold when pi runs in the home folder.
+  The file rules are case-insensitive regexes, so `~/.SSH/id_ed25519` (the same file on macOS) and dot files such as `~/.password-store/.git/config` match too. The `~/.password-store`, `~/.gnupg`, `~/.ssh` and `~/.config/ssh-secrets-mcp` rules also match a `$HOME/...` word that guardrails cannot expand. Every rule sets `onlyIfExists: false`, so a new file in `~/.config/ssh-secrets-mcp/` is refused too, and `respectCwd: false`, so the rules hold when pi runs in the home folder.
 
 guardrails `readOnly` does not tell a read from a write in `bash`: a `bash` command that names `~/.ssh/config` (`cat ~/.ssh/config`) is refused. pi's `read` tool reads it.
 
-Known gap: guardrails matches text. A script assembled at run time can still ask gpg-agent to decrypt, or replace `pass` or `gpg`.
+Known gap: guardrails matches text. A script assembled at run time can still ask gpg-agent to decrypt.
+
+Nothing locks `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path`: keeping the OS and its programs safe, `pass` and `gpg` included, is up to you (SPEC.md, "Threat model"). Running the installer again drops the rules for them that an earlier version installed.
 
 ## Install
 
@@ -29,12 +31,12 @@ Requires Node 22.18 or later (Node runs the TypeScript sources directly) and the
 Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP server accepts; [Operator-Guide.md](../../Operator-Guide.md) says what that takes, and what to do when the MCP server refuses a Host.
 
 1. Install the guardrails package, if pi does not have it yet: `pi install npm:@aliou/pi-guardrails`.
-2. Write `~/.config/ssh-secrets-mcp/config.yaml` first if you set `pass_store`, `pass_path` or `gpg_path`: the installer reads them.
+2. Write `~/.config/ssh-secrets-mcp/config.yaml` first if you set `pass_store`: the installer reads it.
 3. Run `pnpm setup:pi` (or `node scripts/install-pi.ts`) from this repository. It:
    - copies `ssh-secrets-mcp-approvals.ts` into `~/.pi/agent/extensions/`, replacing an earlier copy;
    - merges `guardrails.json` into `~/.pi/agent/extensions/guardrails.json`. Your other settings and rules stay. Rules whose `id`, and auto-deny patterns whose `description`, start with `ssh-secrets-mcp` are replaced by the shipped ones. `enabled`, `features.policies` and `features.permissionGate` are set to `true`;
    - keeps the previous `guardrails.json` as `guardrails.json.bak`;
-   - gives a `pass_store` from the config file no access, like `~/.password-store`, and makes the folders of `pass_path` and `gpg_path` read-only, like `/opt/homebrew`.
+   - gives a `pass_store` from the config file no access, like `~/.password-store`.
 
    It writes nothing, and says why, if the config file or `guardrails.json` cannot be parsed, if the config file has a key the MCP server does not know (a typo such as `pass_stor`, at the top level or in a Host entry), if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if `guardrails.json` has `permissionGate.allowedPatterns`. guardrails lets a command that matches an allowed pattern through before it checks the auto-deny patterns, and a pattern matches as a substring, so an allowed `git` would let `git status; pass show x` run.
 
@@ -48,6 +50,6 @@ Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP se
    pi keeps user-level MCP servers in `~/.pi/agent/mcp.json`. Run `pi mcp list` to check it.
 5. Restart pi, or run `/reload` in it.
 
-Run the installer again after changing `pass_store`, `pass_path` or `gpg_path`: it replaces the rules for the old paths.
+Run the installer again after changing `pass_store`: it replaces the rule for the old path.
 
-The release check in SPEC.md ("Release check: harness setup") passed on macOS with this setup on 2026-12-15. It runs again, in both harnesses, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`); the steps are in `docs/macos-checks.md`.
+The release check in SPEC.md ("Release check: harness setup") passed on macOS on 2026-12-15, with the setup from before the locks on `/opt/homebrew` and `/usr/local` were removed; it must pass again before the next release. It runs again, in both harnesses, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`); the steps are in `docs/macos-checks.md`.
