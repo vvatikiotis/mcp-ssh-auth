@@ -94,6 +94,15 @@ interface HeldToken {
   readonly expiresAt?: number;
 }
 
+/** The JSON in `text`, or undefined when it is not JSON. */
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
 /** The `expires_in` of a token response, in seconds, if it is a positive number. */
 const expiresIn = (value: unknown): number | undefined => {
   const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN;
@@ -270,12 +279,7 @@ export const makeApi = (options: ApiOptions): Api => {
         const shown = isBinary(response) ? "" : `\n${output.text}`;
         return yield* new ToolError({ message: `The token request to API profile '${profile.name}' failed: ${statusLine}${shown}` });
       }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(response.body.toString("utf8"));
-      } catch {
-        parsed = undefined;
-      }
+      const parsed = parseJson(response.body.toString("utf8"));
       const fields = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
       const token = fields.access_token;
       const unusable = (why: string) =>

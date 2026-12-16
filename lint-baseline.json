@@ -29,7 +29,6 @@
   "src/api.ts": {
     "effecttsgo(global-date-in-effect)": 2,
     "effecttsgo(node-builtin-import)": 1,
-    "effecttsgo(try-catch-in-effect-gen)": 1,
     "eslint(complexity)": 2,
     "typescript(consistent-type-assertions)": 1,
     "typescript(no-non-null-assertion)": 1

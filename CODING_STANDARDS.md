@@ -4,10 +4,11 @@ The rules to hold while writing and reviewing code in `src/`, `scripts/`, `harne
 
 ## Checks
 
-- `pnpm typecheck`: `tsc` with the strict options in `tsconfig.json`.
-- `pnpm lint`: type-aware oxlint with the Effect rules of `@effect/tsgo` (`.oxlintrc.json`). Each rule below names the lint rule that enforces it.
+- `pnpm typecheck`: the Effect build of `tsc` (`effect-tsgo tsc`) with the strict options in `tsconfig.json` and the Effect correctness rules of its `@effect/language-service` plugin. Every rule of the pinned `@effect/tsgo` is listed there as `error` or `off`; a rule that an upgrade adds runs at its own default until it is listed, so an upgrade lists its new rules. These rules have no baseline: the code passes all of them. Plain `tsc` does not run them.
+- `pnpm lint`: type-aware oxlint (`.oxlintrc.json`): the TypeScript rules (types, promises, switches, complexity) and, through `@effect/tsgo`, the global API rules and `node-builtin-import`.
+- Each rule below names the check that enforces it: `tsc` rules in camelCase as `tsconfig.json` lists them, oxlint rules in kebab-case.
 - The pre-commit hook (`scripts/git-hooks/pre-commit`, installed by `pnpm install`) runs both when a commit touches a `.ts` file, `.oxlintrc.json`, `lint-baseline.json`, `tsconfig.json` or `package.json`. They check the working tree, not only what is staged.
-- Older findings are counted per file and rule in `lint-baseline.json`, which only shrinks. A new finding fails `pnpm lint`; fix it, never add it to the baseline. A file you touch should leave review with fewer. When a fix lowers a count, `pnpm lint` fails until you run `pnpm lint --update` in the same commit.
+- Older oxlint findings are counted per file and rule in `lint-baseline.json`, which only shrinks. A new finding fails `pnpm lint`; fix it, never add it to the baseline. A file you touch should leave review with fewer. When a fix lowers a count, `pnpm lint` fails until you run `pnpm lint --update` in the same commit.
 - Never silence a rule with a disable comment.
 
 ## Credentials stay out of every result
@@ -29,21 +30,21 @@ Read every setting a run needs at its start, in its entry point (see "Global API
 
 An Effect is a description of work; one that is neither yielded nor returned does nothing.
 
-- Yield or return every Effect: `yield* eff`, never a bare `eff;` or `yield eff` (`floating-effect`, `missing-star-in-yield-effect-gen`).
-- Inside `Effect.gen`, `return yield* eff`, never `return eff` (`return-effect-in-gen`). An Effect that never succeeds, such as a failure, is `return yield*` too, so no code after it looks reachable (`missing-return-yield-star`).
-- Never `await` an Effect, and never call `Effect.run*` inside one (`run-effect-inside-effect`).
-- Nothing hides an Effect or a Promise where nobody runs or awaits it: not an Effect that succeeds with a Promise (`promise-in-effect-success`), not `Effect.sync` returning a Promise, which is `Effect.tryPromise` (`lazy-promise-in-effect-sync`), not an Effect nested in a `void` success (`effect-in-void-success`).
-- Every service an Effect needs is provided where it runs (`missing-effect-context`).
+- Yield or return every Effect: `yield* eff`, never a bare `eff;` or `yield eff` (`floatingEffect`, `missingStarInYieldEffectGen`).
+- Inside `Effect.gen`, `return yield* eff`, never `return eff` (`returnEffectInGen`). An Effect that never succeeds, such as a failure, is `return yield*` too, so no code after it looks reachable (`missingReturnYieldStar`).
+- Never `await` an Effect, and never call `Effect.run*` inside one (`runEffectInsideEffect`).
+- Nothing hides an Effect or a Promise where nobody runs or awaits it: not an Effect that succeeds with a Promise (`promiseInEffectSuccess`), not `Effect.sync` returning a Promise, which is `Effect.tryPromise` (`lazyPromiseInEffectSync`), not an Effect nested in a `void` success (`effectInVoidSuccess`).
+- Every service an Effect needs is provided where it runs (`missingEffectContext`).
 
 ### Failures are handled in Effect, not around it
 
 Inside `Effect.gen`, a failure is a value in the error channel, not a thrown exception.
 
 - Fail with `return yield* new SomeError(...)`, never `throw`.
-- No `try`/`catch` inside a generator: use `Effect.try` or `Effect.tryPromise`, with a `catch` (`try-catch-in-effect-gen`, `effect-try-without-catch`).
-- No synchronous Schema decode inside an Effect: use `Schema.decodeUnknown` (`schema-sync-in-effect`).
-- Never catch an Effect that cannot fail (`catch-unfailable-effect`), and never leave an error unhandled where the type says it must be (`missing-effect-error`).
-- Every error in the error channel is a `Data.TaggedError` (`ConfigError`, `ToolError`, …), never the global `Error`, and keeps the underlying error as `cause`, in tests too (`global-error-in-effect-failure`, `global-error-in-effect-catch`, `unknown-in-effect-catch`). No lint rule checks `cause`: a new error class has it, and an existing one gains it when its file is touched.
+- No `try`/`catch` inside a generator: use `Effect.try` or `Effect.tryPromise`, with a `catch` (`tryCatchInEffectGen`, `effectTryWithoutCatch`).
+- No synchronous Schema decode inside an Effect: use `Schema.decodeUnknown` (`schemaSyncInEffect`).
+- Never catch an Effect that cannot fail (`catchUnfailableEffect`), and never leave an error unhandled where the type says it must be (`missingEffectError`).
+- Every error in the error channel is a `Data.TaggedError` (`ConfigError`, `ToolError`, …), never the global `Error`, and keeps the underlying error as `cause`, in tests too (`globalErrorInEffectFailure`, `globalErrorInEffectCatch`, `unknownInEffectCatch`). No lint rule checks `cause`: a new error class has it, and an existing one gains it when its file is touched.
 
 ### Effects stay inside their boundary
 
