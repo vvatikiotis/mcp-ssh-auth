@@ -14,7 +14,7 @@ import { type Connections, type HostRequest, sshEnv, sshReason } from "./connect
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
 import { errorCode } from "./files.ts";
-import { runProcess } from "./run-process.ts";
+import { runProcess, type RunResult } from "./run-process.ts";
 import { shQuote, sudoCommand } from "./shell.ts";
 import { mustWithhold } from "./withheld.ts";
 import { remoteArgs, type ConnectionHandle } from "./ssh-args.ts";
@@ -254,6 +254,44 @@ const readLocalFile = (path: string, tool: string) =>
 /** A backup folder name: the time, to the millisecond, in UTC. */
 const timestamp = () => new Date().toISOString().replace(/[:.]/g, "-");
 
+/** The lines the `ssh_put` script printed; each may be missing. */
+interface PutOutput {
+  readonly backup: string | undefined;
+  readonly kept: string | undefined;
+  readonly made: string | undefined;
+  /** The SHA-256 the script printed. */
+  readonly checked: string | undefined;
+}
+
+const parsePutOutput = (out: string): PutOutput => ({
+  backup: /^backup (.+)$/m.exec(out)?.[1],
+  kept: /^kept (.+)$/m.exec(out)?.[1],
+  made: /^made (.+)$/m.exec(out)?.[1],
+  checked: /^sha256 ([0-9a-f]{64})$/m.exec(out)?.[1],
+});
+
+/** The text of a successful `ssh_put` or `ssh_put_sudo`. */
+const putSuccessText = (o: {
+  readonly local: string;
+  readonly where: string;
+  readonly loginUser: string;
+  readonly throughSudo: boolean;
+  readonly size: number;
+  readonly hash: string;
+  readonly printed: PutOutput;
+  readonly owner: string | undefined;
+  readonly newMode: string | undefined;
+}) =>
+  [
+    `Uploaded ${o.local} to ${o.where} as ${o.throughSudo ? "root through sudo" : o.loginUser}.`,
+    `Size: ${o.size} bytes. SHA-256: ${o.hash} (checked on the Host).`,
+    o.printed.backup
+      ? `Backup of the old file: ${o.printed.backup}. The file kept its ${o.printed.kept}.`
+      : o.throughSudo
+        ? `New file: ${o.printed.made ?? `owner ${o.owner}, mode ${o.newMode ?? DEFAULT_MODE}`}.`
+        : `New file, mode ${o.newMode ?? DEFAULT_MODE}.`,
+  ].join("\n");
+
 export const makeTransfers = (options: TransfersOptions): Transfers => {
   const { connections } = options;
   const seconds = `${options.timeoutMs / 1000} s`;
@@ -295,6 +333,46 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           : `Undoing the write failed (${r.timedOut ? "timed out" : sshReason(r.stderr) || `exit ${r.code}`}); check ${remotePath} and the backups in ${(password === undefined ? USER_BACKUPS : SUDO_BACKUPS).shown} on the Host.`,
       ),
     );
+
+  /**
+   * Turn the write's result into the call's failure: withheld first, then timed out, vanished, failed, or the SHA-256
+   * not confirmed. Otherwise, what the script printed.
+   */
+  const checkPutResult = (o: {
+    readonly tool: string;
+    readonly host: string;
+    readonly where: string;
+    readonly handle: ConnectionHandle;
+    readonly password: Redacted.Redacted<string> | undefined;
+    readonly hash: string;
+    readonly result: RunResult;
+    readonly undone: string | undefined;
+  }) =>
+    Effect.gen(function* () {
+      const { tool, host, where, handle, password, hash, result, undone } = o;
+      if (
+        password !== undefined &&
+        (mustWithhold(result.out, password, result.outTruncated) || (undone !== undefined && mustWithhold(undone, password, false)))
+      ) {
+        return yield* connections.withhold(host);
+      }
+      if (result.timedOut) {
+        return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone}` });
+      }
+      if (yield* connections.vanished(host, handle, result)) return yield* vanishedError(host);
+      if (result.code !== 0) {
+        return yield* new ToolError({
+          message: `${tool} to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`}`,
+        });
+      }
+      const printed = parsePutOutput(result.out);
+      if (printed.checked !== hash) {
+        return yield* new ToolError({
+          message: `${tool} to ${where}: the Host did not confirm the SHA-256 ${hash}.${printed.backup ? ` Backup of the old file: ${printed.backup}.` : ""}`,
+        });
+      }
+      return printed;
+    });
 
   const put: Transfers["put"] = ({ host, entry, localPath, remotePath, mode, sudo }) =>
     Effect.gen(function* () {
@@ -361,40 +439,19 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       });
 
       const { result, undone } = password === undefined ? yield* write(undefined) : yield* uploadThenWrite;
-      if (
-        password !== undefined &&
-        (mustWithhold(result.out, password, result.outTruncated) || (undone !== undefined && mustWithhold(undone, password, false)))
-      ) {
-        return yield* connections.withhold(host);
-      }
-      if (result.timedOut) {
-        return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone}` });
-      }
-      if (yield* connections.vanished(host, handle, result)) return yield* vanishedError(host);
-      if (result.code !== 0) {
-        return yield* new ToolError({
-          message: `${tool} to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`}`,
-        });
-      }
-      const backup = /^backup (.+)$/m.exec(result.out)?.[1];
-      const kept = /^kept (.+)$/m.exec(result.out)?.[1];
-      const made = /^made (.+)$/m.exec(result.out)?.[1];
-      const checked = /^sha256 ([0-9a-f]{64})$/m.exec(result.out)?.[1];
-      if (checked !== hash) {
-        return yield* new ToolError({
-          message: `${tool} to ${where}: the Host did not confirm the SHA-256 ${hash}.${backup ? ` Backup of the old file: ${backup}.` : ""}`,
-        });
-      }
+      const printed = yield* checkPutResult({ tool, host, where, handle, password, hash, result, undone });
       return {
-        text: [
-          `Uploaded ${local} to ${where} as ${password === undefined ? handle.loginUser : "root through sudo"}.`,
-          `Size: ${data.length} bytes. SHA-256: ${hash} (checked on the Host).`,
-          backup
-            ? `Backup of the old file: ${backup}. The file kept its ${kept}.`
-            : password === undefined
-              ? `New file, mode ${newMode ?? DEFAULT_MODE}.`
-              : `New file: ${made ?? `owner ${owner}, mode ${newMode ?? DEFAULT_MODE}`}.`,
-        ].join("\n"),
+        text: putSuccessText({
+          local,
+          where,
+          loginUser: handle.loginUser,
+          throughSudo: password !== undefined,
+          size: data.length,
+          hash,
+          printed,
+          owner,
+          newMode,
+        }),
       };
     });
 
