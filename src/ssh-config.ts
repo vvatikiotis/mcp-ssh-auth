@@ -175,6 +175,15 @@ const skipped = (arg: string): boolean =>
 const mayDiffer = (arg: string): string | undefined => {
   if (arg.includes("\\")) return "a backslash";
   if (arg.split("/").includes("..")) return "a .. path part";
+  const bracketSet = bracketSetProblem(arg);
+  if (bracketSet !== undefined) return bracketSet;
+  if (!/[*?[]/.test(arg)) return undefined;
+  const last = arg.slice(arg.lastIndexOf("/") + 1);
+  return globShapeProblem(arg, last) ?? lastPartBracketSetProblem(last) ?? characterProblem(arg);
+};
+
+/** Why a bracket set anywhere in an `Include` argument may be read differently, if it may. */
+const bracketSetProblem = (arg: string): string | undefined => {
   for (let i = 0; i < arg.length; i++) {
     if (arg[i] !== "[") continue;
     const start = arg[i + 1] === "!" ? i + 2 : i + 1;
@@ -185,13 +194,21 @@ const mayDiffer = (arg: string): string | undefined => {
     if (members.includes("/")) return "a / inside a bracket set";
     i = end;
   }
-  if (!/[*?[]/.test(arg)) return undefined;
+  return undefined;
+};
+
+/** Why a glob's shape may be read differently, if it may; `last` is its last path part. */
+const globShapeProblem = (arg: string, last: string): string | undefined => {
   if (arg.endsWith("/")) return "a trailing /";
   const parts = arg.split("/");
   if (parts.slice(0, -1).some((part) => /[*?[]/.test(part))) return "a glob character outside the last path part";
   if (arg.includes("**")) return "**";
-  const last = arg.slice(arg.lastIndexOf("/") + 1);
   if (last.startsWith(".")) return "a last path part starting with .";
+  return undefined;
+};
+
+/** Why a bracket set in a glob's last path part may be read differently, if it may. It has passed `bracketSetProblem`. */
+const lastPartBracketSetProblem = (last: string): string | undefined => {
   for (let i = 0; i < last.length; i++) {
     if (last[i] !== "[") continue;
     if (last[i + 1] === "!" || last[i + 1] === "^") return "a negated bracket set";
@@ -201,6 +218,11 @@ const mayDiffer = (arg: string): string | undefined => {
     if (!/^[A-Za-z0-9]+$/.test(members)) return "a bracket set listing a character other than an ASCII letter or digit";
     i = end;
   }
+  return undefined;
+};
+
+/** Why a character of a glob may be read differently, if one may. The glob has passed `lastPartBracketSetProblem`. */
+const characterProblem = (arg: string): string | undefined => {
   // A leading ~ is the home folder; the bracket sets have passed.
   const other = /[^A-Za-z0-9._\-*?/]/u.exec(arg.replace(/^~(?=\/)/, "").replace(/\[[A-Za-z0-9]+\]/g, ""));
   if (other) return `a character other than an ASCII letter, a digit, ., _, -, *, ? or / ('${other[0]}')`;
