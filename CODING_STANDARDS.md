@@ -6,7 +6,7 @@ The rules to hold while writing and reviewing code in `src/`, `scripts/`, `harne
 
 - `pnpm typecheck`: `tsc` with the strict options in `tsconfig.json`.
 - `pnpm lint`: type-aware oxlint with the Effect rules of `@effect/tsgo` (`.oxlintrc.json`). Each rule below names the lint rule that enforces it.
-- Both run before every commit (`scripts/git-hooks/pre-commit`, installed by `pnpm install`).
+- The pre-commit hook (`scripts/git-hooks/pre-commit`, installed by `pnpm install`) runs both when a commit touches a `.ts` file, `.oxlintrc.json`, `lint-baseline.json`, `tsconfig.json` or `package.json`. They check the working tree, not only what is staged.
 - Older findings are counted per file and rule in `lint-baseline.json`, which only shrinks. A new finding fails `pnpm lint`; fix it, never add it to the baseline. A file you touch should leave review with fewer. When a fix lowers a count, `pnpm lint` fails until you run `pnpm lint --update` in the same commit.
 - Never silence a rule with a disable comment.
 
@@ -41,7 +41,7 @@ Inside `Effect.gen`, a failure is a value in the error channel, not a thrown exc
 - No `try`/`catch` inside a generator: use `Effect.try` or `Effect.tryPromise`, with a `catch` (`try-catch-in-effect-gen`, `effect-try-without-catch`).
 - No synchronous Schema decode inside an Effect: use `Schema.decodeUnknown` (`schema-sync-in-effect`).
 - Never catch an Effect that cannot fail (`catch-unfailable-effect`).
-- Every error in the error channel is a `Data.TaggedError` (`ConfigError`, `ToolError`, …), never the global `Error`, and keeps the underlying error as `cause`, in tests too (`global-error-in-effect-failure`, `global-error-in-effect-catch`, `unknown-in-effect-catch`).
+- Every error in the error channel is a `Data.TaggedError` (`ConfigError`, `ToolError`, …), never the global `Error`, and keeps the underlying error as `cause`, in tests too (`global-error-in-effect-failure`, `global-error-in-effect-catch`, `unknown-in-effect-catch`). No lint rule checks `cause`: a new error class has it, and an existing one gains it when its file is touched.
 
 ### Effects stay inside their boundary
 
