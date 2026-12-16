@@ -45,7 +45,7 @@ Inside `Effect.gen`, a failure is a value in the error channel, not a thrown exc
 
 ### Effects stay inside their boundary
 
-- Run an Effect only at a boundary: `startMcpServer` in `src/server.ts`, where Effect meets the MCP SDK, and in tests. Anywhere else, return an Effect.
+- Run an Effect only at a boundary: an entry point (the MCP server's, through `startMcpServer` in `src/server.ts`, where Effect meets the MCP SDK; and each script run on its own: `scripts/lint.ts`, `scripts/docs-check.ts`, `scripts/install-claude-code.ts`, `scripts/install-pi.ts`), and in tests. Anywhere else, return an Effect.
 - Never swallow a failure silently. Catch the tag you expect, or log what you drop.
 - Use `Effect.tryPromise`, not `Effect.promise`, for a promise that can reject. `Effect.promise` turns a rejection into a defect: the fiber dies with an untyped error instead of the call failing with a message. A file operation such as `rm` or `readdir` can reject.
 
