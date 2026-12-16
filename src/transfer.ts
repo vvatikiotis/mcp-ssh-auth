@@ -511,8 +511,9 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     });
 
   /**
-   * Turn the download's result into the call's failure: withheld first, then over the size limit, timed out, vanished
-   * or failed. Otherwise, the downloaded bytes.
+   * Turn the download's result into the call's failure: withheld first (sudo's error output holding the sudo password
+   * closes the Connection; only the file holding it leaves it open), then over the size limit, timed out, vanished or
+   * failed. Otherwise, the downloaded bytes.
    */
   const checkGetResult = (o: {
     readonly tool: string;
@@ -524,12 +525,13 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
   }) =>
     Effect.gen(function* () {
       const { tool, host, where, handle, password, result } = o;
-      // Through sudo, the file is the command's output: it is withheld, and not written, if it holds the password.
-      if (
-        password !== undefined &&
-        (mustWithhold(result.out, password, result.outTruncated) || (result.stdout?.includes(Redacted.value(password)) ?? false))
-      ) {
+      if (password !== undefined && mustWithhold(result.out, password, result.outTruncated)) {
         return yield* connections.withhold(host);
+      }
+      if (password !== undefined && (result.stdout?.includes(Redacted.value(password)) ?? false)) {
+        return yield* new ToolError({
+          message: `Output withheld: ${where} contains the sudo password used in this call. The local file was not changed; the Connection to '${host}' stays open.`,
+        });
       }
       if (result.stdoutOverLimit) {
         return yield* new ToolError({

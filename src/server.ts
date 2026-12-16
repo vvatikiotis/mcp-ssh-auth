@@ -298,8 +298,8 @@ const tools: ReadonlyArray<ToolSpec> = [
         "Download one file from an absolute path on a Host with an open Connection, through sudo (as root), to a local " +
         "path, when its Allowlist entry allows sudo: for files the Login user cannot read. The MCP server gives sudo the " +
         "Login user's password. An existing local file is replaced only with overwrite: true; a failed download leaves " +
-        "it unchanged. A file or error text that contains the sudo password is withheld, not written, and the Connection " +
-        `closed. ${TRANSFER_RULES}`,
+        "it unchanged. A file that contains the sudo password is not written, and the Connection stays open; error text " +
+        `that contains it is withheld, and the Connection closed. ${TRANSFER_RULES}`,
     },
     GetArgs,
     ({ config, transfers }, { host, remote_path, local_path, overwrite }) =>
