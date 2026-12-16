@@ -381,7 +381,19 @@ The setup of both harnesses relies on claims about the harnesses (the Claude Cod
 
 ## Approved, not implemented
 
-None.
+The Operator approved these on 2026-12-17, after a scan of the repository for places where the code and this spec disagree.
+
+### How a `ca_file` path is written
+
+Adds to the `ca_file` rules in "Config file" and "Calling a REST API"; the rule that the file is inside `~/.config/ssh-secrets-mcp/` stays.
+
+- `ca_file` is written in one of three forms. Each must name a file inside `~/.config/ssh-secrets-mcp/`, links resolved; **Given** it names one elsewhere **Then** the profile is bad, as today.
+  - An absolute path.
+  - A path starting with `~/`, where `~` is the home folder whose `.config/ssh-secrets-mcp/` the config file was read from.
+  - A relative path, resolved against `~/.config/ssh-secrets-mcp/`; a bare file name names a file in that folder.
+  Example: `ca_file: ca.pem`, `ca_file: ~/.config/ssh-secrets-mcp/ca.pem` and `ca_file: /Users/example-user/.config/ssh-secrets-mcp/ca.pem` all name `/Users/example-user/.config/ssh-secrets-mcp/ca.pem`; `ca_file: certs/ca.pem` names the file in its `certs` folder.
+- **Given** `ca_file` starts with `~` in any other form (`~`, `~other/ca.pem`) **Then** the profile is bad, and the error names the three accepted forms.
+- Today a path starting with `~/` is read as relative, under a folder named `~` in the config folder, and fails as missing.
 
 ### Coverage gaps
 
