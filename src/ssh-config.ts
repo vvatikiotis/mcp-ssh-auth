@@ -350,7 +350,7 @@ const blockSets = (
         const reason = mayDiffer(arg);
         if (reason !== undefined) {
           return yield* new SshResolveError({
-            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' holds ${reason}, which ssh may expand differently ${at}. Rewrite it as Operator-Guide.md, "Include lines", says.`,
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' holds ${reason}, which ssh may expand differently ${at}. Rewrite it as Operator-Guide.md, "\`Include\` lines", says.`,
           });
         }
       }
