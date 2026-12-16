@@ -274,7 +274,7 @@ Host test-pw
 with `ServerAliveInterval 30` in `~/.ssh/conf.d/pw-extra.inc` (not `.conf`, which the first `Include` line would take in for every Host). Restart the harness.
 
 - [ ] M7a. Debug lines. `/usr/bin/ssh -vvv -G test-key 2>&1 >/dev/null | grep -E 'Reading configuration data|Including file'` prints `debug1: Reading configuration data /Users/<you>/.ssh/config`, and a line `debug3: /Users/<you>/.ssh/config line <n>: Including file /Users/<you>/.ssh/conf.d/<file> depth 0` for each included file, with ` (parse only)` on the one inside `test-pw`'s block. Record the lines as printed.
-- [ ] M7b. Accepted globs. `ssh_hosts` shows no problem for any Host, reports `test-key` and `test-pc` as `login_method: "key-only"` with a `login_note` (their `IdentityFile` comes from an included file), `test-pw` and `test-jump` as `keys then password` with no `login_note`, and `ssh_connect` to `test-key` succeeds.
+- [ ] M7b. Accepted globs. `ssh_hosts` shows no problem for any Host, reports `test-key` and `test-pc` as `login_method: "key-only"` with a `login_note` naming the included file that sets their `IdentityFile` (`~/.ssh/conf.d/test-key.conf` and `~/.ssh/conf.d/host-a1.conf`, not `~/.ssh/config`) and saying to take `IdentityFile` out of that block for password login, `test-pw` and `test-jump` as `keys then password` with no `login_note`, and `ssh_connect` to `test-key` succeeds.
 - [ ] M7c. `~` and `$HOME`. Find out which folder macOS's ssh expands a relative `Include` under:
 
   ```sh

@@ -32,10 +32,19 @@ export interface HostListing {
   readonly problem?: string;
 }
 
-const KEY_ONLY = {
-  login_method: "key-only",
-  login_note: "Its own Host block in ~/.ssh/config sets IdentityFile: password login is off, and its pass entry is never read for login.",
-} as const;
+/** The login method of a key-only Host, whose own block sets `IdentityFile` in `files`, and what to change for password login. */
+const keyOnly = (files: ReadonlyArray<string>) => {
+  const [where, those] =
+    files.length === 1
+      ? [`block in ${files[0] ?? ""} sets`, "that block"]
+      : [`blocks in ${files.slice(0, -1).join(", ")} and ${files.at(-1) ?? ""} set`, "those blocks"];
+  return {
+    login_method: "key-only" as const,
+    login_note:
+      `Its own Host ${where} IdentityFile: password login is off, and its pass entry is never read for login. ` +
+      `For password login, take IdentityFile out of ${those} (an IdentityFile in a Host * block does not turn password login off).`,
+  };
+};
 
 /** The login method of a Host that is not key-only, from the `pass` entries that match it, with a note when there is none. */
 const loginWith = (alias: string, loginUser: string, entries: ReadonlyArray<string>, passStore: string) =>
@@ -62,7 +71,7 @@ const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<H
     const found = yield* Effect.result(findPassEntries(options.passStore, entry.alias, host.loginUser));
     if (found._tag === "Failure") {
       const problem = `${found.failure.message} ssh_connect (unless the Host is key-only) and the sudo tools will fail rather than act as if there were none.`;
-      const loginMethod = host.keyOnly ? KEY_ONLY : {};
+      const loginMethod = host.identityFileIn.length > 0 ? keyOnly(host.identityFileIn) : {};
       return { ...base, login_user: host.loginUser, ...host.route, ...tail, ...loginMethod, problem };
     }
     const entries = found.success;
@@ -73,7 +82,7 @@ const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<H
       login_user: host.loginUser,
       ...host.route,
       ...tail,
-      ...(host.keyOnly ? KEY_ONLY : loginWith(entry.alias, host.loginUser, entries, options.passStore)),
+      ...(host.identityFileIn.length > 0 ? keyOnly(host.identityFileIn) : loginWith(entry.alias, host.loginUser, entries, options.passStore)),
       ...passEntry,
     };
   });

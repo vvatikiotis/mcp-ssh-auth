@@ -39,8 +39,11 @@ export interface ResolvedHost {
   readonly jumpHosts: ReadonlyArray<string>;
   /** `~/.ssh/config` sets a `User` for the alias (its own block or `Host *`). */
   readonly explicitUser: boolean;
-  /** The alias's own block sets `IdentityFile`: password login is off. */
-  readonly keyOnly: boolean;
+  /**
+   * The files, as the Operator writes them (`~/` for the home folder), whose lines of the alias's own block set
+   * `IdentityFile`, in the order ssh reads them. Not empty: the Host is key-only, and password login is off.
+   */
+  readonly identityFileIn: ReadonlyArray<string>;
 }
 
 /** `ssh -G` could not resolve the alias. */
@@ -295,8 +298,16 @@ const includePaths = async (
   return { paths };
 };
 
+/** `file` as the Operator writes it: under `home`, as `~/…`. */
+const asWritten = (file: string, home: string): string => {
+  const path = resolve(file);
+  const root = resolve(home);
+  return path.startsWith(`${root}/`) ? `~/${path.slice(root.length + 1)}` : path;
+};
+
 /**
- * True if a `Host`/`Match` block naming the alias sets the keyword (uncommented). With `includeWildcard`, `Host *`
+ * The files holding a line of a `Host`/`Match` block naming the alias that sets the keyword (uncommented), each once,
+ * in the order scanned; empty if none. With `includeWildcard`, `Host *`
  * blocks count too. Lines before the first block never count. As in ssh, a keyword is followed by spaces or by an `=`
  * with optional spaces around it (`Host=example-host-2`, `User = example-user`). Each `Include` is followed as ssh followed it
  * (`inclusions`): the lines of an included file before its first `Host`/`Match` belong to the block holding the
@@ -315,11 +326,12 @@ const blockSets = (
   alias: string,
   keyword: string,
   includeWildcard: boolean,
-): Effect.Effect<boolean, SshResolveError> => {
+): Effect.Effect<ReadonlyArray<string>, SshResolveError> => {
   const setting = new RegExp(`^${keyword}(?:\\s*=\\s*|\\s+)\\S`, "i");
   const accountHome = userInfo().homedir;
   const home = process.env.HOME ?? accountHome;
   let next = 0;
+  const found = new Set<string>();
   /** Whether the block a `Host`/`Match` header starts applies to the alias. */
   const headerApplies = (header: RegExpMatchArray, parseOnly: boolean): boolean => {
     const tokens = (header[2] ?? "").split(/\s+/);
@@ -356,25 +368,24 @@ const blockSets = (
       }
       return args;
     });
-  /** Scan the files ssh reported for the `Include` at `line` of `file`: their paths, and whether one sets the keyword. */
+  /** Scan the files ssh reported for the `Include` at `line` of `file`: their paths. */
   const scanReported = (
     file: string,
     depth: number,
     line: number,
     inBlock: boolean,
-  ): Effect.Effect<{ readonly reported: ReadonlySet<string>; readonly found: boolean }, SshResolveError> =>
+  ): Effect.Effect<ReadonlySet<string>, SshResolveError> =>
     Effect.gen(function* () {
       // ssh's files for this Include come next; each is scanned, so that the next Include finds its own files.
       const fromHere = (inc: Inclusion | undefined): inc is Inclusion =>
         inc?.depth === depth && inc.line === line && namesFile(inc.parent, file);
       const reported = new Set<string>();
-      let found = false;
       for (let inc = inclusions[next]; fromHere(inc); inc = inclusions[next]) {
         next++;
         reported.add(resolve(inc.file));
-        if (yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly)) found = true;
+        yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly);
       }
-      return { reported, found };
+      return reported;
     });
   /** Fails if an argument's paths, as the check expands them, are ones ssh may read differently or did not report. */
   const checkPathsReported = (
@@ -404,20 +415,19 @@ const blockSets = (
         }
       }
     });
-  /** Check and follow the `Include` on line `index + 1` of `file`: whether a file it included sets the keyword. */
+  /** Check and follow the `Include` on line `index + 1` of `file`. */
   const scanInclude = (
     include: ReadonlyArray<string>,
     file: string,
     index: number,
     depth: number,
     inBlock: boolean,
-  ): Effect.Effect<boolean, SshResolveError> =>
+  ): Effect.Effect<void, SshResolveError> =>
     Effect.gen(function* () {
       const at = `(Include at ${file} line ${index + 1})`;
       const args = yield* checkedIncludeArgs(include, file, depth, at);
-      const { reported, found } = yield* scanReported(file, depth, index + 1, inBlock);
+      const reported = yield* scanReported(file, depth, index + 1, inBlock);
       yield* checkPathsReported(args, reported, at);
-      return found;
     });
   // Every line is scanned, even after the keyword is found, so that every Include is checked.
   const scan = (
@@ -425,10 +435,9 @@ const blockSets = (
     depth: number,
     inherited: boolean,
     parseOnly: boolean,
-  ): Effect.Effect<boolean, SshResolveError> =>
+  ): Effect.Effect<void, SshResolveError> =>
     Effect.gen(function* () {
       let inBlock = inherited;
-      let found = false;
       for (const [index, line] of (yield* readConfigFile(file)).split("\n").entries()) {
         const text = line.replace(/#.*/, "").trim();
         const header = text.match(/^(Host|Match)(?:\s*=\s*|\s+)(.+)$/i);
@@ -436,14 +445,13 @@ const blockSets = (
         if (header) {
           inBlock = headerApplies(header, parseOnly);
         } else if (include) {
-          if (yield* scanInclude(include, file, index, depth, inBlock)) found = true;
+          yield* scanInclude(include, file, index, depth, inBlock);
         } else if (inBlock && setting.test(text)) {
-          found = true;
+          found.add(asWritten(file, home));
         }
       }
-      return found;
     });
-  return scan(scannedFile, 0, false, false);
+  return scan(scannedFile, 0, false, false).pipe(Effect.map(() => [...found]));
 };
 
 /** Resolve an alias with `ssh -G`, and read what its ssh config block sets. */
@@ -464,7 +472,7 @@ export const resolveHost = (alias: string, options: SshConfigOptions): Effect.Ef
       hostname,
       route: via === undefined ? { address } : { address, via },
       jumpHosts: jumpHostsOf(proxyJump),
-      explicitUser: loginUser !== options.localUser || (yield* scannedFileSets("User", true)),
-      keyOnly: yield* scannedFileSets("IdentityFile", false),
+      explicitUser: loginUser !== options.localUser || (yield* scannedFileSets("User", true)).length > 0,
+      identityFileIn: yield* scannedFileSets("IdentityFile", false),
     };
   });

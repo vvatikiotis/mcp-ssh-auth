@@ -144,7 +144,12 @@ Host example-host
   IdentityFile ~/.ssh/id_example-host
 `;
 
-const KEY_ONLY_NOTE = "Its own Host block in ~/.ssh/config sets IdentityFile: password login is off, and its pass entry is never read for login.";
+/** The login_note of a key-only Host whose own block sets IdentityFile in `where` ("block in <file> sets", or "blocks in … set"). */
+const keyOnlyNote = (where: string, those = "that block") =>
+  `Its own Host ${where} IdentityFile: password login is off, and its pass entry is never read for login. ` +
+  `For password login, take IdentityFile out of ${those} (an IdentityFile in a Host * block does not turn password login off).`;
+/** The ssh config file the fixture's `ssh -G` reads, which the MCP server scans in place of ~/.ssh/config. */
+const scannedFile = () => join(fixture?.dir ?? "", "ssh_config");
 const keysNote = (alias: string, user: string, passStore: string) =>
   `No pass entry named ${alias}/${user}, or ending with /${alias}/${user}, exists: ssh_connect offers no password, and the sudo tools fail. ` +
   `For password login or sudo, the Operator adds that entry: PASSWORD_STORE_DIR=${passStore} pass insert ${alias}/${user}.`;
@@ -178,7 +183,7 @@ describe("ssh_hosts", () => {
         via: "bastion",
         sudo_allowed: false,
         login_method: "key-only",
-        login_note: KEY_ONLY_NOTE,
+        login_note: keyOnlyNote(`block in ${scannedFile()} sets`),
         connection_open: false,
       },
     ]);
@@ -288,7 +293,7 @@ describe("ssh_hosts", () => {
         sudo_allowed: false,
         connection_open: false,
         login_method: "key-only",
-        login_note: KEY_ONLY_NOTE,
+        login_note: keyOnlyNote(`block in ${scannedFile()} sets`),
         problem: cannotLookUp("example-host", "admin"),
       },
       {
@@ -375,9 +380,12 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     expect(entry).not.toHaveProperty("problem");
   });
 
-  test("an IdentityFile from an Include inside the alias's Host block makes it key-only", async () => {
+  test("an IdentityFile from an Include inside the alias's Host block makes it key-only, naming the included file", async () => {
     await files({ "key.conf": "IdentityFile ~/.ssh/id_example-host-2\n" });
-    expect(await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/key.conf\n`)).toMatchObject({ login_method: "key-only" });
+    expect(await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/key.conf\n`)).toMatchObject({
+      login_method: "key-only",
+      login_note: keyOnlyNote(`block in ${inc}/key.conf sets`),
+    });
   });
 
   test("a Host block for the alias in a file included at the top level is its own block", async () => {
@@ -385,6 +393,26 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     const entry = await listExampleHost2(`Include ${inc}/hosts.conf\n`);
     expect(entry).toMatchObject({ login_user: me, address: "192.0.2.10:22", login_method: "key-only" });
     expect(entry).not.toHaveProperty("problem");
+  });
+
+  test("the key-only login_note names the included file that sets IdentityFile, not ~/.ssh/config", async () => {
+    await files({ "conf.d/key.conf": `${exampleHost2}  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\n` });
+    const entry = await listExampleHost2(`Include ${inc}/conf.d/*.conf\n`);
+    expect(entry).toMatchObject({ login_note: keyOnlyNote(`block in ${inc}/conf.d/key.conf sets`) });
+  });
+
+  test("the key-only login_note writes a file under the home folder as ~/", async () => {
+    await files({ "conf.d/key.conf": `${exampleHost2}  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\n` });
+    await withAccountHome(inc, async () => {
+      const entry = await listExampleHost2(`Include ${inc}/conf.d/key.conf\n`);
+      expect(entry).toMatchObject({ login_note: keyOnlyNote("block in ~/conf.d/key.conf sets") });
+    });
+  });
+
+  test("the key-only login_note names every file whose block for the alias sets IdentityFile", async () => {
+    await files({ "key.conf": "Host example-host-2\n  IdentityFile ~/.ssh/id_other\n" });
+    const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\nInclude ${inc}/key.conf\n`);
+    expect(entry).toMatchObject({ login_note: keyOnlyNote(`blocks in ${scannedFile()} and ${inc}/key.conf set`, "those blocks") });
   });
 
   test("lines before the first Host of a file included at the top level are not the alias's own block", async () => {
