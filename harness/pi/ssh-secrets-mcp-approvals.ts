@@ -42,7 +42,12 @@ export default function approvals(pi: ExtensionAPI) {
     if (!event.toolName.startsWith(PREFIX)) return undefined;
     const tool = event.toolName.slice(PREFIX.length);
     if (ALLOW.has(tool) || allowedForSession.has(tool)) return undefined;
-    if (!ctx.hasUI) return { block: true, reason: `${tool} needs the Operator's approval, and pi has no UI to ask` };
+    if (!ctx.hasUI) {
+      return {
+        block: true,
+        reason: `${tool} needs the Operator's approval, and pi has no UI to ask for it, so it was blocked. Only a pi session with a UI can approve it`,
+      };
+    }
     const once = "Allow once";
     const session = `Allow ${tool} for this session (until pi exits)`;
     const deny = "Deny";

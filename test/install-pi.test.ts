@@ -217,7 +217,7 @@ test("refuses, writing nothing, when the config file is not valid YAML", async (
 
 test("refuses, writing nothing, when pass_store, pass_path or gpg_path is not an absolute path", async () => {
   await writeConfig("gpg_path: bin/gpg\nhosts: {}\n");
-  await expectRefusal("gpg_path: must be an absolute path");
+  await expectRefusal("config.yaml: gpg_path: must be an absolute path. Fix the file and run this again.");
 });
 
 test.each([

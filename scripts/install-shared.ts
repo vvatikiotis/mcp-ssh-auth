@@ -49,8 +49,9 @@ export async function readPassKeys(file: string): Promise<PassKeys> {
   let raw: unknown;
   try {
     raw = parse(text) ?? {};
-  } catch {
-    throw new InstallError(`${file}: not valid YAML. Fix the file and run this again.`);
+  } catch (e) {
+    const why = (e instanceof Error ? e.message : String(e)).split("\n")[0]?.replace(/:$/, "") ?? "";
+    throw new InstallError(`${file}: not valid YAML: ${why}. Fix the file and run this again.`);
   }
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
   const unknown = unknownConfigKey(raw as Record<string, unknown>);
