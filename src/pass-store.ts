@@ -7,7 +7,7 @@ import { Effect } from "effect";
  */
 export const findPassEntries = (store: string, alias: string, loginUser: string): Effect.Effect<ReadonlyArray<string>> =>
   Effect.promise(async () => {
-    const files = await readdir(store, { recursive: true }).catch(() => [] as string[]);
+    const files = await readdir(store, { recursive: true }).catch((): string[] => []);
     const suffix = `/${alias}/${loginUser}.gpg`;
     return files
       .filter((f) => !f.startsWith(".git") && `/${f}`.endsWith(suffix))
