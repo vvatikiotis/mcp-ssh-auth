@@ -35,8 +35,7 @@
     "effecttsgo(node-builtin-import)": 3
   },
   "src/config.ts": {
-    "effecttsgo(node-builtin-import)": 3,
-    "typescript(consistent-type-assertions)": 5
+    "effecttsgo(node-builtin-import)": 3
   },
   "src/connections.ts": {
     "effecttsgo(global-date)": 4,
