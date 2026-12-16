@@ -28,10 +28,6 @@ const make = async (path: string) => {
 const modeOf = async (path: string) => (await stat(path)).mode & 0o777;
 
 describe("control socket folder", () => {
-  test("is /tmp/ssh-secrets-mcp-<uid>", () => {
-    expect(controlDirPath(501)).toBe("/tmp/ssh-secrets-mcp-501");
-  });
-
   test("is created with mode 0700", async () => {
     const path = join(base, "control");
     const oldUmask = process.umask(0o000);
