@@ -462,6 +462,24 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(textOf(result)).toBe(`ssh_get_sudo from example-host-5:${remote}/app.log timed out after 1.5 s. The local file was not changed.`);
       expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("old\n");
     });
+
+    test("without overwrite, ssh_get_sudo leaves a local file created during the download as it is", async () => {
+      const { f } = await connected();
+      sshd.exec(`echo new > ${remote}/app.log`);
+      slow("cat");
+
+      const call = f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/app.log`, local_path: "app.log" });
+      // The download has begun once the slowed cat reads this test's file on the Host; [/] keeps pgrep's own shell from matching.
+      await eventually(() => expect(sshd.exec(`pgrep -f '[/]usr/bin/cat -- ${remote}/app.log' || true`).trim()).not.toBe(""));
+      await writeFile(join(f.workDir, "app.log"), "made meanwhile\n");
+      const result = await call;
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        `The local file ${join(f.workDir, "app.log")} was created during the download; it was not replaced. Set overwrite: true to replace it.`,
+      );
+      expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("made meanwhile\n");
+    });
   });
 });
 
