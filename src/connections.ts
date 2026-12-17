@@ -614,7 +614,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   const prepareLogin = (host: string, address: string, via: string | undefined, root: boolean) =>
     Effect.gen(function* () {
       const resolved = yield* resolveHost(host, options.ssh).pipe(
-        Effect.mapError((e) => new ToolError({ message: e.message })),
+        Effect.mapError((e) => new ToolError({ message: e.message, cause: e })),
       );
       const { loginUser, route } = resolved;
       if (!resolved.explicitUser) {
@@ -642,7 +642,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       let entry: string | undefined;
       if (!keyOnly) {
         const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser).pipe(
-          Effect.mapError((e) => new ToolError({ message: `${e.message} Not connecting.` })),
+          Effect.mapError((e) => new ToolError({ message: `${e.message} Not connecting.`, cause: e })),
         );
         if (entries.length > 1) {
           return yield* new ToolError({
@@ -727,7 +727,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   const sudoPassword = (host: string, loginUser: string) =>
     Effect.gen(function* () {
       const entries = yield* findPassEntries(options.credentials.passStore, host, loginUser).pipe(
-        Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was run.` })),
+        Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was run.`, cause: e })),
       );
       const [only] = entries;
       if (only === undefined) {
@@ -743,7 +743,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         });
       }
       return yield* readEntry(options.credentials, only, options.readTimeoutMs).pipe(
-        Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was run.` })),
+        Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was run.`, cause: e })),
       );
     });
 

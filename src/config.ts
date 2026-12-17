@@ -8,7 +8,7 @@ import { configProblem, problemOf, problemText } from "./config-problem.ts";
 import { errorCode, isExecutableFile } from "./files.ts";
 
 /** The config file is not usable. Every tool call fails with `message`. */
-export class ConfigError extends Data.TaggedError("ConfigError")<{ readonly message: string }> {}
+export class ConfigError extends Data.TaggedError("ConfigError")<{ readonly message: string; readonly cause?: unknown }> {}
 
 /** One Allowlist entry. */
 export interface AllowlistEntry {
@@ -119,7 +119,7 @@ export const unknownConfigKey = (parsed: Record<string, unknown>): string | unde
   return undefined;
 };
 
-const fail = (file: string, problem: string) => new ConfigError({ message: configProblem(file, problem) });
+const fail = (file: string, problem: string, cause?: unknown) => new ConfigError({ message: configProblem(file, problem), cause });
 
 /** The first line of a `yaml` error message, without the code frame that follows it. */
 const firstLine = (message: string) => (message.split("\n")[0] ?? "").replace(/:$/, "");
@@ -133,7 +133,7 @@ const parseYaml = (file: string, text: string): Effect.Effect<unknown, ConfigErr
       if (error) throw error;
       return doc.toJS();
     },
-    catch: (e) => fail(file, `not valid YAML: ${firstLine(e instanceof Error ? e.message : String(e))}`),
+    catch: (e) => fail(file, `not valid YAML: ${firstLine(e instanceof Error ? e.message : String(e))}`, e),
   });
 
 /** The parsed file as a mapping; an empty file is an empty mapping. */
@@ -146,7 +146,7 @@ const asMapping = (file: string, parsed: unknown): Effect.Effect<Record<string, 
 const decodeConfig = (file: string, raw: Record<string, unknown>): Effect.Effect<Omit<Config, "api">, ConfigError> => {
   const { api: _api, ...checked } = raw;
   const decoded = Schema.decodeUnknownExit(ConfigSchema)(checked, { onExcessProperty: "error" });
-  if (Exit.isFailure(decoded)) return Effect.fail(new ConfigError({ message: problemText(file, problemOf(decoded)) }));
+  if (Exit.isFailure(decoded)) return Effect.fail(new ConfigError({ message: problemText(file, problemOf(decoded)), cause: decoded.cause }));
   const { hosts, pass_store, pass_path, gpg_path } = decoded.value;
   return Effect.succeed({
     hosts: Object.entries(hosts).map(([alias, { sudo }]) => ({ alias, sudo })),
@@ -168,6 +168,7 @@ export const loadConfig = (file: string): Effect.Effect<Config, ConfigError> =>
           code === "ENOENT"
             ? "the file is missing; create it with a hosts: section (the Allowlist)"
             : `the file cannot be read (${code ?? "no error code"})`,
+          e,
         );
       },
     });

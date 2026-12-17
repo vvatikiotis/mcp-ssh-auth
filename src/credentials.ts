@@ -36,7 +36,7 @@ export interface CredentialsOptions {
 }
 
 /** No Credential can be read, or this one could not be. `message` names the entry, if any, never its contents. */
-export class CredentialError extends Data.TaggedError("CredentialError")<{ readonly message: string }> {}
+export class CredentialError extends Data.TaggedError("CredentialError")<{ readonly message: string; readonly cause?: unknown }> {}
 
 /** How to run `pass`: by absolute path, with exactly this environment. */
 export interface PassCommand {
@@ -132,7 +132,7 @@ export const passCommand = (options: CredentialsOptions): Effect.Effect<PassComm
     if (pinentry !== undefined) return yield* new CredentialError({ message: pinentry });
     yield* Effect.tryPromise({
       try: () => linkGpg(options.gpgFolder, gpg),
-      catch: (e) => new CredentialError({ message: `Cannot read Credentials: ${options.gpgFolder} cannot be set up: ${String(e)}` }),
+      catch: (e) => new CredentialError({ message: `Cannot read Credentials: ${options.gpgFolder} cannot be set up: ${String(e)}`, cause: e }),
     });
     const configured = [options.gpgPath, options.passPath].flatMap((file) => (file === undefined ? [] : [dirname(file)]));
     const path = [...new Set([options.gpgFolder, ...configured, ...options.searchFolders])].join(":");
