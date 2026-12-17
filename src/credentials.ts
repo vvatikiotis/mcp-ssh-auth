@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { Data, Effect, FileSystem, Redacted } from "effect";
-import { checkExecutable, codeOf, isMissing, nodeError, realPath } from "./files.ts";
+import { checkExecutable, codeOf, isMissing, nodeError, readText, realPath } from "./files.ts";
 import { passCommandLine } from "./pass-store.ts";
 import { runProcess } from "./run-process.ts";
 
@@ -80,8 +80,7 @@ const TERMINAL_PINENTRIES = ["pinentry-tty", "pinentry-curses"];
 /** The last `pinentry-program` set in gpg-agent.conf, if any. */
 const configuredPinentry = (conf: string) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const text = yield* fs.readFileString(conf).pipe(
+    const text = yield* readText(conf).pipe(
       Effect.catchTag("PlatformError", (e) =>
         isMissing(e)
           ? Effect.succeed("")
