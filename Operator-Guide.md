@@ -40,7 +40,7 @@ Host example-host
 
 ### Key-only Hosts
 
-A Host whose own block sets `IdentityFile` is key-only: password login is off, and its `pass` entry is never read for login. An `IdentityFile` in a `Host *` block does not count. Every other Host tries keys first, then the password from its `pass` entry, if it has one (SPEC.md, "Reading Credentials"). `ssh_hosts` names each Host's login method, as the next section shows.
+A Host whose own block sets `IdentityFile` is key-only: password login is off, and its `pass` entry is never read for login. An `IdentityFile` in a `Host *` block does not count. Every other Host tries keys first, then the password from its `pass` entry, if it has one (SPEC.md, "Connecting"). `ssh_hosts` names each Host's login method, as the next section shows.
 
 ```sshconfig
 Host example-host-2
