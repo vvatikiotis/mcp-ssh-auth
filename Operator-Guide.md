@@ -120,8 +120,7 @@ Each message names the Host. Those about an `Include` line end with the file and
 A `_sudo` tool fails with "SUDO PASSWORD EXPOSED: …" when the output of sudo on a Host contained the sudo password used in that call (SPEC.md, "Running commands with sudo"). The MCP server withheld that output and closed the Connection, but something on the Host may have captured the password. Before approving sudo on that Host again:
 
 1. Check the Login user's shell files on the Host (`.bashrc`, `.bash_profile`, `.profile`, `.zshrc`, and the files they read) for anything that changes how the commands the MCP server sends are run there, such as an alias or a function.
-2. Check the Host's sudo setup (`/etc/sudoers` and `/etc/sudoers.d/`) for rules you did not add, such as a logging or wrapper command.
-3. Change the password wherever else it is used, and update its `pass` entry.
-4. The real fix: `NOPASSWD` for the Login user, or a password used only on that Host.
+2. Change the password wherever else it is used, and update its `pass` entry.
+3. The real fix: `NOPASSWD` for the Login user, or a password used only on that Host.
 
 A downloaded file that only holds the sudo password is different: `ssh_get_sudo` fails with "Output withheld: …", writes nothing locally, and keeps the Connection open. The file holds the password; nothing shows that the Host captured it.
