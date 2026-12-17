@@ -9,6 +9,7 @@ Version 1 runs on macOS, and the tests (`pnpm test`) run on Linux and macOS. The
 - "Reading Credentials": gpg-agent asking through `pinentry-mac`, and the read then succeeding (M2); the search folders `/opt/homebrew/bin` and `/usr/local/bin` (M3a; the tests use substitute folders); with Homebrew's GnuPG, `pass` running the chosen `gpg` through the private `gpg` and `gpg2` links (M3).
 - "Control socket folder": the 104-byte path limit (M4a; the tests cover path lengths, the limit itself only exists on macOS); `/tmp` being `/private/tmp` (M5a to M5c, R2, R3); a listening socket still answering after its subfolder is renamed into place (M4b).
 - "Connecting", with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, and the error lines kept under `LogLevel=ERROR` (M6); the `Including file` and `Reading configuration data` lines of `ssh -vvv -G` (M7a).
+- "Tools and default approvals", with macOS's own `ssh`: the line `ssh -O check` prints for a master that is gone, which tells a vanished Connection from a command that exits with 255 (M6f).
 - "Process and lifetime": a busy process not taken for ended, a full listen queue refusing the check (M4c, M4d; the tests cover the retries on Linux).
 - "Harness setup guarantees": that Claude Code (Seatbelt) and pi enforce the shipped settings (the release check).
 
@@ -265,6 +266,11 @@ Use `remote_path: "/etc/hostname"` for `ssh_get` and `ssh_get_sudo`, and any abs
 
   - Closed port: `ssh_connect` to `test-closed`. Expected: `Connection refused`.
   - No answer: `ssh_connect` to `test-dead`. Expected after about 10 s: `timed out after 10 s.` and ssh's own line, `Operation timed out` or `Connection timed out`. (`timed out after 11 s.` with no line from ssh means the MCP server's cap ran out first.)
+- [ ] M6f. Record only: a vanished Connection is told apart by `ssh -O check` (`SPEC.md`, "Tools and default approvals"). With a Connection open to `test-pw`, `pgrep -fl 'ssh-secrets-mcp-[0-9]'` shows its master, with its control socket path in `ControlPath=…`.
+  - Master killed: `kill -9 <pid>`, which leaves the control socket behind. `ssh_run(host: "test-pw", command: "true")` fails with "The Connection to 'test-pw' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.", and `ssh_hosts` then shows no Connection open to `test-pw`.
+  - ssh's line printed by the command: open the Connection again, and take the new control socket path from `pgrep -fl 'ssh-secrets-mcp-[0-9]'`. `ssh_run(host: "test-pw", command: "echo 'Control socket connect(<control socket path>): Connection refused' >&2; exit 255")` returns that line, then `[exit 255]`, as an error, with nothing added. `ssh_hosts` still shows the Connection open, and `ssh_run(host: "test-pw", command: "true")` works.
+
+  Record the result of each, with the exact error.
 
 ### M7. `Include` lines and ssh's debug output
 
@@ -563,6 +569,7 @@ macOS <version>, <chip>; OpenSSH <ssh -V>; Node <version>; GnuPG <version>; pass
 | M6c no second login | | |
 | M6d no banner | | |
 | M6e error lines kept | | errors: |
+| M6f vanished Connection: master killed / ssh's line printed by the command | | |
 | M7a debug lines | | lines: |
 | M7b accepted globs | | |
 | M7c ~ expands under | | $HOME / account home |
