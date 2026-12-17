@@ -5,19 +5,30 @@ import { controlDirPath } from "./control-dir.ts";
 import { homeFolderProblem } from "./home-folder.ts";
 import { serveStdio } from "./stdio.ts";
 
-// Before anything else: the only problem that stops the MCP server from starting. exitCode, not exit(), so that the
-// error reaches stderr even where writes to a pipe are asynchronous (macOS).
-const problem = homeFolderProblem(process.env.HOME, userInfo().homedir);
-if (problem !== undefined) {
+/**
+ * Stop the MCP server from starting: exitCode, not exit(), so that the error reaches stderr even where writes to a pipe
+ * are asynchronous (macOS).
+ */
+const refuseToStart = (problem: string) => {
   process.stderr.write(`${problem}\n`);
   process.exitCode = 1;
-} else {
-  const uid = process.getuid?.();
-  if (uid === undefined) throw new Error("ssh-secrets-mcp needs a POSIX system (macOS).");
+};
 
-  await serveStdio({
-    configFile: join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"),
-    passStore: join(homedir(), ".password-store"),
-    controlDir: controlDirPath(uid),
-  });
+// Before anything else: the two problems that stop the MCP server from starting, no user id first, then the home folder.
+const uid = process.getuid?.();
+if (uid === undefined) {
+  refuseToStart(
+    `ssh-secrets-mcp cannot run on ${process.platform}: the operating system gives it no user id, which it needs for the control socket folder. Version 1 runs on macOS only.`,
+  );
+} else {
+  const problem = homeFolderProblem(process.env.HOME, userInfo().homedir);
+  if (problem !== undefined) {
+    refuseToStart(problem);
+  } else {
+    await serveStdio({
+      configFile: join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"),
+      passStore: join(homedir(), ".password-store"),
+      controlDir: controlDirPath(uid),
+    });
+  }
 }
