@@ -208,6 +208,12 @@ See ADR 0002.
   With three or more files, the list reads `<a>, <b> and <c>`, in both this note and the error of a refused key-only login (see "Connecting").
   Example: example-host-2, Login user example-user, no `pass` entry: `login_method` is `keys`, and `login_note` is "No pass entry named example-host-2/example-user, or ending with /example-host-2/example-user, exists: ssh_connect offers no password, and the sudo tools fail. For password login or sudo, the Operator adds that entry: PASSWORD_STORE_DIR=/Users/example-user/.password-store pass insert example-host-2/example-user."
 - **Given** an Allowlist alias that `ssh -G` cannot resolve, or that has no explicit `User` **Then** its entry says so; the other entries are still returned.
+  - For an alias that `ssh -G` cannot resolve, the `problem` reads `ssh -G cannot resolve '<alias>': <reason> ('ssh -G <alias>' shows the same error; Operator-Guide.md, "Error messages").` The reason is ssh's own error output, without its debug and version lines. It holds no debug line and no `Command failed: …` text.
+  - **Given** ssh's error output holds only debug and version lines **Then** the reason names the failure, one text per case:
+    - `ssh -G` ran past its time limit of 10 s: `ssh -G timed out after 10 s`
+    - a signal stopped it: `ssh -G was stopped by <SIGNAL>`
+    - it exited with a non-zero code: `ssh -G exited with code <n> and gave no reason`
+    Example: ssh prints only its version and `debug1:` lines, then exits with code 255: the `problem` of example-host-2 is "ssh -G cannot resolve 'example-host-2': ssh -G exited with code 255 and gave no reason ('ssh -G example-host-2' shows the same error; Operator-Guide.md, "Error messages")."
 - **Given** two or more matching `pass` entries (see "Reading Credentials") **Then** that Host's entry in the result says "ambiguous" and lists them.
 - **Given** the `pass` store cannot be read (see "Reading Credentials") **Then** each entry it affects says so in its `problem`, naming the `pass` store and the error code, and gives the login method, with its `login_note`, only for a key-only Host; the other entries are still returned.
 - No Credential is read: whether a `pass` entry exists is checked without decrypting it.
