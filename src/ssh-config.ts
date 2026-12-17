@@ -20,6 +20,8 @@ export interface SshConfigOptions {
   readonly localUser: string;
   /** The program run as `ssh -G`. Default: SSH_BIN. Tests only. */
   readonly sshGBin?: string;
+  /** The MCP server's environment, which every ssh it starts inherits, with `PATH` set to SAFE_PATH. */
+  readonly env: NodeJS.ProcessEnv;
 }
 
 /** Where a Connection to a Host really goes, as `ssh -G` reports it. */
@@ -93,7 +95,7 @@ const sshG = (alias: string, options: SshConfigOptions) =>
     execFile(
       options.sshGBin ?? SSH_BIN,
       args,
-      { env: { ...process.env, PATH: SAFE_PATH }, timeout: SSH_G_TIMEOUT_MS, signal },
+      { env: { ...options.env, PATH: SAFE_PATH }, timeout: SSH_G_TIMEOUT_MS, signal },
       (error, stdout, stderr) => {
         if (!error) return resume(Effect.succeed({ stdout, stderr }));
         const reason = stderr
