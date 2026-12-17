@@ -1033,6 +1033,34 @@ describe("ssh_put keeps one backup folder for each Connection", () => {
     expect(await readdir(backupRoot())).toEqual([FIRST_FOLDER]);
   });
 
+  test("an upload whose time runs out while it waits for another upload of the file fails without starting", async () => {
+    const clock = testClock();
+    const f = await connected({ clock });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await writeFile(join(f.workDir, "a.conf"), "a\n");
+    await writeFile(join(f.workDir, "b.conf"), "b\n");
+    await slow("cat");
+
+    const calls = ["a.conf", "b.conf"].map((local) =>
+      f.callTool("ssh_put", { host: "example-host-4", local_path: local, remote_path: target }),
+    );
+    // One upload waits in the slowed cat, the other for the lock; the waiting one's 120 s then run out.
+    await eventually(async () => expect(slowedPrograms()).not.toBe(""));
+    await Effect.runPromise(Effect.sleep("500 millis"));
+    await Effect.runPromise(clock.adjust(120_000));
+    await wakeSlowed();
+    const results = await Promise.all(calls);
+
+    const failed = results.filter((result) => result.isError === true).map(textOf);
+    expect(failed).toEqual([
+      `ssh_put to example-host-4:${target} timed out after 120 s waiting for another upload of ${target} on this Connection. ${target} was not changed.`,
+    ]);
+    const done = results.find((result) => result.isError !== true);
+    expect(await readFile(target, "utf8")).toBe(done && textOf(done).startsWith(`Uploaded ${join(f.workDir, "a.conf")} `) ? "a\n" : "b\n");
+    expect(await readdir(hostTmp)).toEqual([]);
+  });
+
   test("a backup made by a first upload that then failed stays the first backup", async () => {
     const f = await connected({ clock: testClock() });
     const target = join(remote, "app.conf");

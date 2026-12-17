@@ -622,6 +622,13 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
 
       return yield* connection.upload(remotePath, ({ recorded, record }) =>
         Effect.gen(function* () {
+          // The time ran out while another upload of the path held the lock: the script would get none.
+          if ((yield* Clock.currentTimeMillis) >= deadline) {
+            return yield* new ToolError({
+              message: `${tool} to ${where} timed out after ${seconds} waiting for another upload of ${remotePath} on this Connection. ${remotePath} was not changed.`,
+              cause: undefined,
+            });
+          }
           const { result, undone } = password === undefined ? yield* write(undefined, recorded) : yield* uploadThenWrite(recorded);
           const printed = parsePutOutput(result.out);
           const note = backupNote(printed, recorded);
