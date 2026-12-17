@@ -4,7 +4,7 @@
  * Host's files as root with `docker exec`, outside any Connection.
  */
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -303,6 +303,39 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(uploadsLeft()).toBe("");
     });
 
+    describe("when the upload arrives incomplete", () => {
+      /** While /run/sst-cat-drops exists, `cat` without arguments, the upload as the Login user, drops the last byte. Wrapped in place, as in "stopped half way". */
+      const CAT_DROPS = "/run/sst-cat-drops";
+      beforeAll(() => {
+        const wrapper = ["#!/bin/sh", `if [ $# -eq 0 ] && [ -f ${CAT_DROPS} ]; then /usr/bin/cat.real | head -c -1; exit; fi`, 'exec /usr/bin/cat.real "$@"'];
+        sshd.exec(`mv /usr/bin/cat /usr/bin/cat.real && printf '%s\\n' ${wrapper.map(shQuote).join(" ")} > /usr/bin/cat && chmod 0755 /usr/bin/cat`);
+      });
+      afterAll(() => {
+        sshd.exec("mv /usr/bin/cat.real /usr/bin/cat");
+      });
+      afterEach(() => {
+        sshd.exec(`rm -f ${CAT_DROPS}`);
+      });
+
+      test("the call fails with the upload's SHA-256 mismatch, naming its folder; the remote file is unchanged and no upload folder is left", async () => {
+        const { f } = await connected();
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        sshd.exec(`touch ${CAT_DROPS}`);
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+        expect(textOf(result)).toMatch(
+          new RegExp(
+            `^ssh_put_sudo to example-host-5:${target.replaceAll(".", "\\.")} failed: The upload to /tmp/ssh-secrets-mcp-up-[0-9a-f]{16} arrived incomplete or changed \\(SHA-256 mismatch\\)\\. ${target.replaceAll(".", "\\.")} was not changed\\.$`,
+          ),
+        );
+        expect(remoteFile(target).contents).toBe("old\n");
+        expect(uploadsLeft()).toBe("");
+      });
+    });
+
     describe("when stat does not give the owner, group and mode", () => {
       /**
        * While /run/sst-stat-fails names a path, one per line, `stat -c` fails for it, giving a reason on stderr as GNU
@@ -494,7 +527,8 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
   describe("stopped half way", () => {
     /**
      * While /run/sst-slow names a program alone, or with the file on its stdin (`sha256sum /path`), that program
-     * sleeps 10 s first: sudo's PATH is /usr/bin:/bin, so the real programs are wrapped in place.
+     * sleeps 10 s first: sudo's PATH is /usr/bin:/bin, so the real programs are wrapped in place. `upload` in place of
+     * the path names the file in the Login user's upload folder, whose name the test does not know in advance.
      */
     const SLOW = "/run/sst-slow";
     beforeAll(() => {
@@ -502,6 +536,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         sshd.exec(
           `mv /usr/bin/${name} /usr/bin/${name}.real && printf '%s\\n' '#!/bin/sh' ` +
             `'if [ -f ${SLOW} ]; then in=$(readlink /proc/$$/fd/0 2>/dev/null); ` +
+            `case "$in" in /tmp/ssh-secrets-mcp-up-*/data) in=upload;; esac; ` +
             `if grep -qxF "${name}" ${SLOW} || grep -qxF "${name} $in" ${SLOW}; then sleep 10; fi; fi' ` +
             `'exec /usr/bin/${name}.real "$@"' > /usr/bin/${name} && chmod 0755 /usr/bin/${name}`,
         );
@@ -604,15 +639,45 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
 
         const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
         await eventually(() => expect(uploadFolder()).not.toBe(""));
+        const folder = uploadFolder();
         await killMaster(f);
         const result = await call;
         sshd.exec(`rm -f ${SLOW}`);
 
         expect(textOf(result)).toBe(
-          `The Connection to 'example-host-5' vanished during the upload to a temporary folder, before ${target} was written: ${target} was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection. ${copyLeft(uploadFolder())}`,
+          `The Connection to 'example-host-5' vanished during the upload to a temporary folder, before ${target} was written: ${target} was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection. ${copyLeft(folder)}`,
         );
         expect(remoteFile(target).contents).toBe("old\n");
       });
+
+      // The file is larger than what reaches the Host before the slowed cat reads: it wakes after 10 s, reads only part
+      // of it, then end of input, and the upload's SHA-256 does not match.
+      test("during the upload as the Login user, the Host removes the upload folder once the remote shell ends", async () => {
+        const { f } = await connected();
+        await writeFile(join(f.workDir, "app.conf"), randomBytes(16 * 1024 * 1024));
+        slow("cat");
+
+        const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: join(remote, "app.conf") });
+        await eventually(() => expect(uploadFolder()).not.toBe(""));
+        await killMaster(f);
+        await call;
+
+        await eventuallyWithin(20_000, () => expect(uploadFolder()).toBe(""));
+      }, 40_000);
+
+      test("after the whole file is uploaded, before the Host gives the folder's name, the Host removes the upload folder", async () => {
+        const { f } = await connected();
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        // The upload script's SHA-256 check of its upload hangs: the whole file is there by then.
+        slow("sha256sum upload");
+
+        const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: join(remote, "app.conf") });
+        await eventually(() => expect(sshd.exec("cat /tmp/ssh-secrets-mcp-up-*/data 2>/dev/null || true")).toBe("new\n"));
+        await killMaster(f);
+        await call;
+
+        await eventuallyWithin(20_000, () => expect(uploadFolder()).toBe(""));
+      }, 40_000);
 
       // The test changes the mode of the control socket, which root ignores.
       test.skipIf(runsAsRoot)("when the MCP server cannot tell whether it vanished during the upload, the error says the remote file was not changed", async () => {
@@ -726,17 +791,20 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
   });
 });
 
-/** Wait until `check` passes, for at most 10 s. */
-const eventually = async (check: () => void | Promise<void>) => {
+/** Wait until `check` passes, for at most `ms`. */
+const eventuallyWithin = async (ms: number, check: () => void | Promise<void>) => {
   for (let i = 0; ; i++) {
     try {
       return await check();
     } catch (error) {
-      if (i >= 100) throw error;
+      if (i >= ms / 100) throw error;
       await new Promise((r) => setTimeout(r, 100));
     }
   }
 };
+
+/** Wait until `check` passes, for at most 10 s. */
+const eventually = (check: () => void | Promise<void>) => eventuallyWithin(10_000, check);
 
 describe("sudo file transfer listings", () => {
   test.each([
