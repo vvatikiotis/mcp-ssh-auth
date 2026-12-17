@@ -12,6 +12,14 @@ ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é
 
 Neither absolute paths nor plain `Include` paths get around it. Use an account whose home folder path holds none of these characters, and leave `HOME` set to it.
 
+The MCP server does not start either when `HOME` is set to another folder than the home folder of the Operator's account: it would read the config file and the `pass` store under `HOME`, but `~/.ssh/config`, `~/.gnupg` and the folders file transfers never touch under the account's home folder (SPEC.md, "Process and lifetime"). A trailing slash does not count, but a `HOME` that is a link to the account's home folder does. Its log then holds one line:
+
+```text
+ssh-secrets-mcp cannot run with HOME=/tmp/other: the home folder of the Operator's account is /Users/example-user. ssh, pass and the MCP server would read some files under one and some under the other. Leave HOME set to /Users/example-user (Operator-Guide.md, "Home folder").
+```
+
+Leave `HOME` set to the home folder of the account.
+
 ## `~/.ssh/config`
 
 The MCP server takes each Host's address, port, Login user and Route from `~/.ssh/config`, through `ssh -G` (SPEC.md, "Connecting"). It also reads the file itself, with every file it includes, to see which Host blocks set `User` and `IdentityFile` (SPEC.md, "Config file"). When it cannot be sure what ssh reads, it refuses the Host rather than guess: `ssh_hosts` shows the problem in that Host's entry, and `ssh_connect` fails with it. Only the Operator edits `~/.ssh/config`; the harness setup keeps the agent from changing it.
@@ -90,7 +98,6 @@ Refused, and what to write instead:
 | A `[` with no closing `]`, or a `/` inside a bracket set | `Include conf.d/[a.conf` | Rename the file, or use a plain path |
 | A plain path that names a folder, or a glob that matches one (links followed) | `Include conf.d` | Name the files: `Include conf.d/*.conf`, and keep folders out of the names the glob matches |
 | A glob matched in a folder holding a name outside ASCII (an accented letter, or a name that is not valid UTF-8) | `Include conf.d/*.conf` with `conf.d/café.conf` present | Rename or move that file, even if the glob does not match it |
-| A path starting with `~`, or relative, when `$HOME` is not the home folder of the Operator's account (ssh builds differ in which one they use) | `Include hosts/example-user.conf` with `HOME=/tmp/h` | The absolute path, or start the harness with `HOME` set to the account's home folder |
 
 ### Error messages
 
@@ -103,7 +110,6 @@ Each message names the Host. Those about an `Include` line end with the file and
 | `Cannot tell which files ~/.ssh/config includes for '<alias>': the Include argument '<arg>' holds <reason>` | One of the refused forms above | Rewrite the `Include` as the table above says |
 | `… the Include argument '<arg>' names the folder …` or `… matches the folder …` | The `Include` reaches a folder | Name files instead |
 | `… ssh may match the Include argument '<arg>' differently against <folder>, which holds a name outside ASCII` | A name outside ASCII in a folder that a glob is matched in | Rename or move every file there whose name is outside ASCII, even one the glob does not match |
-| `… the Include argument '<arg>' is expanded under the home folder, and $HOME (…) is not the home folder of the Operator's account (…)` | `HOME` is set to another folder | Use absolute paths, or fix `HOME` |
 | `… ssh did not report <path>, which exists` | ssh's list of included files is missing a file that the `Include` names | Run `ssh -vvv -G <alias>` and look for an `Including file` line for that path. If ssh prints none, its debug output has changed: report it |
 | `… ssh's debug output has changed (it does not say it read <file>)` | This ssh does not print `Reading configuration data` lines, so the MCP server cannot tell what ssh read | Report it, with `ssh -V`. Until the MCP server handles that ssh, Hosts work only without `Include` lines: copy the included blocks into `~/.ssh/config` |
 
