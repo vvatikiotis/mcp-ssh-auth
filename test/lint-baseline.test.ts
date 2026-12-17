@@ -41,6 +41,18 @@ describe("lint baseline", () => {
     });
   });
 
+  test("process.env destructured off process in src/ is a finding", () => {
+    const text = [
+      "const { env } = process;",
+      "const { env: e, argv } = process",
+      "let {\n  argv,\n  env,\n} = process;",
+      "const { env: { HOME } } = process;",
+    ].join("\n");
+    expect(countFindings(processEnvFindings([{ filename: "src/connections.ts", text }]))).toEqual({
+      "src/connections.ts": { "lint(process-env-outside-main)": 4 },
+    });
+  });
+
   test("process.env is no finding in src/main.ts, nor outside src/", () => {
     const text = "const env = { ...process.env };";
     const files = ["src/main.ts", "test/fixture.ts", "scripts/install-pi.ts"].map((filename) => ({ filename, text }));

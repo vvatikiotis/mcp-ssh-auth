@@ -48,14 +48,24 @@ export const countFindings = (diagnostics: ReadonlyArray<Diagnostic>): Counts =>
 const PROCESS_ENV = /\bprocess\s*(?:\??\.\s*env\b|\[\s*["'`]env["'`]\s*\])/g;
 
 /**
- * The finding oxlint's `effecttsgo(process-env)` misses, such as a spread `...process.env`: one per `process.env` in
- * `src/` outside `src/main.ts`, its owner. `files` are paths from the repo root, with their text.
+ * `env` destructured off `process`: `const { env } = process`, `let { env: e, argv } = process`, and one level
+ * deeper, `const { env: { HOME } } = process`.
+ */
+const PROCESS_ENV_DESTRUCTURED = /\{(?:[^{}]|\{[^{}]*\})*?\benv\b(?:[^{}]|\{[^{}]*\})*\}\s*=\s*process\b/g;
+
+/**
+ * The findings oxlint's `effecttsgo(process-env)` misses, such as a spread `...process.env` or a `{ env } = process`:
+ * one per `process.env` reached or destructured in `src/` outside `src/main.ts`, its owner. `files` are paths from the
+ * repo root, with their text.
  */
 export const processEnvFindings = (files: ReadonlyArray<{ readonly filename: string; readonly text: string }>): Diagnostic[] =>
   files.flatMap(({ filename, text }) =>
     !filename.startsWith("src/") || filename === "src/main.ts"
       ? []
-      : [...text.matchAll(PROCESS_ENV)].map(() => ({ filename, code: "lint(process-env-outside-main)" })),
+      : [...text.matchAll(PROCESS_ENV), ...text.matchAll(PROCESS_ENV_DESTRUCTURED)].map(() => ({
+          filename,
+          code: "lint(process-env-outside-main)",
+        })),
   );
 
 /** One line per file and rule whose count differs from `baseline`: `rose` above it, or `fell` below it. */
