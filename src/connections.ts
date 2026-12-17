@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { Effect, Redacted, Semaphore } from "effect";
+import { Deferred, Effect, Redacted, Semaphore } from "effect";
 import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
@@ -347,10 +347,10 @@ const failedLoginReason = (failed: FailedLogin) => {
 export const makeConnections = (options: ConnectionsOptions): Connections => {
   const open = new Map<string, Connection>();
   /**
-   * Logins in progress, by alias. `stop` ends one (the MCP server is exiting); `done` resolves once its call ended
+   * Logins in progress, by alias. `stop` ends one (the MCP server is exiting); `done` completes once its call ended
    * and, on failure, its master is closed.
    */
-  const opening = new Map<string, { readonly stop: AbortController; readonly done: Promise<void> }>();
+  const opening = new Map<string, { readonly stop: AbortController; readonly done: Deferred.Deferred<void> }>();
   /** Set once `closeAll` started: no new Connection is opened or recorded. */
   let closing = false;
 
@@ -574,8 +574,8 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         });
       }
       const stop = new AbortController();
-      let ended!: () => void;
-      opening.set(host, { stop, done: new Promise<void>((resolve) => (ended = resolve)) });
+      const done = Deferred.makeUnsafe<void>();
+      opening.set(host, { stop, done });
       // The time cap counts from here. Only reading the entry, during the login, is not counted.
       const startedAt = Date.now();
       return yield* Effect.gen(function* () {
@@ -610,9 +610,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         return { text: `Connected to '${host}' as ${loginUser} (${routeText(route)}; login: ${how}).` };
       }).pipe(
         Effect.ensuring(
-          Effect.sync(() => {
+          Effect.suspend(() => {
             opening.delete(host);
-            ended();
+            return Deferred.succeed(done, undefined);
           }),
         ),
       );
@@ -814,7 +814,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       // Stop the logins in progress, and wait until each closed the master it may have started.
       const logins = [...opening.values()];
       for (const login of logins) login.stop.abort();
-      yield* Effect.promise(() => Promise.all(logins.map((login) => login.done)));
+      yield* Effect.forEach(logins, (login) => Deferred.await(login.done), { discard: true });
       yield* Effect.forEach(
         [...open.entries()],
         ([alias, connection]) => {
