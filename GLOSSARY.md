@@ -51,3 +51,7 @@ _Avoid_: malicious agent, rogue agent
 **MCP server**:
 The local process that one harness starts; it owns that harness's **Connections** and reads the **Credentials**.
 _Avoid_: server (alone), daemon, backend
+
+**Harness**:
+The program the **Operator** runs an agent in, Claude Code or pi; it starts the **MCP server** and asks the **Operator** before the MCP server's tools run. Its own tools are the harness's tools.
+_Avoid_: client, agent app, host app
