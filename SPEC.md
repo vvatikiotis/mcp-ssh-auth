@@ -26,6 +26,7 @@ Status: implemented; version 1 runs on macOS. Two proposals are open (see "Propo
 
 - Version 1 runs on macOS only.
 - Each **Operator** installs the MCP server on their own machine. One **Operator** uses it from pi and Claude Code; the other **Operators** use it from Claude Code only.
+- pi and Claude Code use the same MCP server, not one extension per harness. See ADR 0005.
 - The other **Operators** run Linux and Windows, so they start using it in the next version (see "Linux and Windows" under "Proposed").
 
 ### Process and lifetime
