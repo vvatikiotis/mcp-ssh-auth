@@ -127,10 +127,10 @@ A downloaded file that only holds the sudo password is different: `ssh_get_sudo`
 
 ## A control socket cannot be checked
 
-A tool call fails with "Cannot tell whether the Connection to '<host>' …", or with "… cannot be checked: <code>" naming a socket, when the MCP server cannot check a socket in its subfolder of the control socket folder (SPEC.md, "A file or folder that exists but cannot be read"). `ssh_hosts` gives the same text in the Host's `problem`. `EACCES` means a folder above the socket refuses search. The MCP server still counts the Connection as open, so `ssh_connect` does not open a second one. Only the Operator can fix this: the harness's tools cannot write to the folder.
+A tool call fails with "Cannot tell whether the Connection to '<host>' …", or with "… cannot be checked: <code>" naming a socket, when the MCP server cannot check a socket in its subfolder of the control socket folder (SPEC.md, "A file or folder that exists but cannot be read"). `ssh_hosts` gives the same text in the Host's `problem`. `EACCES` means a folder above the socket refuses search. For a Connection that is already open, the MCP server still counts it as open, so `ssh_connect` does not open a second one. When `ssh_connect` fails with "Login to '<host>' … succeeded, but the control socket … of the new Connection cannot be checked", no Connection is open: the MCP server sent the new master `ssh -O exit`, and `ssh_connect` can be retried once the check passes. Only the Operator can fix this: the harness's tools cannot write to the folder.
 
 1. Run the `ls -ld` command the error gives. Both folders should be `drwx------` and owned by your OS user.
 2. If a mode is wrong, set it back with `chmod 700 <folder>`.
-3. Retry the call. The Connection works again once the check passes, or close it with `ssh_close`.
+3. Retry the call. Once the check passes, the Connection works again; close it with `ssh_close` if it is no longer needed.
 
 If the check still fails, restart the harness. The master closes at its 30-minute idle limit at the latest.

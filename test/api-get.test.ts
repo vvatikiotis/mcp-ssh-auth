@@ -213,6 +213,20 @@ describe("the forward", () => {
     expect(await f.sockets()).toEqual(sockets);
   });
 
+  test("a request that fails while the control socket cannot be checked gives the request's own failure, never a vanished Connection", async () => {
+    let failing = false;
+    const fileSystem = failingFileSystem((method, p) => (failing && method === "access" && basename(p).startsWith("ctl-") ? "EACCES" : undefined));
+    const { f } = await start({ fixture: { fileSystem } });
+    await connect(f);
+    api.respond = (_req, res) => {
+      failing = true;
+      res.socket?.destroy();
+    };
+    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`The request to API profile 'app' (http://localhost:${api.port}, as seen from 'example-host-4') failed: socket hang up`);
+  });
+
   test("a new forward whose socket cannot be checked fails the call, naming it and the code, and nothing is sent", async () => {
     const fileSystem = failingFileSystem((method, p) => (method === "access" && basename(p).startsWith("fwd-") ? "EACCES" : undefined));
     const { f, pass } = await start({ fixture: { fileSystem } });
