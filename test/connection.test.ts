@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { type AddressInfo, createServer } from "node:net";
+import { chmod, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { type AddressInfo, createServer, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { failingFileSystem } from "./failing-file-system.ts";
@@ -567,6 +567,61 @@ describe("vanished Connection", () => {
     const ran = await running;
     expect(ran.isError).toBe(true);
     expect(textOf(ran)).not.toContain("done");
+  });
+
+  test("a command that prints ssh's Control socket connect line and exits with 255 gets its own result; the Connection stays open", async () => {
+    const f = await start();
+    await connect(f);
+    const socket = await controlSocket(f);
+    const line = `Control socket connect(${socket}): Connection refused`;
+    const ran = await f.callTool("ssh_run", { host: "example-host-4", command: `echo '${line}' >&2; exit 255` });
+    expect(ran.isError).toBe(true);
+    expect(textOf(ran)).toBe(`${line}\n[exit 255]`);
+    expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
+    expect(masterAnswers(socket)).toBe(true);
+    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
+  });
+
+  // The local test sshd runs as this user, so the remote command can change the control socket; root ignores the mode.
+  test.skipIf(runsAsRoot)("exit 255, then ssh -O check answers otherwise: the call fails saying the command may or may not have run; the Connection stays open", async () => {
+    const f = await start();
+    await connect(f);
+    const socket = await controlSocket(f);
+    try {
+      const ran = await f.callTool("ssh_run", { host: "example-host-4", command: `chmod 000 ${socket}; exit 255` });
+      expect(ran.isError).toBe(true);
+      expect(textOf(ran)).toBe(
+        `Cannot tell whether the Connection to 'example-host-4' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: Control socket connect(${socket}): Permission denied. The command may or may not have run.`,
+      );
+    } finally {
+      await chmod(socket, 0o600);
+    }
+    expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
+    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
+  });
+
+  test("exit 255, then ssh -O check gets no answer in 10 s: the call fails saying so; the Connection stays open", async () => {
+    const f = await start();
+    await connect(f);
+    const socket = await controlSocket(f);
+    // A socket that accepts and never answers, put in place of the control socket by the remote command.
+    const silent = join(f.dir, "silent");
+    const clients: Socket[] = [];
+    const server = createServer((client) => clients.push(client));
+    await new Promise<void>((resolve) => server.listen(silent, resolve));
+    try {
+      const ran = await f.callTool("ssh_run", { host: "example-host-4", command: `mv ${socket} ${socket}.real && mv ${silent} ${socket}; exit 255` });
+      expect(ran.isError).toBe(true);
+      expect(textOf(ran)).toBe(
+        `Cannot tell whether the Connection to 'example-host-4' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: timed out after 10 s. The command may or may not have run.`,
+      );
+    } finally {
+      for (const client of clients) client.destroy();
+      await new Promise((resolve) => server.close(resolve));
+      await rename(`${socket}.real`, socket);
+    }
+    expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
+    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
   });
 });
 

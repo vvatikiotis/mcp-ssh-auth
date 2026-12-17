@@ -98,6 +98,9 @@ export const remoteArgs = (handle: ConnectionHandle, command: string): string[] 
 /** `ssh -O exit`: tells the master to close. */
 export const exitArgs = (handle: ConnectionHandle): string[] => [...configArgs(handle), "-O", "exit", ...tail(handle)];
 
+/** `ssh -O check`: asks the master whether it is running. */
+export const checkArgs = (handle: ConnectionHandle): string[] => [...configArgs(handle), "-O", "check", ...tail(handle)];
+
 /**
  * `ssh -O forward`: the master adds a forward from the local Unix socket `socket` to `remoteHost:remotePort` as seen
  * from the Host. No new login. Nothing here may clear the forward, so no `ClearAllForwardings`.

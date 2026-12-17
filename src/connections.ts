@@ -13,6 +13,7 @@ import { randomText } from "./random-text.ts";
 import { type RunResult, runProcess } from "./run-process.ts";
 import {
   CONNECT_TIMEOUT_S,
+  checkArgs,
   exitArgs,
   forwardArgs,
   type LoginMethod,
@@ -39,7 +40,7 @@ import { mustWithhold } from "./withheld.ts";
  */
 const CONNECT_CAP_S = CONNECT_TIMEOUT_S + 1;
 const CONNECT_CAP_MS = CONNECT_CAP_S * 1000;
-/** `ssh -O exit` talks to a local socket only; it should return at once. */
+/** `ssh -O exit`, `-O check` and `-O forward` talk to a local socket only; they should return at once. */
 const CONTROL_TIMEOUT_MS = 10_000;
 
 export interface ConnectionsOptions {
@@ -183,8 +184,11 @@ export interface Connections {
   readonly requireOpen: (host: string) => Effect.Effect<OpenConnection, ToolError, FileSystem.FileSystem>;
   /**
    * After an ssh command on `host` ended: whether the Connection vanished (ssh exits with 255 when the master is
-   * gone, after a direct login that the options refuse). If so, it is dropped from the record. Fails, keeping the
-   * record, when ssh exited with 255 and the control socket cannot be checked.
+   * gone, after a direct login that the options refuse). After exit 255 it counts as vanished when its control socket
+   * is gone, or when `ssh -O check` on it exits with 255 saying the socket refused the connection or is missing; the
+   * call's own output is never read, as the remote command can print anything. If vanished, it is dropped from the
+   * record. Fails, keeping the record, when ssh exited with 255 and the control socket cannot be checked, or
+   * `ssh -O check` gives any other answer or none in time.
    */
   readonly vanished: (host: string, handle: ConnectionHandle, result: RunResult) => Effect.Effect<boolean, ToolError, FileSystem.FileSystem>;
   /** `ssh_close`. Fails, closing nothing, when the control socket cannot be checked. */
@@ -817,9 +821,27 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         (code) =>
           `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and its control socket ${handle.controlPath} cannot be checked: ${code}. The command may or may not have run.`,
       );
-      const gone = !there || result.stderr.includes(`Control socket connect(${handle.controlPath})`);
+      const gone = !there || (yield* masterGone(host, handle));
       if (gone && open.get(host)?.handle === handle) yield* forget(host);
       return gone;
+    });
+
+  /** After exit 255, with the control socket there: ask the master with `ssh -O check` whether it is gone. */
+  const masterGone = (host: string, handle: ConnectionHandle) =>
+    Effect.gen(function* () {
+      const socket = handle.controlPath;
+      const check = yield* runProcess(SSH_BIN, checkArgs(handle), { env: sshEnv(options.ssh.env), timeoutMs: CONTROL_TIMEOUT_MS, warn: options.warn });
+      if (!check.timedOut && check.code === 0) return false;
+      const line = sshReason(check.stderr);
+      const goneLines = [`Control socket connect(${socket}): Connection refused`, `Control socket connect(${socket}): No such file or directory`];
+      if (!check.timedOut && check.code === 255 && goneLines.includes(line)) return true;
+      const why = check.timedOut
+        ? `timed out after ${CONTROL_TIMEOUT_MS / 1000} s`
+        : line || (check.code === null ? "ssh was stopped by a signal" : `ssh exited with ${check.code}`);
+      return yield* new ToolError({
+        message: `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: ${why}. The command may or may not have run.`,
+        cause: undefined,
+      });
     });
 
   const vanishedError = (host: string) =>
