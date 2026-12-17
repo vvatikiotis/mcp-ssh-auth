@@ -1,6 +1,8 @@
 /**
- * Lint with a shrink-only baseline: runs type-aware oxlint (`.oxlintrc.json`), adds its own check for `process.env`
- * in `src/` (see `processEnvFindings`), and compares the findings, counted per file and rule, with `lint-baseline.json`. CODING_STANDARDS.md says what the rules are for; the Effect correctness
+ * Lint with a shrink-only baseline: runs type-aware oxlint (`.oxlintrc.json`), drops its `node-builtin-import`
+ * findings for the Node modules kept on purpose (`KEPT_NODE_MODULES`, an allow list that rule has no option for),
+ * adds its own check for `process.env` in `src/` (see `processEnvFindings`), and compares the findings, counted per
+ * file and rule, with `lint-baseline.json`. CODING_STANDARDS.md says what the rules are for; the Effect correctness
  * rules run in `pnpm typecheck` instead.
  *
  * Usage: node scripts/lint.ts [--update]. Fails when a file has more findings of a rule than its baseline allows,
@@ -9,8 +11,9 @@
  * the baseline, but never raises an entry or adds one: new findings are fixed, not recorded.
  */
 
+import { join, resolve } from "node:path";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
-import { Console, Data, Effect, FileSystem, Path, Stdio } from "effect";
+import { Console, Data, Effect, FileSystem, Stdio } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 /** Findings per `file` then per rule `code`, e.g. `{ "src/api.ts": { "typescript(no-non-null-assertion)": 1 } }`. */
@@ -19,6 +22,11 @@ export type Counts = Record<string, Record<string, number>>;
 interface Diagnostic {
   readonly filename: string;
   readonly code: string;
+}
+
+/** An oxlint finding, as its JSON report gives it: `labels` point into the file, `offset` and `length` in UTF-8 bytes. */
+export interface OxlintDiagnostic extends Diagnostic {
+  readonly labels: ReadonlyArray<{ readonly span: { readonly offset: number; readonly length: number } }>;
 }
 
 /** A finding of a `lint(…)` rule of this script, with the 1-based `line` it starts on. */
@@ -37,8 +45,34 @@ const isCounts = (value: unknown): value is Counts =>
       typeof perRule === "object" && perRule !== null && Object.values(perRule).every((n) => Number.isInteger(n)),
   );
 
-const isDiagnostics = (value: unknown): value is { diagnostics: ReadonlyArray<Diagnostic> } =>
-  typeof value === "object" && value !== null && "diagnostics" in value && Array.isArray(value.diagnostics);
+const isLabel = (value: unknown): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  "span" in value &&
+  typeof value.span === "object" &&
+  value.span !== null &&
+  "offset" in value.span &&
+  typeof value.span.offset === "number" &&
+  "length" in value.span &&
+  typeof value.span.length === "number";
+
+const isDiagnostic = (value: unknown): value is OxlintDiagnostic =>
+  typeof value === "object" &&
+  value !== null &&
+  "filename" in value &&
+  typeof value.filename === "string" &&
+  "code" in value &&
+  typeof value.code === "string" &&
+  "labels" in value &&
+  Array.isArray(value.labels) &&
+  value.labels.every(isLabel);
+
+const isDiagnostics = (value: unknown): value is { diagnostics: ReadonlyArray<OxlintDiagnostic> } =>
+  typeof value === "object" &&
+  value !== null &&
+  "diagnostics" in value &&
+  Array.isArray(value.diagnostics) &&
+  value.diagnostics.every(isDiagnostic);
 
 /** Counts `diagnostics` per file and rule. */
 export const countFindings = (diagnostics: ReadonlyArray<Diagnostic>): Counts => {
@@ -49,6 +83,46 @@ export const countFindings = (diagnostics: ReadonlyArray<Diagnostic>): Counts =>
   }
   return counts;
 };
+
+const NODE_BUILTIN_IMPORT = "effecttsgo(node-builtin-import)";
+
+/**
+ * The Node modules kept on purpose, each with its reason: `pnpm lint` drops the `node-builtin-import` findings for
+ * them, in every file it covers. Lint does not decide a design choice (CODING_STANDARDS.md "Checks").
+ */
+const KEPT_NODE_MODULES: Readonly<Record<string, string>> = {
+  "node:path": "Path math. On Node, Effect's `Path` is `node:path` itself, and adds no typed errors.",
+  "node:crypto":
+    "`createHash` is a pure, synchronous hash, and Effect has no X.509 parser to replace `X509Certificate`.",
+  "node:http":
+    "The HTTP client in `src/http-client.ts` sends exactly the given headers over the forward's Unix socket, " +
+    "with a per-call CA list, and keeps only the tail of the body; `src/api.ts` checks header values with " +
+    "`validateHeaderValue`.",
+  "node:https": "As `node:http`: the HTTP client in `src/http-client.ts`.",
+};
+
+/** The module a `node-builtin-import` finding is about: the string literal its first label spans in the file's `text`. */
+const importedModule = ({ labels }: OxlintDiagnostic, text: string): string | undefined => {
+  const span = labels[0]?.span;
+  if (span === undefined) return undefined;
+  const bytes = new TextEncoder().encode(text).subarray(span.offset, span.offset + span.length);
+  return /^(["'`])(.*)\1$/s.exec(new TextDecoder().decode(bytes))?.[2];
+};
+
+/**
+ * `diagnostics` without the `node-builtin-import` findings for a module of `KEPT_NODE_MODULES`. `sources` maps each
+ * file of such a finding, by its path from the repo root, to its text; a finding whose module cannot be read is kept.
+ */
+export const dropAllowedImports = (
+  diagnostics: ReadonlyArray<OxlintDiagnostic>,
+  sources: Readonly<Record<string, string>>,
+): OxlintDiagnostic[] =>
+  diagnostics.filter((diagnostic) => {
+    const text = sources[diagnostic.filename];
+    if (diagnostic.code !== NODE_BUILTIN_IMPORT || text === undefined) return true;
+    const module = importedModule(diagnostic, text);
+    return module === undefined || !Object.hasOwn(KEPT_NODE_MODULES, module);
+  });
 
 /** `process.env` however it is reached: `process.env`, `process?.env` or `process["env"]`, spread or not. */
 const PROCESS_ENV = /\bprocess\s*(?:\??\.\s*env\b|\[\s*["'`]env["'`]\s*\])/g;
@@ -155,30 +229,41 @@ const runOxlint = Effect.gen(function* () {
   return report.diagnostics;
 });
 
+/** The text of each file, given as a path from the repo root `root`, that has a `node-builtin-import` finding. */
+const readImportingFiles = (root: string, diagnostics: ReadonlyArray<OxlintDiagnostic>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const importing = diagnostics.filter(({ code }) => code === NODE_BUILTIN_IMPORT);
+    const files = [...new Set(importing.map(({ filename }) => filename))];
+    const texts = yield* Effect.forEach(files, (file) =>
+      Effect.map(fs.readFileString(join(root, file)), (text) => [file, text] as const),
+    );
+    return Object.fromEntries(texts);
+  });
+
 /** The `.ts` files of `src/`, as paths from the repo root `root`, with their text. */
 const readSrc = (root: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const names = yield* fs.readDirectory(path.join(root, "src"), { recursive: true });
+    const names = yield* fs.readDirectory(join(root, "src"), { recursive: true });
     return yield* Effect.forEach(
       names.filter((name) => name.endsWith(".ts")).sort(),
-      (name) => Effect.map(fs.readFileString(path.join(root, "src", name)), (text) => ({ filename: path.join("src", name), text })),
+      (name) => Effect.map(fs.readFileString(join(root, "src", name)), (text) => ({ filename: join("src", name), text })),
     );
   });
 
 const main = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
   const args = yield* (yield* Stdio.Stdio).args;
-  const root = path.resolve(import.meta.dirname, "..");
-  const baselinePath = path.join(root, "lint-baseline.json");
+  const root = resolve(import.meta.dirname, "..");
+  const baselinePath = join(root, "lint-baseline.json");
   const baseline = yield* parseJson(yield* fs.readFileString(baselinePath), baselinePath);
   if (!isCounts(baseline)) {
     return yield* new LintError({ message: `${baselinePath} is not a map of file to rule to count.`, cause: undefined });
   }
   const own = processEnvFindings(yield* readSrc(root));
-  const current = countFindings([...(yield* runOxlint), ...own]);
+  const oxlint = yield* runOxlint;
+  const current = countFindings([...dropAllowedImports(oxlint, yield* readImportingFiles(root, oxlint)), ...own]);
   const { rose, fell } = compare(current, baseline);
   if (args.includes("--update")) {
     yield* fs.writeFileString(baselinePath, `${JSON.stringify(shrink(baseline, current), null, 2)}\n`);

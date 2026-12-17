@@ -1,5 +1,6 @@
+import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
-import { Effect, FileSystem, Path } from "effect";
+import { Effect, FileSystem } from "effect";
 
 /**
  * Copies what the installers run on (scripts/, src/, harness/, package.json) into the new folder `dest`, with
@@ -9,10 +10,9 @@ import { Effect, FileSystem, Path } from "effect";
 export const copyRepo = (dest: string): Promise<string> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const repo = path.join(import.meta.dirname, "..");
+    const repo = join(import.meta.dirname, "..");
     yield* fs.makeDirectory(dest, { recursive: true });
-    for (const part of ["scripts", "src", "harness", "package.json"]) yield* fs.copy(path.join(repo, part), path.join(dest, part));
-    yield* fs.symlink(path.join(repo, "node_modules"), path.join(dest, "node_modules"));
+    for (const part of ["scripts", "src", "harness", "package.json"]) yield* fs.copy(join(repo, part), join(dest, part));
+    yield* fs.symlink(join(repo, "node_modules"), join(dest, "node_modules"));
     return yield* fs.realPath(dest);
   }).pipe(Effect.provide(NodeServices.layer), Effect.runPromise);
