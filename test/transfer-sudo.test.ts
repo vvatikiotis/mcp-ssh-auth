@@ -55,7 +55,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
   /** A root-only folder on the Host for each test. */
   let remote: string;
   afterEach(() => {
-    if (remote) sshd.exec(`rm -rf ${remote} /var/backups/ssh-secrets-mcp /home/pwuser/.ssh`);
+    if (remote) sshd.exec(`rm -rf ${remote} /var/backups/ssh-secrets-mcp /home/pwuser/.ssh /home/pwuser/.ssh-secrets-mcp-backups`);
   });
 
   interface StartOptions {
@@ -176,7 +176,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(remoteFile(target)).toEqual({ owner: "root", group: "root", mode: "644", contents: "root contents\n" });
     });
 
-    test("backs up an existing file to /var/backups/ssh-secrets-mcp/<timestamp>/…, overwriting it in place", async () => {
+    test("backs up an existing file to /var/backups/ssh-secrets-mcp/<the time the Connection opened>/…, overwriting it in place", async () => {
       const { f } = await connected();
       const target = join(remote, "app.conf");
       sshd.exec(`printf 'old\\n' > ${target} && chown pwuser:daemon ${target} && chmod 0640 ${target}`);
@@ -198,6 +198,26 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(remoteFile(target)).toEqual({ owner: "pwuser", group: "daemon", mode: "640", contents: "new contents\n" });
       expect(sshd.exec(`stat -c %i ${target}`)).toBe(inode);
       expect(remoteFile(backup)).toEqual({ owner: "pwuser", group: "daemon", mode: "640", contents: "old\n" });
+    });
+
+    test("after ssh_put changed a file on the same Connection, keeps no second backup and names the one ssh_put made", async () => {
+      const { f } = await connected();
+      sshd.exec(`chmod 0755 ${remote} && install -d -o pwuser ${remote}/pw && printf 'old\\n' > ${remote}/pw/app.conf && chown pwuser ${remote}/pw/app.conf && chmod 0640 ${remote}/pw/app.conf`);
+      const target = join(remote, "pw", "app.conf");
+      await writeFile(join(f.workDir, "app.conf"), "first\n");
+      expect((await f.callTool("ssh_put", { host: "example-host-5", local_path: "app.conf", remote_path: target })).isError).toBeFalsy();
+      await writeFile(join(f.workDir, "app.conf"), "second\n");
+
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+      const stamp = sshd.exec("ls /home/pwuser/.ssh-secrets-mcp-backups").trim();
+      const backup = `/home/pwuser/.ssh-secrets-mcp-backups/${stamp}${target}`;
+      expect(textOf(result)).toMatch(
+        new RegExp(`\\nThe backup from before this Connection first changed the file stays in ${backup}\\. The file kept its owner pwuser, group root, mode 0640\\.$`),
+      );
+      expect(remoteFile(target).contents).toBe("second\n");
+      expect(remoteFile(backup).contents).toBe("old\n");
+      expect(sshd.exec("ls -A /var/backups/ssh-secrets-mcp")).toBe("");
     });
 
     test("a new file belongs to owner, given as user:group or user", async () => {

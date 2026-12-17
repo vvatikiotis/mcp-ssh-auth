@@ -1,6 +1,6 @@
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { Clock, Deferred, Effect, FileSystem, Redacted, Semaphore } from "effect";
+import { Clock, DateTime, Deferred, Effect, FileSystem, Redacted, Semaphore } from "effect";
 import type { SecureRandom } from "effect/crypto";
 import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
@@ -59,9 +59,20 @@ export interface ConnectionsOptions {
   readonly askpass: Uint8Array;
 }
 
-/** One Connection this MCP server opened. */
-interface Connection {
+/** What a transfer tool needs of an open Connection. */
+export interface OpenConnection {
   readonly handle: ConnectionHandle;
+  /** When the Connection opened, read once by `ssh_connect`: `ssh_put` and `ssh_put_sudo` back up into a folder named after it. */
+  readonly openedAt: DateTime.Utc;
+  /**
+   * The remote files `ssh_put` and `ssh_put_sudo` backed up or created on this Connection, by remote path: the path
+   * of the first backup, or `undefined` for a file this Connection created.
+   */
+  readonly firstBackups: Map<string, string | undefined>;
+}
+
+/** One Connection this MCP server opened. */
+interface Connection extends OpenConnection {
   readonly route: Route;
   /** API forwards on this Connection: their local Unix socket, by the key the caller chose. */
   readonly forwards: Map<string, string>;
@@ -96,8 +107,7 @@ export interface RunSudoRequest extends HostRequest {
 }
 
 /** What a `_sudo` tool runs with: the open Connection, and the Login user's sudo password. */
-export interface SudoAccess {
-  readonly handle: ConnectionHandle;
+export interface SudoAccess extends OpenConnection {
   readonly password: Redacted.Redacted<string>;
 }
 
@@ -132,7 +142,7 @@ export interface Connections {
    */
   readonly forward: (host: string, key: string, remote: ForwardRemote) => Effect.Effect<string, ToolError, FileSystem.FileSystem>;
   /** The open Connection to `host`, for a tool that runs its own ssh commands on it; fails if none is open. */
-  readonly requireOpen: (host: string) => Effect.Effect<ConnectionHandle, ToolError>;
+  readonly requireOpen: (host: string) => Effect.Effect<OpenConnection, ToolError>;
   /**
    * After an ssh command on `host` ended: whether the Connection vanished (ssh exits with 255 when the master is
    * gone, after a direct login that the options refuse). If so, it is dropped from the record.
@@ -612,13 +622,14 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         // The Connection is recorded only after the root check, so no other call can use it before then. A failed,
         // timed-out or aborted login or check must not leave a master or a socket file behind.
         const capMs = CONNECT_CAP_MS - ((yield* Clock.currentTimeMillis) - startedAt);
-        const { how } = yield* openMaster(host, handle, resolved, login, entry, capMs, stop.signal).pipe(
+        const { how, openedAt } = yield* openMaster(host, handle, resolved, login, entry, capMs, stop.signal).pipe(
           Effect.tap(({ remainingMs }) => checkRoot(host, handle, root, remainingMs, stop.signal)),
           // closeAll may have started during the checks: it would not see this Connection.
           Effect.tap(() => (closing ? stoppedError(host) : Effect.void)),
+          Effect.flatMap(({ how }) => Effect.map(DateTime.now, (openedAt) => ({ how, openedAt }))),
           Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : exitMaster(handle))),
         );
-        open.set(host, { handle, route, forwards: new Map(), forwardLock: Semaphore.makeUnsafe(1) });
+        open.set(host, { handle, openedAt, firstBackups: new Map(), route, forwards: new Map(), forwardLock: Semaphore.makeUnsafe(1) });
         return { text: `Connected to '${host}' as ${loginUser} (${routeText(route)}; login: ${how}).` };
       }).pipe(
         Effect.ensuring(
@@ -685,7 +696,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   const requireOpen: Connections["requireOpen"] = (host) =>
     Effect.suspend(() => {
       const connection = current(host);
-      return connection ? Effect.succeed(connection.handle) : Effect.fail(notOpen(host));
+      return connection ? Effect.succeed(connection) : Effect.fail(notOpen(host));
     });
 
   const forward: Connections["forward"] = (host, key, remote) =>
@@ -744,7 +755,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
 
   const run: Connections["run"] = (host, command, timeoutMs) =>
     Effect.gen(function* () {
-      const handle = yield* requireOpen(host);
+      const { handle } = yield* requireOpen(host);
       const result = yield* runProcess(SSH_BIN, remoteArgs(handle, command), {
         env: sshEnv(options.ssh.env),
         timeoutMs,
@@ -789,9 +800,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           cause: undefined,
         });
       }
-      const handle = yield* requireOpen(host);
-      const password = yield* sudoPassword(host, handle.loginUser);
-      return { handle, password };
+      const connection = yield* requireOpen(host);
+      const password = yield* sudoPassword(host, connection.handle.loginUser);
+      return { handle: connection.handle, openedAt: connection.openedAt, firstBackups: connection.firstBackups, password };
     });
 
   const withhold: Connections["withhold"] = (host) =>

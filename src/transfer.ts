@@ -11,7 +11,7 @@ import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Clock, DateTime, Effect, FileSystem, Redacted } from "effect";
 import type { SecureRandom } from "effect/crypto";
-import { type Connections, type HostRequest, sshEnv, sshReason } from "./connections.ts";
+import { type Connections, type HostRequest, type OpenConnection, sshEnv, sshReason } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
 import { cleanUp, codeOf, errorCode, isMissing, nodeError } from "./files.ts";
@@ -79,9 +79,15 @@ const TAR_HINT = "File transfers copy single files only: pack a folder into an a
 
 /**
  * The script of `ssh_put` and `ssh_put_sudo`. It copies the file into a private folder `work` (from stdin, or through
- * sudo from the folder `upload` that the Login user filled), which also records how far it got (`pid`, then `backup`
- * or `new`), so that `undoScript` can put things back after a timeout or abort. Prints `backup <path>` and
- * `kept <owner, group, mode>` for an existing file, `made <owner, group, mode>` for a new one, then `sha256 <hex>`.
+ * sudo from the folder `upload` that the Login user filled), which also records how far it got (`pid`, then `scratch`
+ * and `backup`, or `new`), so that `undoScript` can put things back after a timeout or abort.
+ *
+ * An existing file is backed up into the Connection's folder `<root>/<stamp>` when `first` (this Connection has not
+ * backed up or created it yet) and no backup of it is there; otherwise into the temporary folder
+ * `<root>/<stamp>-temporary-<id>`, which is deleted once the file is written or restored. Prints `backup <path>` for a
+ * kept backup, `earlier <path>` for a kept backup already there, and `kept <owner, group, mode>`; `new`, then
+ * `made <owner, group, mode>` for a new file; `left <folder>` for a temporary folder it could not delete; then
+ * `sha256 <hex>`.
  */
 const putScript = (o: {
   tool: string;
@@ -92,7 +98,12 @@ const putScript = (o: {
   mode: string | undefined;
   /** Through sudo: who owns a new file, and the folder whose `data` holds the uploaded file. */
   sudo: { owner: string; upload: string } | undefined;
+  /** The name of the Connection's backup folder. */
   stamp: string;
+  /** Whether this Connection has not yet backed up or created the file. */
+  first: boolean;
+  /** The call's random id, which names its temporary backup folder. */
+  id: string;
   work: string;
 }) => {
   const backups = o.sudo ? SUDO_BACKUPS : USER_BACKUPS;
@@ -131,9 +142,13 @@ trap 'rm -rf -- "$w"' EXIT
 echo $$ > "$w/pid"
 ${o.sudo ? `cat -- ${shQuote(`${o.sudo.upload}/data`)} > "$w/data"` : `cat > "$w/data"`} || fail "The upload to $w failed; $t was not changed."
 [ "$(sum "$w/data")" = "$want" ] || fail "The upload arrived incomplete or changed (SHA-256 mismatch); $t was not changed."
+drop() { if rm -rf -- "$x"; then printf ', then deleted it'; else printf '; deleting it failed'; fi; }
 rollback() {
   if [ -f "$w/backup" ]; then
-    if cat -- "$b" > "$t" && [ "$(sum "$t")" = "$(sum "$b")" ]; then fail "$1; restored the old file from the backup $b."; fi
+    if cat -- "$b" > "$t" && [ "$(sum "$t")" = "$(sum "$b")" ]; then
+      [ -f "$w/scratch" ] && fail "$1; restored the old file from the temporary backup $b$(drop)."
+      fail "$1; restored the old file from the backup $b."
+    fi
     fail "$1; RESTORING FAILED: $t may be damaged. The old file is in $b."
   fi
   rm -f -- "$t" && fail "$1; removed the new file."
@@ -141,14 +156,22 @@ rollback() {
 }
 if [ -e "$t" ]; then
   b=${backups.word}/${o.stamp}$t
-  { (umask 077; mkdir -p -- "$(dirname -- "$b")") && cp -p -- "$t" "$b"; } || fail "The backup to $b failed; $t was not changed."
+  if ${o.first ? `[ ! -e "$b" ] && [ ! -L "$b" ]` : "false"}; then
+    { (umask 077; mkdir -p -- "$(dirname -- "$b")") && cp -p -- "$t" "$b"; } || fail "The backup to $b failed; $t was not changed."
+    echo "backup $b"
+  else
+    if [ -e "$b" ]; then echo "earlier $b"; fi
+    x=${backups.word}/${o.stamp}-temporary-${o.id}; b=$x$t
+    printf '%s\\n' "$x" > "$w/scratch"
+    { (umask 077; mkdir -p -- "$(dirname -- "$b")") && cp -p -- "$t" "$b"; } || { rm -rf -- "$x"; fail "The temporary backup to $b failed; $t was not changed."; }
+  fi
   printf '%s\\n' "$b" > "$w/backup"
-  echo "backup $b"
   echo "kept $own"
   cat -- "$w/data" > "$t" || rollback "Writing $t failed"
 else
   (umask 077; set -C; : > "$t") || fail "Cannot create $t; it was not changed."
   : > "$w/new"
+  echo new
 ${o.sudo ? `  chown -- ${shQuote(o.sudo.owner)} "$t" || rollback "Setting the owner of $t to ${o.sudo.owner} failed"
 ` : ""}  cat -- "$w/data" > "$t" || rollback "Writing $t failed"
   chmod -- "$mode" "$t" || rollback "Setting the mode of $t failed"
@@ -157,6 +180,7 @@ ${o.sudo ? `  chown -- ${shQuote(o.sudo.owner)} "$t" || rollback "Setting the ow
 fi
 s=$(sum "$t")
 [ "$s" = "$want" ] || rollback "The SHA-256 of $t after writing is \${s:-unknown}, not $want"
+if [ -f "$w/scratch" ]; then rm -rf -- "$x" || echo "left $x"; fi
 echo "sha256 $s"
 `;
 };
@@ -173,7 +197,7 @@ echo "upload $u"
 
 /**
  * After a timeout or abort: stop the `ssh_put` script if it still runs, then restore the backup or remove the new
- * file, as on a failed write. Prints what it did.
+ * file, as on a failed write, and delete a temporary backup unless restoring failed. Prints what it did.
  */
 const undoScript = (file: string, work: string) => `t=${shQuote(file)}; w=${work}
 if [ ! -d "$w" ] || [ -L "$w" ] || [ ! -O "$w" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; exit 0; fi
@@ -182,12 +206,19 @@ if [ -f "$w/pid" ]; then
   kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
   n=0; while kill -0 "$p" 2>/dev/null && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
 fi
+x=
+if [ -f "$w/scratch" ]; then IFS= read -r x < "$w/scratch"; fi
 if [ -f "$w/backup" ]; then
   IFS= read -r b < "$w/backup"
-  if cat -- "$b" > "$t"; then echo "Restored $t from the backup $b."; else echo "RESTORING FAILED: $t may be damaged. The old file is in $b."; fi
+  if ! cat -- "$b" > "$t"; then echo "RESTORING FAILED: $t may be damaged. The old file is in $b."
+  elif [ -z "$x" ]; then echo "Restored $t from the backup $b."
+  elif rm -rf -- "$x"; then echo "Restored $t from the temporary backup $b, then deleted it."
+  else echo "Restored $t from the temporary backup $b; deleting it failed."
+  fi
 elif [ -f "$w/new" ]; then
   if rm -f -- "$t"; then echo "Removed the new file $t."; else echo "Could not remove the new file $t."; fi
 else
+  if [ -n "$x" ]; then rm -rf -- "$x"; fi
   echo "$t was not changed."
 fi
 rm -rf -- "$w"
@@ -307,30 +338,82 @@ const readOpened = (path: string, tool: string) =>
     catch: (e) => new ToolError({ message: e instanceof Error ? e.message : String(e), cause: e }),
   });
 
-/** A backup folder name: the time, to the millisecond, in UTC. */
+/** A Connection's backup folder name: the time it opened, to the millisecond, in UTC. */
 const timestamp = (time: DateTime.Utc) => DateTime.formatIso(time).replace(/[:.]/g, "-");
 
 /** The lines the `ssh_put` script printed; each may be missing. */
 interface PutOutput {
+  /** The backup this call made and kept. */
   readonly backup: string | undefined;
+  /** A kept backup of the file that was already in the Connection's folder. */
+  readonly earlier: string | undefined;
+  /** The script created the file. */
+  readonly created: boolean;
   readonly kept: string | undefined;
   readonly made: string | undefined;
+  /** A temporary backup folder the script could not delete. */
+  readonly left: string | undefined;
   /** The SHA-256 the script printed. */
   readonly checked: string | undefined;
 }
 
 const parsePutOutput = (out: string): PutOutput => ({
   backup: /^backup (.+)$/m.exec(out)?.[1],
+  earlier: /^earlier (.+)$/m.exec(out)?.[1],
+  created: /^new$/m.test(out),
   kept: /^kept (.+)$/m.exec(out)?.[1],
   made: /^made (.+)$/m.exec(out)?.[1],
+  left: /^left (.+)$/m.exec(out)?.[1],
   checked: /^sha256 ([0-9a-f]{64})$/m.exec(out)?.[1],
 });
 
+/**
+ * Record on the Connection what the script printed of the file's first backup: the backup it made, one already in the
+ * Connection's folder, or that it created the file. The first record of a file stays.
+ */
+const recordFirstBackup = (firstBackups: OpenConnection["firstBackups"], remotePath: string, printed: PutOutput) => {
+  if (firstBackups.has(remotePath)) return;
+  const first = printed.backup ?? printed.earlier;
+  if (first !== undefined || printed.created) firstBackups.set(remotePath, first);
+};
+
+/** The backup a successful upload names: unset for a new file. `first`: the Connection's record of the file. */
+const existingBackup = (printed: PutOutput, first: string | undefined): BackupNote | undefined => {
+  if (printed.kept === undefined) return undefined;
+  if (printed.backup !== undefined) return { kind: "made", path: printed.backup };
+  return first === undefined ? { kind: "none" } : { kind: "earlier", path: first };
+};
+
+/** The backup a successful upload over an existing file names. */
+type BackupNote =
+  /** This call made it, and it is kept. */
+  | { readonly kind: "made"; readonly path: string }
+  /** An earlier upload on this Connection made it. */
+  | { readonly kind: "earlier"; readonly path: string }
+  /** None: this Connection created the file. */
+  | { readonly kind: "none" };
+
 /** What the Host reported of a successful write: the backup of an existing file, and the owner, group and mode it read. */
 interface PutReport {
-  readonly backup: string | undefined;
+  /** Unset for a new file. */
+  readonly backup: BackupNote | undefined;
   readonly ownerGroupMode: string;
+  /** A temporary backup folder that could not be deleted. */
+  readonly left: string | undefined;
 }
+
+/** The line of a successful upload's result about the file's backup, and its owner, group and mode. */
+const backupLine = (backup: BackupNote | undefined, ownerGroupMode: string) => {
+  if (backup === undefined) return `New file: ${ownerGroupMode}.`;
+  switch (backup.kind) {
+    case "made":
+      return `Backup of the old file: ${backup.path}. The file kept its ${ownerGroupMode}.`;
+    case "earlier":
+      return `The backup from before this Connection first changed the file stays in ${backup.path}. The file kept its ${ownerGroupMode}.`;
+    case "none":
+      return `No backup: this Connection created the file. The file kept its ${ownerGroupMode}.`;
+  }
+};
 
 /** The text of a successful `ssh_put` or `ssh_put_sudo`. */
 const putSuccessText = (o: {
@@ -345,9 +428,8 @@ const putSuccessText = (o: {
   [
     `Uploaded ${o.local} to ${o.where} as ${o.throughSudo ? "root through sudo" : o.loginUser}.`,
     `Size: ${o.size} bytes. SHA-256: ${o.hash} (checked on the Host).`,
-    o.report.backup
-      ? `Backup of the old file: ${o.report.backup}. The file kept its ${o.report.ownerGroupMode}.`
-      : `New file: ${o.report.ownerGroupMode}.`,
+    backupLine(o.report.backup, o.report.ownerGroupMode),
+    ...(o.report.left === undefined ? [] : [`The temporary backup ${o.report.left} could not be deleted.`]),
   ].join("\n");
 
 /** The text of a successful `ssh_get` or `ssh_get_sudo`. */
@@ -379,11 +461,13 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     request: HostRequest,
     sudo: boolean,
   ): Effect.Effect<
-    { readonly handle: ConnectionHandle; readonly password: Redacted.Redacted<string> | undefined },
+    OpenConnection & { readonly password: Redacted.Redacted<string> | undefined },
     ToolError,
     FileSystem.FileSystem | SecureRandom.SecureRandom
   > =>
-    sudo ? connections.sudo(request) : connections.requireOpen(request.host).pipe(Effect.map((handle) => ({ handle, password: undefined })));
+    sudo
+      ? connections.sudo(request)
+      : connections.requireOpen(request.host).pipe(Effect.map((connection) => ({ ...connection, password: undefined })));
 
   /**
    * Run a script on the Host as the Login user, with `input` on stdin; or, given the sudo password, through sudo,
@@ -425,9 +509,11 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     readonly hash: string;
     readonly result: RunResult;
     readonly undone: string | undefined;
+    /** What the script printed, from `result`. */
+    readonly printed: PutOutput;
   }) =>
     Effect.gen(function* () {
-      const { tool, host, where, handle, password, hash, result, undone } = o;
+      const { tool, host, where, handle, password, hash, result, undone, printed } = o;
       if (
         password !== undefined &&
         (mustWithhold(result.out, password, result.outTruncated) || (undone !== undefined && mustWithhold(undone, password, false)))
@@ -444,21 +530,20 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           cause: undefined,
         });
       }
-      const printed = parsePutOutput(result.out);
       if (printed.checked !== hash) {
         return yield* new ToolError({
           message: `${tool} to ${where}: the Host did not confirm the SHA-256 ${hash}.${printed.backup ? ` Backup of the old file: ${printed.backup}.` : ""}`,
           cause: undefined,
         });
       }
-      const ownerGroupMode = printed.backup ? printed.kept : printed.made;
+      const ownerGroupMode = printed.kept ?? printed.made;
       if (ownerGroupMode === undefined) {
         return yield* new ToolError({
           message: `${tool} to ${where}: the Host did not report the owner, group and mode of the file.${printed.backup ? ` Backup of the old file: ${printed.backup}.` : ""}`,
           cause: undefined,
         });
       }
-      return { backup: printed.backup, ownerGroupMode } satisfies PutReport;
+      return ownerGroupMode;
     });
 
   const put: Transfers["put"] = ({ host, entry, localPath, remotePath, mode, sudo }) =>
@@ -469,7 +554,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       const owner = sudo ? yield* checkOwner(sudo.owner) : undefined;
       const local = yield* resolveLocalPath(localPath, options.localPaths);
       const data = yield* readLocalFile(local, tool);
-      const { handle, password } = yield* connectionFor({ host, entry }, sudo !== undefined);
+      const { handle, password, openedAt, firstBackups } = yield* connectionFor({ host, entry }, sudo !== undefined);
       const hash = sha256(data);
       const id = yield* randomText(8, "hex");
       const work = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-${id}`;
@@ -489,7 +574,9 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             newFileArgs,
             mode: newMode,
             sudo: owner !== undefined && upload !== undefined ? { owner, upload } : undefined,
-            stamp: timestamp(yield* DateTime.now),
+            stamp: timestamp(openedAt),
+            first: !firstBackups.has(remotePath),
+            id,
             work,
           });
           // As the Login user the file goes on stdin; through sudo the password does, and the script reads `upload`.
@@ -530,7 +617,15 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       });
 
       const { result, undone } = password === undefined ? yield* write(undefined) : yield* uploadThenWrite;
-      const report = yield* checkPutResult({ tool, host, where, handle, password, hash, result, undone });
+      const printed = parsePutOutput(result.out);
+      // Also when the call fails: the Host may have backed up or created the file before.
+      recordFirstBackup(firstBackups, remotePath, printed);
+      const ownerGroupMode = yield* checkPutResult({ tool, host, where, handle, password, hash, result, undone, printed });
+      const report: PutReport = {
+        backup: existingBackup(printed, firstBackups.get(remotePath)),
+        ownerGroupMode,
+        left: printed.left,
+      };
       return {
         text: putSuccessText({ local, where, loginUser: handle.loginUser, throughSudo: password !== undefined, size: data.length, hash, report }),
       };
