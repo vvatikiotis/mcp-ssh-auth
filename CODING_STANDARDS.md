@@ -6,8 +6,8 @@ The rules to hold while writing and reviewing code in `src/`, `scripts/`, `harne
 
 - `pnpm typecheck`: the Effect build of `tsc` (`effect-tsgo tsc`) with the strict options in `tsconfig.json` and the Effect correctness rules of its `@effect/language-service` plugin. Every rule of the pinned `@effect/tsgo` is listed there as `error` or `off`, except the deprecated `preferSchemaOverJson`, which Effect replaced with `globalJson` and `globalJsonInEffect` (both listed); a rule that an upgrade adds runs at its own default until it is listed, so an upgrade lists its new rules. These rules have no baseline: the code passes all of them. Plain `tsc` does not run them.
 - The editor shows the same `tsc` errors as you type. `pnpm install` patches `node_modules/typescript` with the Effect build (`effect-tsgo patch` in the `prepare` script), and `.vscode/settings.json` points VS Code's TypeScript 7 extension (`TypeScriptTeam.native-preview`, installed by hand) at it. If the patch is missing, only the editor loses the Effect errors: `pnpm typecheck` calls `effect-tsgo tsc` itself.
-- `pnpm lint`: type-aware oxlint (`.oxlintrc.json`): the TypeScript rules (types, promises, switches, complexity) and, through `@effect/tsgo`, the global API rules and `node-builtin-import`.
-- Each rule below names the check that enforces it: `tsc` rules in camelCase as `tsconfig.json` lists them, oxlint rules in kebab-case.
+- `pnpm lint`: type-aware oxlint (`.oxlintrc.json`): the TypeScript rules (types, promises, switches, complexity) and, through `@effect/tsgo`, the global API rules and `node-builtin-import`; and the checks of `scripts/lint.ts` itself, named `lint(…)`.
+- Each rule below names the check that enforces it: `tsc` rules in camelCase as `tsconfig.json` lists them, oxlint rules in kebab-case, the checks of `scripts/lint.ts` as `lint(…)`.
 - The pre-commit hook (`scripts/git-hooks/pre-commit`, installed by `pnpm install`) runs both when a commit touches a `.ts` file, `.oxlintrc.json`, `lint-baseline.json`, `tsconfig.json` or `package.json`. They check the working tree, not only what is staged.
 - Older oxlint findings are counted per file and rule in `lint-baseline.json`, which only shrinks. A new finding fails `pnpm lint`; fix it, never add it to the baseline. A file you touch should leave review with fewer. When a fix lowers a count, `pnpm lint` fails until you run `pnpm lint --update` in the same commit.
 - Never silence a rule with a disable comment.
@@ -59,7 +59,7 @@ Inside `Effect.gen`, a failure is a value in the error channel, not a thrown exc
 
 ### Effects stay inside their boundary
 
-- Run an Effect only at a boundary: an entry point (the MCP server's, through `startMcpServer` in `src/server.ts`, where Effect meets the MCP SDK; and each script run on its own: `scripts/lint.ts`, `scripts/docs-check.ts`, `scripts/install-claude-code.ts`, `scripts/install-pi.ts`), and in tests. Anywhere else, return an Effect.
+- Run an Effect only at a boundary: an entry point (the MCP server's, through `startMcpServer` in `src/server.ts`, where Effect meets the MCP SDK; or a script run on its own that uses Effect), and in tests. Anywhere else, return an Effect.
 - Never swallow a failure silently. Catch the tag you expect, or log what you drop.
 - Use `Effect.tryPromise`, not `Effect.promise`, for a promise that can reject. `Effect.promise` turns a rejection into a defect: the fiber dies with an untyped error instead of the call failing with a message. A file operation such as `rm` or `readdir` can reject.
 
@@ -105,7 +105,7 @@ Prefer deep modules: small interface, deep implementation. Avoid shallow modules
 
 ### Global APIs have one owner
 
-`process.env`, `fetch`, `Date`, timers, `Math.random` and `console` fail lint outside their owner (`process-env`, `global-fetch`, `global-date`, `global-timers`, `global-random`, `global-console`, each also `-in-effect`). `process.env` belongs to the entry points: `src/main.ts` (the MCP server), `scripts/install-claude-code.ts` and `scripts/install-pi.ts` (the installers). The others belong to Effect's `Clock`, `Random` and `Effect.log`, or a module passed in.
+`process.env`, `fetch`, `Date`, timers, `Math.random` and `console` fail lint outside their owner (`process-env`, `global-fetch`, `global-date`, `global-timers`, `global-random`, `global-console`, each also `-in-effect`; in `src/`, `lint(process-env-outside-main)` also catches a `process.env` that is spread). `process.env` belongs to the entry points: `src/main.ts` (the MCP server), `scripts/install-claude-code.ts` and `scripts/install-pi.ts` (the installers). The others belong to Effect's `Clock`, `Random` and `Effect.log`, or a module passed in.
 
 ### Design for testability
 
