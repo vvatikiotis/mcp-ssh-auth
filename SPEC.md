@@ -649,7 +649,19 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### Transferring files: undoing stops every process of the Host's script
+
+After a timeout or abort of `ssh_put` or `ssh_put_sudo`, undoing today sends `SIGKILL` to the process group led by the Host's script, and else to the script alone. Through sudo with no terminal, root's script does not lead its own process group, so only the script's shell stops: the programs it started keep running, and can change the file after undoing restored it. `ssh_put` as the Login user leads its own process group, so the group kill works there.
+
+These rules add a bullet to the Timeout bullet of "Transferring files", replace there the line "Transfers need a Linux Host with GNU coreutils (`sha256sum`, `readlink -f`, `stat -c`; for `ssh_put_sudo`, `chroot --userspec` at `/usr/sbin/chroot`)." (the rest of that bullet stays), and add a sentence to the bullet of "Running commands with sudo" on the write step of `ssh_put_sudo` and to the bullet of "Transferring files" on the Login user's `/bin/sh` removing the folder of the upload step.
+
+- Transfers need a Linux Host with GNU coreutils (`sha256sum`, `readlink -f`, `stat -c`; for `ssh_put_sudo`, `chroot --userspec` at `/usr/sbin/chroot`) and a readable `/proc`.
+- **Given** a timeout or abort of `ssh_put` or `ssh_put_sudo` **When** undoing runs **Then** it first stops every process of the Host's script. The script records its process group when it starts. Undoing sends `SIGKILL` to that whole group, then waits up to 5 s for the group to end. Through sudo, the group also holds sudo and the Login user's `/bin/sh` that started it, and they stop too.
+  - The script also records the start time of the group's leader. Undoing sends `SIGKILL` only when the leader still runs with that start time, so a process group number that the Host gave out again is never killed. **Given** the leader has ended and the group is empty **Then** undoing undoes as usual.
+  - The script creates its private work folder and records its process group as its first step, before the checks of the remote path, so undoing can stop it at any point. Known limit: a stall before root's script starts (inside sudo) is not stopped. The upload step of `ssh_put_sudo` is not covered: it runs as the Login user, and its `cat` ends by itself when the ssh client ends.
+  - **Given** the group still runs 5 s after the `SIGKILL`, or the recorded process group is not a number of 2 or more, or the leader has ended and the group is not empty **Then** undoing does not undo: it does not restore the file, does not remove a new file, and keeps the temporary backup. It removes only its own work folder. Undoing never sends a signal to `-1` or `0`. The error reads "<tool> to <host>:<path> timed out after 120 s. Not undone: a process of the write on the Host still ran 5 s after undoing killed it, so it could still change <path>. <path> may be unchanged, fully written (SHA-256 <sha256>), or partly written. If it existed before, its old content is in the backup <root>/<stamp><path> or <root>/<stamp>-temporary-<id><path>." The MCP server builds every path in it, never from what the Host printed.
+- **Given** the Host's script cannot read its process group from `/proc` **Then** it fails before any write with "<tool> to <host>:<path> failed: Cannot read the process group of the script on the Host from /proc, which <tool> needs to stop the script after a timeout; <path> was not changed."
+- Running commands with sudo, the write step of `ssh_put_sudo`; and Transferring files, the Login user's `/bin/sh` removing the folder of the upload step: "After a timeout or abort, undoing stops that `/bin/sh` too, so it does not remove the folder; the MCP server still removes it after both steps."
 
 ### Coverage gaps
 
