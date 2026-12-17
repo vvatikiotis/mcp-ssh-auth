@@ -1,6 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -15,11 +15,20 @@ const testServer = join(import.meta.dirname, "stdio-server.ts");
 let home: string;
 const children: ChildProcessWithoutNullStreams[] = [];
 
-/** Start the MCP server the way a harness does, with HOME pointing at a temporary folder. */
+/** Node arguments that make the account's home folder (from the passwd entry, through `userInfo`) the folder in HOME. */
+const accountHomeIsHome = [
+  "--import",
+  'data:text/javascript,import os from "node:os"; import { syncBuiltinESMExports } from "node:module"; const { userInfo } = os; os.userInfo = (options) => ({ ...userInfo(options), homedir: process.env.HOME }); syncBuiltinESMExports();',
+];
+
+/**
+ * Start the MCP server the way a harness does, with HOME, and the account's home folder it must match, pointing at a
+ * temporary folder.
+ */
 async function startProcess(config: string) {
   await mkdir(join(home, ".config", "ssh-secrets-mcp"), { recursive: true });
   await writeFile(join(home, ".config", "ssh-secrets-mcp", "config.yaml"), config);
-  return spawnServer([main], { ...process.env, HOME: home });
+  return spawnServer([...accountHomeIsHome, main], { ...process.env, HOME: home });
 }
 
 /** Run an MCP server process with these arguments, and initialize an MCP session with it over stdio. */
@@ -197,6 +206,21 @@ describe("a home folder the MCP server does not start in", () => {
       expect(left).toEqual([]);
     },
   );
+
+  test("a HOME that is a link to the account's home folder: the MCP server writes one error to stderr and exits", async () => {
+    refusedHome = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-test-home-"));
+    const link = join(refusedHome, "home");
+    await symlink(userInfo().homedir, link);
+    const { code, stdout, stderr, left } = await runWithHome(link, []);
+    expect(code).not.toBe("still running");
+    expect(code).not.toBe(0);
+    expect(stderr).toBe(
+      `ssh-secrets-mcp cannot run with HOME=${link}: the home folder of the Operator's account is ${userInfo().homedir}. ` +
+        `ssh, pass and the MCP server would read some files under one and some under the other. Leave HOME set to ${userInfo().homedir} (Operator-Guide.md, "Home folder").\n`,
+    );
+    expect(stdout).toBe("");
+    expect(left).toEqual([]);
+  });
 
   test("an operating system that gives no user id, with a HOME holding '[' too: the MCP server writes only the user id error and exits", async () => {
     refusedHome = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-test-home[x]-"));

@@ -14,7 +14,7 @@ const refuseToStart = (problem: string) => {
   process.exitCode = 1;
 };
 
-// Before anything else: the two problems that stop the MCP server from starting, no user id first, then the home folder.
+// Before anything else: the problems that stop the MCP server from starting, no user id first, then the home folders.
 const uid = process.getuid?.();
 if (uid === undefined) {
   refuseToStart(

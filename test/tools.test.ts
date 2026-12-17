@@ -340,22 +340,15 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     }
   };
   const exampleHost2 = "Host example-host-2\n  HostName 192.0.2.10\n";
-  /** Runs `body` with HOME, which the check expands ~ and a relative path with, set to `home`. */
-  const withHome = async (home: string, body: () => Promise<void>) => {
+  /** Runs `body` with both HOME and the account's home folder set to `home`, as the MCP server only runs with them. */
+  const withAccountHome = async (home: string, body: () => Promise<void>) => {
     const saved = process.env.HOME;
+    account.homedir = home;
     process.env.HOME = home;
     try {
       await body();
     } finally {
       process.env.HOME = saved;
-    }
-  };
-  /** Runs `body` with both HOME and the account's home folder set to `home`, as when HOME is left as it is. */
-  const withAccountHome = async (home: string, body: () => Promise<void>) => {
-    account.homedir = home;
-    try {
-      await withHome(home, body);
-    } finally {
       account.homedir = undefined;
     }
   };
@@ -647,30 +640,6 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       if (file !== undefined) await files({ [file]: "" });
       const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/${pattern}\n`);
       expect(entry?.problem).toBe(mayDiffer(`${inc}/${arg}`, reason, join(fixture!.dir, "ssh_config"), 4));
-    });
-
-    // OpenSSH 10.2 expands ~ and a relative path under $HOME; other builds under the account's home folder.
-    test.each(["conf.d/a.conf", "~/a.conf", "~", "conf.d/*.conf"])(
-      "an Include argument expanded under the home folder fails the check when $HOME is not the account's (%s)",
-      async (arg) => {
-        const home = join(inc, "home");
-        await files({ "home/.ssh/conf.d/a.conf": "", "home/a.conf": "" });
-        await withHome(home, async () => {
-          const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${arg}\n`);
-          expect(entry?.problem).toBe(
-            `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${arg}' is expanded under the home folder, and $HOME (${home}) is not the home folder of the Operator's account (${userInfo().homedir}), which ssh may use instead (Include at ${join(fixture!.dir, "ssh_config")} line 4). Write an absolute path in that Include, or start the harness with HOME set to ${userInfo().homedir}.`,
-          );
-        });
-      },
-    );
-
-    test("an absolute Include argument is checked as usual when $HOME is not the account's home folder", async () => {
-      await files({ "conf.d/a.conf": `User ${me}\n` });
-      await withHome(join(inc, "home"), async () => {
-        const entry = await listExampleHost2(`${exampleHost2}  Include ${inc}/conf.d/a.conf ${inc}/missing.conf ${inc}/conf.d/*.conf\n`);
-        expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
-        expect(entry).not.toHaveProperty("problem");
-      });
     });
 
     test.each([
