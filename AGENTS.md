@@ -10,6 +10,16 @@
 - `docs/adr/`: hard-to-reverse decisions, written to the ADR format of the user-level `domain-modeling` skill: a changed decision gets a new ADR, and the old one is deleted.
 - `CODING_STANDARDS.md`: how the code is written, with the worked testing examples in `docs/TESTING_STANDARDS.md`. Read both before changing code. The pre-commit hook runs `pnpm typecheck` and `pnpm lint`; run `pnpm test` yourself before committing a code change.
 
+## Reading `SPEC.md`
+
+`SPEC.md` is long. In this repo, these steps replace the `behavior-specification` skill's step of reading the whole file:
+
+1. List its sections with `grep -n '^#' SPEC.md`, and read in full each section the change touches.
+2. Search `SPEC.md` and the other docs that the ripple rule below lists for each glossary term, config key, tool name and quoted message the change touches. Read each section a hit lands in.
+3. Read the whole file only for a change that crosses most sections, or a review of the whole spec.
+
+The reading is done when every section holding a hit has been read.
+
 ## Writing the docs
 
 - Use each concept's glossary term, every time, in every doc. Bold marks glossary terms only, plus the **Given**/**When**/**Then**/**And** keywords that the `behavior-specification` skill asks for.
