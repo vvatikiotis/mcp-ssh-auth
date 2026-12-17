@@ -55,6 +55,8 @@ See ADR 0002.
   - **Given** the check of another process's subfolder is refused **Then** the MCP server process checks again 100 ms later, 3 checks in all. The subfolder counts as ended only when all 3 are refused. **Given** one of them is answered **Then** it counts as running.
   - **Given** the socket is gone **Then** the subfolder counts as ended at once, without checking again.
   - **Given** any other result (no answer in time, another error) **Then** the subfolder counts as running and is left alone.
+- **Given** a clean-up fails (removing a control socket, the askpass helper's temporary folder, or an ended process's subfolder) **Then** the call's result does not change, and the MCP server keeps running; it writes one line to stderr naming the path and the error code.
+  Example: "ssh-secrets-mcp: could not remove /var/folders/xy/T/ssh-secrets-mcp-askpass-Ab12Cd: EACCES".
 - Known limit: until an MCP server process next starts, or until the 30-minute idle limit (see "Connecting"), the Connections of a killed process stay open.
 - No Credential and no Access token is ever written to disk, locally or on a Host.
 
@@ -223,6 +225,8 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
   - Key-only Host (its own `Host` block sets `IdentityFile`): password and keyboard-interactive login are off; `pass` is not read for login.
   - Other Hosts: keys first; the entry is read only if the Host asks for a password; one password attempt.
   - **Given** a Host that is not key-only and a `pass` store that cannot be read (see "Reading Credentials") **Then** `ssh_connect` fails, naming the `pass` store and the error code, without connecting; it never logs in with keys only instead. A key-only Host does not look up its entry, so it connects as usual.
+  - **Given** a Host that is not key-only and the askpass helper cannot be written to a temporary folder **Then** `ssh_connect` fails without connecting, naming the error code.
+    Example: "Could not write the askpass helper to a temporary folder: ENOSPC. Nothing was opened."
   - The password is answered only for a prompt on one line that starts with `<login-user>@<hostname>'s ` or `(<login-user>@<hostname>) `, exactly, followed by `password:` in any letter case and then only spaces or tabs. A bare `password:`, in any letter case and followed only by spaces or tabs, is answered only without a proxy. Key passphrases, OTP, host-key and new-password prompts get no answer.
     Example: `example-user@example-host-2's password:`, `(example-user@example-host-2) Password: ` and `example-user@example-host-2's PASSWORD:` are answered, and `Password: ` too without a proxy; `(other-user@example-host-2) Password:` and `Enter passphrase for key '/Users/example-user/.ssh/id_ed25519':` are not.
   - Unknown or changed host keys make `ssh_connect` fail. The Operator accepts a new key by running `ssh <alias>` once by hand.
