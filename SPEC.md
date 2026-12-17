@@ -611,7 +611,15 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### `ssh -O exit` and `ssh -O forward` never connect to the Host
+
+Today only `ssh -O check` (see "Tools and default approvals") runs with the options below. `ssh -O exit`, which closes a master (see "Process and lifetime"), and `ssh -O forward`, which adds an API forward (see "Calling a REST API"), run without them: with `ControlMaster yes` or `ControlMaster ask` in `~/.ssh/config`, ssh skips the control socket and connects to the Host. This breaks "ssh does not log in again by any method" in "Tools and default approvals". No implemented scenario is replaced; these rules extend them.
+
+- `ssh -O exit` and `ssh -O forward` reach only the control socket; they never connect to the Host, whatever `ControlMaster` `~/.ssh/config` sets. Like `ssh -O check`, they run with `ControlMaster=no`, and with the options that stop any login should one still be tried.
+- They run with `LogLevel=ERROR`, whatever `~/.ssh/config` sets, so ssh always prints its line.
+- **Given** `ControlMaster yes` or `ControlMaster ask` in the Host's block of `~/.ssh/config` **When** `ssh_close` closes the Connection **Then** the master exits, and ssh makes no new connection to the Host.
+- **Given** `ControlMaster yes` or `ControlMaster ask` in the Host's block **When** the first `api_get` call of a profile opens its forward **Then** the forward is added to the master, and ssh makes no new connection to the Host.
+- **Given** `LogLevel QUIET` in the Host's block **When** `ssh -O forward` fails **Then** the call's error still gives ssh's line.
 
 ### Coverage gaps
 
