@@ -9,6 +9,7 @@ import { chmod, link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { shQuote } from "../src/shell.ts";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
 import { type Fixture, startFixture, textOf } from "./fixture.ts";
 
@@ -282,14 +283,21 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     });
 
     describe("when stat fails", () => {
-      /** While /run/sst-stat-fails names a path, one per line, stat fails for it, printing nothing. Wrapped in place, as in "stopped half way". */
+      /**
+       * While /run/sst-stat-fails names a path, one per line, `stat -c` fails for it, giving a reason on stderr as GNU
+       * stat does. Other forms run the real stat. Wrapped in place, as in "stopped half way".
+       */
       const STAT_FAILS = "/run/sst-stat-fails";
       beforeAll(() => {
-        sshd.exec(
-          "mv /usr/bin/stat /usr/bin/stat.real && printf '%s\\n' '#!/bin/sh' 'for a; do last=$a; done' " +
-            `'if [ -f ${STAT_FAILS} ] && grep -qxF -- "$last" ${STAT_FAILS}; then exit 1; fi' ` +
-            "'exec /usr/bin/stat.real \"$@\"' > /usr/bin/stat && chmod 0755 /usr/bin/stat",
-        );
+        const wrapper = [
+          "#!/bin/sh",
+          "for a; do last=$a; done",
+          `if [ "$1" = -c ] && [ -f ${STAT_FAILS} ] && grep -qxF -- "$last" ${STAT_FAILS}; then`,
+          `  echo "stat: cannot stat '$last': Permission denied" >&2; exit 1`,
+          "fi",
+          'exec /usr/bin/stat.real "$@"',
+        ];
+        sshd.exec(`mv /usr/bin/stat /usr/bin/stat.real && printf '%s\\n' ${wrapper.map(shQuote).join(" ")} > /usr/bin/stat && chmod 0755 /usr/bin/stat`);
       });
       afterAll(() => {
         sshd.exec("mv /usr/bin/stat.real /usr/bin/stat");
@@ -298,7 +306,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         sshd.exec(`rm -f ${STAT_FAILS}`);
       });
 
-      test("a new file whose owner, group and mode cannot be read is removed, and the call fails without naming any", async () => {
+      test("a new file whose owner, group and mode cannot be read is removed, and the call fails with the reason stat gave, naming none", async () => {
         const { f } = await connected();
         await writeFile(join(f.workDir, "app.conf"), "new\n");
         const target = join(remote, "app.conf");
@@ -314,7 +322,8 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
 
         expect(result.isError).toBe(true);
         expect(textOf(result)).toBe(
-          `ssh_put_sudo to example-host-5:${target} failed: Cannot read the owner, group and mode of ${target}; removed the new file.`,
+          `ssh_put_sudo to example-host-5:${target} failed: stat: cannot stat '${target}': Permission denied\n` +
+            `Cannot read the owner, group and mode of ${target}; removed the new file.`,
         );
         expect(sshd.exec(`ls -A ${remote}`)).toBe("");
         expect(uploadsLeft()).toBe("");

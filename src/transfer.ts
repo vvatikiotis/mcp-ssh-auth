@@ -99,7 +99,10 @@ const putScript = (o: {
 t=${shQuote(o.file)}; want=${o.sha256}; mode=${o.mode ?? DEFAULT_MODE}; w=${o.work}
 fail() { printf '%s\\n' "$*" >&2; exit 2; }
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
-stats() { stat -c '%U %G %a' -- "$1" 2>/dev/null || stat -f '%Su %Sg %Lp' -- "$1"; }
+if stat -c '%U %G %a' -- / > /dev/null 2>&1; then stats() { stat -c '%U %G %a' -- "$1"; }
+elif stat -f '%Su %Sg %Lp' -- / > /dev/null 2>&1; then stats() { stat -f '%Su %Sg %Lp' -- "$1"; }
+else fail "Cannot read the owner, group and mode of files on the Host: its stat takes neither -c (GNU) nor -f (BSD). $t was not changed."
+fi
 describe() { set -- $1; printf 'owner %s, group %s, mode %04d' "$1" "$2" "$3"; }
 if [ -L "$t" ]; then fail "REFUSED: $t is a symlink to $(readlink -f -- "$t"). Give the real path."; fi
 if [ -d "$t" ]; then fail "$t is a directory. ${TAR_HINT}."; fi

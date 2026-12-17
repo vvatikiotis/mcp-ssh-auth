@@ -62,11 +62,21 @@ beforeAll(async () => {
       { mode: 0o755 },
     );
   }
-  // stat fails, printing nothing, for a path the flag file names.
+  // stat fails for a path the flag file names, giving a reason on stderr as a real stat does. Only in the form this
+  // machine's stat accepts (-c for GNU, -f for BSD): the other form runs the real stat, as it would on a real Host.
   const realStat = execFileSync("/bin/sh", ["-c", "command -v stat"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).trim();
+  const statForm = spawnSync(realStat, ["-c", "%U", "--", "/"]).status === 0 ? "-c" : "-f";
   await writeFile(
     join(fakeBin, "stat"),
-    ["#!/bin/sh", 'for a; do last=$a; done', `if [ -f ${statFailsFlag()} ] && grep -qxF -- "$last" ${statFailsFlag()}; then exit 1; fi`, `exec ${realStat} "$@"`, ""].join("\n"),
+    [
+      "#!/bin/sh",
+      "for a; do last=$a; done",
+      `if [ "$1" = ${statForm} ] && [ -f ${statFailsFlag()} ] && grep -qxF -- "$last" ${statFailsFlag()}; then`,
+      `  echo "stat: cannot stat '$last': Permission denied" >&2; exit 1`,
+      "fi",
+      `exec ${realStat} "$@"`,
+      "",
+    ].join("\n"),
     { mode: 0o755 },
   );
   sshd = await startSshd({ setEnv: { HOME: hostHome, PATH: `${fakeBin}:/usr/bin:/bin`, TMPDIR: hostTmp } });
@@ -126,7 +136,7 @@ describe("ssh_put", () => {
     expect((await stat(target)).mode & 0o7777).toBe(0o644);
   });
 
-  test("a new file whose owner, group and mode cannot be read is removed, and the call fails without naming any", async () => {
+  test("a new file whose owner, group and mode cannot be read is removed, and the call fails with the reason stat gave, naming none", async () => {
     const f = await connected();
     await writeFile(join(f.workDir, "app.conf"), "new\n");
     const target = join(remote, "app.conf");
@@ -136,7 +146,23 @@ describe("ssh_put", () => {
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `ssh_put to example-host-4:${target} failed: Cannot read the owner, group and mode of ${target}; removed the new file.`,
+      `ssh_put to example-host-4:${target} failed: stat: cannot stat '${target}': Permission denied\n` +
+        `Cannot read the owner, group and mode of ${target}; removed the new file.`,
+    );
+    expect(await readdir(remote)).toEqual([]);
+  });
+
+  test("fails without writing when the Host's stat takes neither the GNU nor the BSD form", async () => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    const target = join(remote, "app.conf");
+    await writeFile(statFailsFlag(), "/\n");
+
+    const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `ssh_put to example-host-4:${target} failed: Cannot read the owner, group and mode of files on the Host: its stat takes neither -c (GNU) nor -f (BSD). ${target} was not changed.`,
     );
     expect(await readdir(remote)).toEqual([]);
   });
@@ -191,6 +217,24 @@ describe("ssh_put over an existing file", () => {
     expect(textOf(result)).toBe(
       `ssh_put to example-host-4:${target} failed: REFUSED: ${target} exists (owner ${sshd.user}, group ${group}, mode 0600). ` +
         "mode is only for a new file: an existing file keeps its owner, group and mode. Nothing was written; leave out mode to overwrite it.",
+    );
+    expect(await readFile(target, "utf8")).toBe("old\n");
+    expect(existsSync(join(hostHome, ".ssh-secrets-mcp-backups"))).toBe(false);
+  });
+
+  test("whose owner, group and mode cannot be read fails without writing, with the reason stat gave", async () => {
+    const f = await connected();
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    await writeFile(statFailsFlag(), `${target}\n`);
+
+    const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `ssh_put to example-host-4:${target} failed: stat: cannot stat '${target}': Permission denied\n` +
+        `Cannot read the owner, group and mode of ${target}.`,
     );
     expect(await readFile(target, "utf8")).toBe("old\n");
     expect(existsSync(join(hostHome, ".ssh-secrets-mcp-backups"))).toBe(false);
