@@ -162,6 +162,12 @@ See ADR 0002.
 - Root access is never approved for more than one call, except a Connection with a root Login user, which the Operator approves as such with `ssh_connect_root` (see "Connecting").
 - Tools carry MCP annotations: `readOnlyHint` for `ssh_hosts` and `api_get`; every other tool keeps the MCP default, destructive. They are hints only.
 - **Given** no open Connection to the Host a call needs **Then** every tool except `ssh_hosts`, `ssh_connect`, `ssh_connect_root` and `ssh_close` fails and tells the agent to call `ssh_connect` (or `ssh_connect_root`) first; `ssh_close` reports that none is open. No tool other than `ssh_connect` and `ssh_connect_root` ever opens a Connection.
+  - Checks that need no Host run before this one, so their errors come first:
+    - `ssh_put` and `ssh_put_sudo`: `remote_path`, `mode`, `owner`, `local_path` and the local file (see "Transferring files").
+    - `ssh_get` and `ssh_get_sudo`: `remote_path`, `local_path`, and the local file it would write, with `overwrite`.
+    - The sudo tools: an Allowlist entry with `sudo: false`.
+    - `api_*`: the `api:` section, the API profile (not in the config file, bad, or blocked after a leak) and the path, `deny_paths` included (see "Calling a REST API").
+    Example: with no Connection open to example-host-2, `ssh_get` to a `local_path` that exists, without `overwrite`, fails with "The local file /Users/example-user/app.conf exists. Set overwrite: true to replace it. Nothing was downloaded."
 - **Given** the Connection vanished during or before a call **Then** the call fails; ssh does not log in again by any method.
 
 ### Listing Hosts
