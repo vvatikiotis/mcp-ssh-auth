@@ -201,7 +201,8 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
     Example: `example-user@example-host-2's password:`, `(example-user@example-host-2) Password: ` and `example-user@example-host-2's PASSWORD:` are answered, and `Password: ` too without a proxy; `(other-user@example-host-2) Password:` and `Enter passphrase for key '/Users/example-user/.ssh/id_ed25519':` are not.
   - Unknown or changed host keys make `ssh_connect` fail. The Operator accepts a new key by running `ssh <alias>` once by hand.
   - No agent forwarding, no X11, no `LocalCommand`, no `RemoteCommand`, and no port forwards from `~/.ssh/config`. A call through the master can never start a login of its own (see "Tools and default approvals").
-- **Given** a Connection to the Host is already open **Then** `ssh_connect` reports it and opens nothing.
+- **Given** a Connection to the Host is already open **Then** `ssh_connect` fails and opens nothing, whatever the Login user of the open Connection (root or not), and whatever the call's `address` and `via`, even when they match the open Connection. The error names the open Connection's Login user and Route, and the open Connection stays open and usable.
+  Example: "REFUSED: a Connection to 'example-host-2' is already open (Login user example-user, address 192.0.2.10:22). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened."
 - **Given** a Connection to the Host is being opened by another call **Then** the call fails with "REFUSED: a Connection … is being opened".
 - **Given** the login fails **Then** the error says why (timed out, key-only and key refused, no entry so no password offered), without any Credential.
 - **Given** a key-only Host **When** the login fails because the Host refused the key **Then** the error names the file that holds the `IdentityFile` line of the Host's own block, as the `login_note` of `ssh_hosts` does (see "Listing Hosts"): written with `~/` for the home folder, a file outside it by its full path, and every such file when there are several.
@@ -413,15 +414,7 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-### A second Connection to the same Host is refused
-
-Replaces this rule in "Connecting":
-
-> **Given** a Connection to the Host is already open **Then** `ssh_connect` reports it and opens nothing.
-
-- **Given** a Connection to the Host is already open **When** `ssh_connect` or `ssh_connect_root` is called for that Host **Then** the call fails and opens nothing, whatever the Login user of the open Connection (root or not), and whatever the call's `address` and `via`, even when they match the open Connection. The error names the open Connection's Login user and Route.
-  Example: "REFUSED: a Connection to 'example-host-2' is already open (Login user example-user, address 192.0.2.10:22). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened."
-- **And** the open Connection stays open and usable.
+None.
 
 ### Coverage gaps
 
