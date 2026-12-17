@@ -399,7 +399,19 @@ The setup of both harnesses relies on claims about the harnesses (the Claude Cod
 
 ## Approved, not implemented
 
-None.
+The Operator approved these on 2026-12-17, after a scan of the repository for places where the code and this spec disagree.
+
+### Starting when `$HOME` is not the account's home folder
+
+Adds a third problem on the Operator's machine that stops the MCP server from starting (see "Process and lifetime"). It replaces the `Include` rule in "Config file" for a `$HOME` that differs from the home folder of the Operator's account: that case can then no longer happen, and the rule goes.
+
+- **Given** `$HOME` is set and names another folder than the home folder of the Operator's account **When** a harness starts the MCP server **Then** it does not start: it writes one error to stderr naming both folders, and exits with a non-zero status, before it reads the config file or opens a Connection. Otherwise the config file, the default `pass` store and `~` in `Include` paths are under `$HOME`, while `~/.ssh/config`, `~/.gnupg` and the folders file transfers never touch are under the account's home folder.
+  Example: `HOME=/tmp/other`: "ssh-secrets-mcp cannot run with HOME=/tmp/other: the home folder of the Operator's account is /Users/example-user. ssh, pass and the MCP server would read some files under one and some under the other. Leave HOME set to /Users/example-user (Operator-Guide.md, "Home folder")."
+- The two are compared as paths with `.`, `..` and trailing slashes removed, links not followed. **Given** `HOME=/Users/example-user/` **Then** it starts. **Given** `$HOME` is a link to the account's home folder **Then** it does not start.
+- **Given** `HOME` is not set **Then** it starts, and every file is under the account's home folder.
+- The checks run in this order, and only the first problem found is written: no user id, a character the home folder rule refuses (in either folder), then this one.
+- The "Home folder" section of `Operator-Guide.md` gets this case.
+- Today the MCP server starts, and reads files under both folders.
 
 ### Coverage gaps
 
