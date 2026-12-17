@@ -103,12 +103,14 @@ beforeAll(async () => {
   );
   // stat fails for a path the flag file names, giving a reason on stderr as a real stat does. Only in the form this
   // machine's stat accepts (-c for GNU, -f for BSD): the other form runs the real stat, as it would on a real Host.
+  // While the slow flag file names `stat`, every stat sleeps first.
   const realStat = execFileSync("/bin/sh", ["-c", "command -v stat"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).trim();
   const statForm = spawnSync(realStat, ["-c", "%U", "--", "/"]).status === 0 ? "-c" : "-f";
   await writeFile(
     join(fakeBin, "stat"),
     [
       "#!/bin/sh",
+      `if [ -f ${slowFlag()} ] && grep -qxF stat ${slowFlag()}; then sleep 10; fi`,
       "for a; do last=$a; done",
       `if [ "$1" = ${statForm} ] && [ -f ${statFailsFlag()} ] && grep -qxF -- "$last" ${statFailsFlag()}; then`,
       `  echo "stat: cannot stat '$last': Permission denied" >&2; exit 1`,
@@ -908,6 +910,22 @@ describe("ssh_put stopped half way", () => {
     expect(existsSync(join(hostHome, ".ssh-secrets-mcp-backups"))).toBe(false);
   });
 
+  test("on timeout in the checks of the remote path, stops the script, and leaves the remote file unchanged", async () => {
+    const f = await connected(fast);
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    // The script waits in its first stat, before it checks the remote path.
+    await slow("stat");
+
+    const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+
+    expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} timed out after 1.5 s. ${target} was not changed.`);
+    noScriptLeft();
+    expect(await readdir(hostTmp)).toEqual([]);
+    expect(await readFile(target, "utf8")).toBe("old\n");
+  });
+
   test("when the tool call is aborted, restores the backup of an existing file", async () => {
     const f = await connected();
     const target = join(remote, "app.conf");
@@ -1100,7 +1118,7 @@ describe("ssh_put keeps one backup folder for each Connection", () => {
     await chmod(socket, 0o000);
     let result;
     try {
-      process.kill(-Number((await readFile(join(work, "pid"), "utf8")).trim()), "SIGKILL");
+      process.kill(-Number((await readFile(join(work, "group"), "utf8")).split(" ")[0]), "SIGKILL");
       result = await call;
     } finally {
       await chmod(socket, 0o600);

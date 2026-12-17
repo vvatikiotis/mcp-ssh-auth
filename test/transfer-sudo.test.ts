@@ -687,30 +687,37 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     /**
      * While /run/sst-slow names a program alone, or with the file on its stdin (`sha256sum /path`), that program
      * sleeps 10 s first: sudo's PATH is /usr/bin:/bin, so the real programs are wrapped in place. `upload` in place of
-     * the path names the file in the Login user's upload folder, whose name the test does not know in advance.
+     * the path names the file in the Login user's upload folder, whose name the test does not know in advance. When
+     * /run/sst-slow-once names a program with the file its stdout goes to (`cat >/path`), its next such run reads its
+     * input at once, but its output reaches that file only 10 s later: a writer caught half way.
      */
     const SLOW = "/run/sst-slow";
+    const SLOW_ONCE = "/run/sst-slow-once";
     beforeAll(() => {
-      for (const name of ["sha256sum", "cat"]) {
+      for (const name of ["sha256sum", "cat", "stat"]) {
         sshd.exec(
           `mv /usr/bin/${name} /usr/bin/${name}.real && printf '%s\\n' '#!/bin/sh' ` +
             `'if [ -f ${SLOW} ]; then in=$(readlink /proc/$$/fd/0 2>/dev/null); ` +
             `case "$in" in /tmp/ssh-secrets-mcp-up-*/data) in=upload;; esac; ` +
             `if grep -qxF "${name}" ${SLOW} || grep -qxF "${name} $in" ${SLOW}; then sleep 10; fi; fi' ` +
+            `'if [ -f ${SLOW_ONCE} ] && grep -qxF "${name} >$(readlink /proc/$$/fd/1)" ${SLOW_ONCE}; then /usr/bin/rm -f ${SLOW_ONCE}; /usr/bin/${name}.real "$@" | { sleep 10; /usr/bin/${name}.real; }; exit; fi' ` +
             `'exec /usr/bin/${name}.real "$@"' > /usr/bin/${name} && chmod 0755 /usr/bin/${name}`,
         );
       }
     });
     afterAll(() => {
-      for (const name of ["sha256sum", "cat"]) sshd.exec(`mv /usr/bin/${name}.real /usr/bin/${name}`);
+      for (const name of ["sha256sum", "cat", "stat"]) sshd.exec(`mv /usr/bin/${name}.real /usr/bin/${name}`);
     });
     afterEach(() => {
-      sshd.exec(`rm -f ${SLOW}`);
+      sshd.exec(`rm -f ${SLOW} ${SLOW_ONCE}`);
     });
     const slow = (line: string) => sshd.exec(`echo '${line}' > ${SLOW}`);
     const fast = { transferTimeoutMs: 1500 };
     /** The private folders of ssh_put_sudo, its own and the Login user's upload, are gone. */
     const noWorkLeft = () => expect(sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-' || true").trim()).toBe("");
+    /** No process of root's write script runs on the Host: none of root's slowed programs still waits. */
+    const noScriptLeft = () =>
+      expect(sshd.exec("pgrep -a -u root -f '^/bin/sh /usr/bin/(sha256sum|cat|stat)( |$)|^sleep 10$' || true").trim()).toBe("");
 
     test("on timeout, ssh_put_sudo restores the backup of an existing file, in place", async () => {
       const { f } = await connected(fast);
@@ -730,6 +737,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(remoteFile(target)).toEqual({ owner: "root", group: "root", mode: "640", contents: "old\n" });
       expect(sshd.exec(`stat -c %i ${target}`)).toBe(inode);
       noWorkLeft();
+      noScriptLeft();
     });
 
     test("on timeout, ssh_put_sudo removes a new file", async () => {
@@ -743,7 +751,95 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} timed out after 1.5 s. Removed the new file ${target}.`);
       expect(sshd.exec(`ls -A ${remote}`)).toBe("");
       noWorkLeft();
+      noScriptLeft();
     });
+
+    test("on timeout, no writer of ssh_put_sudo outlives the undo: the restored file stays restored", async () => {
+      const { f } = await connected(fast);
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      // Root's write of the file waits 10 s, then writes: after the undo, unless the undo stopped it.
+      sshd.exec(`echo 'cat >${target}' > ${SLOW_ONCE}`);
+
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+      const backup = `/var/backups/ssh-secrets-mcp/${sshd.exec("ls /var/backups/ssh-secrets-mcp").trim()}${target}`;
+      expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} timed out after 1.5 s. Restored ${target} from the backup ${backup}.`);
+      noScriptLeft();
+      await pause(10_000);
+      expect(remoteFile(target).contents).toBe("old\n");
+    }, 40_000);
+
+    test("on timeout in the checks of the remote path, ssh_put_sudo stops root's script, and the remote file is unchanged", async () => {
+      const { f } = await connected(fast);
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      // Root's script waits in its first stat, before it checks the remote path.
+      slow("stat");
+
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+      expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} timed out after 1.5 s. ${target} was not changed.`);
+      noScriptLeft();
+      noWorkLeft();
+      expect(remoteFile(target).contents).toBe("old\n");
+    });
+
+    test("on timeout after the leader of the script's process group ended while the group runs, ssh_put_sudo undoes nothing, and says what the file may be", async () => {
+      const { f } = await connected({ transferTimeoutMs: 4000 });
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      slow(`sha256sum ${target}`);
+
+      const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+      await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
+      const id = sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-put-'").trim().replace(/^ssh-secrets-mcp-put-/, "");
+      // The leader is the Login user's /bin/sh that started sudo; sudo and root's script go on without it.
+      sshd.exec("kill -KILL \"$(pgrep -o -u pwuser -f '^/bin/sh -c .*/usr/bin/sudo')\"");
+      const result = await call;
+
+      const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
+      expect(textOf(result)).toBe(
+        `ssh_put_sudo to example-host-5:${target} timed out after 4 s. ` +
+          `Not undone: a process of the write on the Host still ran 5 s after undoing killed it, so it could still change ${target}. ` +
+          `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
+          `If it existed before, its old content is in the backup /var/backups/ssh-secrets-mcp/${stamp}${target} ` +
+          `or /var/backups/ssh-secrets-mcp/${stamp}-temporary-${id}${target}.`,
+      );
+      expect(remoteFile(target).contents).toBe("new\n");
+      expect(remoteFile(`/var/backups/ssh-secrets-mcp/${stamp}${target}`).contents).toBe("old\n");
+      // The script goes on once the slowed sha256sum wakes, and ends by itself.
+      await eventuallyWithin(20_000, () => noScriptLeft());
+    }, 40_000);
+
+    test("on timeout with a recorded process group below 2, ssh_put_sudo signals no process, undoes nothing, and says what the file may be", async () => {
+      const { f } = await connected({ transferTimeoutMs: 4000 });
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      slow(`sha256sum ${target}`);
+
+      const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+      await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
+      const id = sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-put-'").trim().replace(/^ssh-secrets-mcp-put-/, "");
+      // Process group 1, with the start time of process 1 (sshd): sent anyway, SIGKILL would reach every process.
+      sshd.exec(`printf '1 %s\\n' "$(cut -d' ' -f22 /proc/1/stat)" > /tmp/ssh-secrets-mcp-put-${id}/group`);
+      const result = await call;
+
+      const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
+      expect(textOf(result)).toBe(
+        `ssh_put_sudo to example-host-5:${target} timed out after 4 s. ` +
+          `Not undone: a process of the write on the Host still ran 5 s after undoing killed it, so it could still change ${target}. ` +
+          `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
+          `If it existed before, its old content is in the backup /var/backups/ssh-secrets-mcp/${stamp}${target} ` +
+          `or /var/backups/ssh-secrets-mcp/${stamp}-temporary-${id}${target}.`,
+      );
+      expect(textOf(await f.callTool("ssh_run", { host: "example-host-5", command: "true" }))).toBe("[exit 0]");
+      await eventuallyWithin(20_000, () => noScriptLeft());
+    }, 40_000);
 
     test("on timeout during the upload as the Login user, the remote file is unchanged", async () => {
       const { f } = await connected(fast);
@@ -936,8 +1032,8 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
 
       const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
       await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
-      // The script keeps its process id in its work folder, root's, in /tmp.
-      sshd.exec('kill -TERM "$(cat /tmp/ssh-secrets-mcp-put-*/pid)"');
+      // Root's script: the oldest root process running /bin/sh -c with its work folder in /tmp; its subshells are newer.
+      sshd.exec("kill -TERM \"$(pgrep -o -u root -f '^/bin/sh -c .*ssh-secrets-mcp-put-')\"");
       const result = await call;
 
       const backup = `/var/backups/ssh-secrets-mcp/${sshd.exec("ls /var/backups/ssh-secrets-mcp").trim()}${target}`;
@@ -963,6 +1059,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         expect(remoteFile(target).contents).toBe("old\n");
         noWorkLeft();
       });
+      noScriptLeft();
     });
 
     test("on timeout, ssh_get_sudo leaves the local file unchanged", async () => {
@@ -997,6 +1094,9 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
   });
 });
 
+/** Wait `ms`. */
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 /** Wait until `check` passes, for at most `ms`. */
 const eventuallyWithin = async (ms: number, check: () => void | Promise<void>) => {
   for (let i = 0; ; i++) {
@@ -1004,7 +1104,7 @@ const eventuallyWithin = async (ms: number, check: () => void | Promise<void>) =
       return await check();
     } catch (error) {
       if (i >= ms / 100) throw error;
-      await new Promise((r) => setTimeout(r, 100));
+      await pause(100);
     }
   }
 };
