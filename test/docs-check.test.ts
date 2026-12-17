@@ -3,7 +3,20 @@ import { checkDocs } from "../scripts/docs-check.ts";
 
 const glossary = {
   path: "GLOSSARY.md",
-  text: ["# Glossary", "", "## Language", "", "**Host**:", "A Host.", "_Avoid_: server, machine", ""].join("\n"),
+  text: [
+    "# Glossary",
+    "",
+    "## Language",
+    "",
+    "**Host**:",
+    "A Host.",
+    "_Avoid_: server, machine",
+    "",
+    "**Harness**:",
+    "A Harness.",
+    "_Avoid_: client, agent app, host app",
+    "",
+  ].join("\n"),
 };
 
 describe("banned phrases", () => {
@@ -49,6 +62,8 @@ describe("banned phrases", () => {
     ["The backend starts.", "backend"],
     ["Each API config names a Host.", "API config"],
     ["A human approves it.", "human"],
+    ["The agent app starts the MCP server.", "agent app"],
+    ["The host app starts the MCP server.", "host app"],
   ])("%j is reported as %j", (line, phrase) => {
     const findings = checkDocs([glossary, { path: "SPEC.md", text: line }]);
     expect(findings.map((f) => f.reason.split(":")[0])).toEqual([`banned phrase "${phrase}"`]);
