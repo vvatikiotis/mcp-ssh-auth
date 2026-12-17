@@ -59,12 +59,18 @@ export const cleanUp = (
     ),
   );
 
-/** True if `path` exists, symlinks followed; false if it does not or cannot be checked, as Node's `existsSync` says. */
-export const exists = (path: string): Effect.Effect<boolean, never, FileSystem.FileSystem> =>
+/**
+ * Whether `path` exists, symlinks followed: false only when it is missing (`isMissing`). Fails when it may exist but
+ * cannot be checked, such as a folder above it that refuses search (`EACCES`) or a link loop (`ELOOP`).
+ */
+export const exists = (path: string): Effect.Effect<boolean, PlatformError.PlatformError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    return yield* fs.exists(path);
-  }).pipe(Effect.orElseSucceed(() => false));
+    return yield* fs.access(path).pipe(
+      Effect.as(true),
+      Effect.catchIf(isMissing, () => Effect.succeed(false)),
+    );
+  });
 
 /**
  * The text of the UTF-8 file `path`, as Node's `readFile(path, "utf8")` gives it: a byte order mark stays, where

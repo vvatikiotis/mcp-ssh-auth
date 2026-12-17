@@ -222,14 +222,15 @@ export const makeApi = (options: ApiOptions): Api => {
   }
 
   /** The failure text of a request that got no whole response; `what` names it ("the request", "the token request"). */
-  const failureText = (profile: ApiProfile, what: string, error: HttpError) => {
-    if (!options.connections.isOpen(profile.host)) {
-      return `The Connection to '${profile.host}' vanished; ${what} to API profile '${profile.name}' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection.`;
-    }
-    const to = `${capitalize(what)} to API profile '${profile.name}' (${profile.baseUrlAsWritten}, as seen from '${profile.host}')`;
-    if (error.timedOut) return `${to} timed out after ${options.requestTimeoutMs / 1000} s.`;
-    return error.untrustedIssuer ? `${to} failed: ${error.message}. ${UNTRUSTED_ISSUER_ADVICE}` : `${to} failed: ${error.message}`;
-  };
+  const failureText = (profile: ApiProfile, what: string, error: HttpError) =>
+    Effect.gen(function* () {
+      if (!(yield* options.connections.isOpen(profile.host))) {
+        return `The Connection to '${profile.host}' vanished; ${what} to API profile '${profile.name}' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection.`;
+      }
+      const to = `${capitalize(what)} to API profile '${profile.name}' (${profile.baseUrlAsWritten}, as seen from '${profile.host}')`;
+      if (error.timedOut) return `${to} timed out after ${options.requestTimeoutMs / 1000} s.`;
+      return error.untrustedIssuer ? `${to} failed: ${error.message}. ${UNTRUSTED_ISSUER_ADVICE}` : `${to} failed: ${error.message}`;
+    });
 
   /** Send one request through the forward, to `path` on the profile's `base_url`. */
   const send = (
@@ -286,7 +287,7 @@ export const makeApi = (options: ApiOptions): Api => {
       );
       if (sent._tag === "Failure") {
         if (leaked(forms, [[sent.failure.message, false]])) return yield* withhold(profile);
-        return yield* new ToolError({ message: failureText(profile, "the token request", sent.failure), cause: sent.failure });
+        return yield* new ToolError({ message: yield* failureText(profile, "the token request", sent.failure), cause: sent.failure });
       }
       const response = sent.success;
       if (response.status < 200 || response.status > 299) {
@@ -382,7 +383,7 @@ export const makeApi = (options: ApiOptions): Api => {
     Effect.gen(function* () {
       if (sent._tag === "Failure") {
         if (leaked(forms, [[sent.failure.message, false]])) return yield* withhold(profile);
-        const failure = failureText(profile, "the request", sent.failure);
+        const failure = yield* failureText(profile, "the request", sent.failure);
         return yield* new ToolError({
           message: method === "GET" ? failure : `${failure.replace(/\.?$/, ".")} ${MAY_HAVE_APPLIED}`,
           cause: sent.failure,

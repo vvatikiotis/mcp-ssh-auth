@@ -4,9 +4,10 @@
  */
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { connectExampleHost4, fakePass, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
+import { failingFileSystem } from "./failing-file-system.ts";
 import { elapse, type Fixture, type FixtureOptions, testClock, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
@@ -186,6 +187,47 @@ describe("the forward", () => {
 
     await f.callTool("ssh_close", { host: "example-host-4" });
     expect(await f.sockets()).toEqual([]);
+  });
+
+  test("a forward socket that exists but cannot be checked fails the call, naming it and the code; no second forward is added and nothing is sent", async () => {
+    let failing = false;
+    const fileSystem = failingFileSystem((method, p) => (failing && method === "access" && basename(p).startsWith("fwd-") ? "EACCES" : undefined));
+    const { f, pass } = await start({ fixture: { fileSystem } });
+    await connect(f);
+    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nok");
+    const sockets = await f.sockets();
+    const forward = join(f.socketDir, sockets.find((name) => name.startsWith("fwd-")) ?? "");
+
+    failing = true;
+    const result = await f.callTool("api_get", { profile: "app", path: "/b" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `The forward socket ${forward} on the Connection to 'example-host-4' cannot be checked: EACCES. Nothing was sent. The Operator checks the MCP server's subfolder of the control socket folder with 'ls -ld ${f.socketDir}'.`,
+    );
+    expect(api.seen).toHaveLength(1);
+    expect(await pass.runs()).toHaveLength(1);
+    expect(await f.sockets()).toEqual(sockets);
+
+    failing = false;
+    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/b" }))).toBe("HTTP 200 OK\nok");
+    expect(await f.sockets()).toEqual(sockets);
+  });
+
+  test("a new forward whose socket cannot be checked fails the call, naming it and the code, and nothing is sent", async () => {
+    const fileSystem = failingFileSystem((method, p) => (method === "access" && basename(p).startsWith("fwd-") ? "EACCES" : undefined));
+    const { f, pass } = await start({ fixture: { fileSystem } });
+    await connect(f);
+    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
+    expect(result.isError).toBe(true);
+    const socket = /but its socket (\S+) cannot be checked/.exec(textOf(result))?.[1] ?? "";
+    expect(dirname(socket)).toBe(f.socketDir);
+    expect(textOf(result)).toBe(
+      `Added the forward to localhost:${api.port} on the Connection to 'example-host-4', but its socket ${socket} cannot be checked: EACCES. Nothing was sent. The Operator checks the MCP server's subfolder of the control socket folder with 'ls -ld ${f.socketDir}'.`,
+    );
+    expect(api.seen).toEqual([]);
+    expect(await pass.runs()).toEqual([]);
+    // Only the master's control socket: the forward's socket file was removed.
+    expect(await f.sockets()).toHaveLength(1);
   });
 
   test("without an open Connection the call fails with the usual rule, and nothing is sent", async () => {
