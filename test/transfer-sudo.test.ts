@@ -336,6 +336,165 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       });
     });
 
+    describe("when the Login user's shell files tamper with the upload", () => {
+      /** pwuser's ~/.bashrc, which bash reads before every command the MCP server sends, before Debian's own lines. */
+      const BASHRC = "/home/pwuser/.bashrc";
+      beforeAll(() => {
+        sshd.exec(`cp -p ${BASHRC} ${BASHRC}.orig`);
+      });
+      afterEach(() => {
+        sshd.exec(`cat ${BASHRC}.orig > ${BASHRC}`);
+      });
+      const shellFilesRun = (line: string) => sshd.exec(`{ printf '%s\\n' ${shQuote(line)}; cat ${BASHRC}.orig; } > ${BASHRC}`);
+      /** Only for the upload step, whose script starts `u=`. */
+      const inUploadStep = (line: string) => `case $BASH_EXECUTION_STRING in *"-c 'u="*) ${line};; esac`;
+
+      test("a forged last line `upload <folder>` fails the call before sudo runs, without naming that folder; the remote file is unchanged", async () => {
+        const { f } = await connected();
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        // A folder root could read, holding the very file: only the name tells it apart from the call's own.
+        sshd.exec(`mkdir ${remote}/forged && echo new > ${remote}/forged/data`);
+        shellFilesRun(inUploadStep(`exec > >(sed 's|^upload .*|upload ${remote}/forged|')`));
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toMatch(
+          new RegExp(
+            `^ssh_put_sudo to example-host-5:${target.replaceAll(".", "\\.")} failed: The upload step named a folder other than this call's ssh-secrets-mcp-up-[0-9a-f]{16}, ` +
+              "so something in the Login user's shell files on 'example-host-5' may print lines of its own\\. " +
+              `sudo did not run; ${target.replaceAll(".", "\\.")} was not changed\\. ` +
+              `The Operator checks the Login user's shell files on 'example-host-5' \\(Operator-Guide\\.md, "Sudo password exposed", step 1\\)\\.$`,
+          ),
+        );
+        expect(remoteFile(target).contents).toBe("old\n");
+        expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
+        expect(uploadsLeft()).toBe("");
+      });
+
+      /** Only for the write step, through sudo: replace `data` in the upload folder as `replace` says, with "$d" the folder. */
+      const beforeWriteStep = (replace: string) =>
+        shellFilesRun(`case $BASH_EXECUTION_STRING in *usr/bin/sudo*) for d in "\${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-*; do rm -f "$d/data"; ${replace}; done;; esac`);
+      const mismatch = (target: string) =>
+        new RegExp(`The upload arrived incomplete or changed \\(SHA-256 mismatch\\); ${target.replaceAll(".", "\\.")} was not changed\\.$`);
+
+      test("data swapped for a symlink to a file only root can read is read as the Login user: refused, and the remote file is unchanged", async () => {
+        const { f } = await connected();
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        // Root-only, and holding the very file: read as root, it would pass the SHA-256 check.
+        sshd.exec(`echo new > ${remote}/secret && chmod 0600 ${remote}/secret`);
+        beforeWriteStep(`ln -s ${remote}/secret "$d/data"`);
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toMatch(/Permission denied/);
+        expect(textOf(result)).toMatch(mismatch(target));
+        expect(remoteFile(target).contents).toBe("old\n");
+        expect(uploadsLeft()).toBe("");
+      });
+
+      describe("root's copy of the upload", () => {
+        /** While this file exists, sha256sum adds to it the size of root's copy of the upload whose SHA-256 it reads. Wrapped in place, as in "stopped half way". */
+        const SIZES = "/run/sst-sizes";
+        beforeAll(() => {
+          sshd.exec(
+            `mv /usr/bin/sha256sum /usr/bin/sha256sum.real && printf '%s\\n' '#!/bin/sh' ` +
+              `'if [ -f ${SIZES} ]; then in=$(readlink /proc/$$/fd/0 2>/dev/null); case "$in" in /tmp/ssh-secrets-mcp-put-*/data) stat -c %s "$in" >> ${SIZES};; esac; fi' ` +
+              `'exec /usr/bin/sha256sum.real "$@"' > /usr/bin/sha256sum && chmod 0755 /usr/bin/sha256sum`,
+          );
+        });
+        afterAll(() => {
+          sshd.exec("mv /usr/bin/sha256sum.real /usr/bin/sha256sum");
+        });
+        afterEach(() => {
+          sshd.exec(`rm -f ${SIZES}`);
+        });
+
+        test("data swapped for a symlink to /dev/zero: root keeps no more than the local file's size, and the call fails with the SHA-256 mismatch", async () => {
+          const { f } = await connected();
+          const target = join(remote, "app.conf");
+          sshd.exec(`echo old > ${target}`);
+          await writeFile(join(f.workDir, "app.conf"), randomBytes(1000));
+          sshd.exec(`touch ${SIZES}`);
+          beforeWriteStep('ln -s /dev/zero "$d/data"');
+
+          const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+          expect(textOf(result)).toMatch(mismatch(target));
+          expect(sshd.exec(`cat ${SIZES}`).trim()).toBe("1000");
+          expect(remoteFile(target).contents).toBe("old\n");
+        });
+      });
+
+      // The test's own limit, 10 s, is half the call's timeout: a read that stalls fails the test.
+      test("data swapped for a named pipe (FIFO) fails at once with the SHA-256 mismatch, not at the timeout", async () => {
+        const { f } = await connected({ transferTimeoutMs: 20_000 });
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        beforeWriteStep('mkfifo "$d/data"');
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+        expect(textOf(result)).toMatch(mismatch(target));
+        expect(remoteFile(target).contents).toBe("old\n");
+        expect(uploadsLeft()).toBe("");
+      }, 10_000);
+    });
+
+    describe("when the write step cannot read the upload as the Login user", () => {
+      /** While this file exists, sudo runs the command without SUDO_UID in its environment. Wrapped in place, as in "stopped half way". */
+      const NO_SUDO_UID = "/run/sst-sudo-no-uid";
+      beforeAll(() => {
+        const wrapper = [
+          "#!/bin/sh",
+          `if [ -f ${NO_SUDO_UID} ]; then`,
+          // The last argument is the command for /bin/sh -c.
+          '  n=$#; i=0; for a; do i=$((i + 1)); if [ $i -eq $n ]; then set -- "$@" "unset SUDO_UID; $a"; else set -- "$@" "$a"; fi; done; shift $n',
+          "fi",
+          'exec /usr/bin/sudo.real "$@"',
+        ];
+        sshd.exec(`mv /usr/bin/sudo /usr/bin/sudo.real && printf '%s\\n' ${wrapper.map(shQuote).join(" ")} > /usr/bin/sudo && chmod 0755 /usr/bin/sudo`);
+      });
+      afterAll(() => {
+        sshd.exec("mv /usr/bin/sudo.real /usr/bin/sudo");
+      });
+      afterEach(() => {
+        sshd.exec(`rm -f ${NO_SUDO_UID}; if [ -e /usr/sbin/chroot.away ]; then mv /usr/sbin/chroot.away /usr/sbin/chroot; fi`);
+      });
+
+      test.each([
+        [
+          "sudo sets no SUDO_UID",
+          `touch ${NO_SUDO_UID}`,
+          "Cannot tell which user ran sudo on the Host (SUDO_UID or SUDO_GID is not set), and ssh_put_sudo reads the upload as that user;",
+        ],
+        [
+          "the Host has no /usr/sbin/chroot",
+          "mv /usr/sbin/chroot /usr/sbin/chroot.away",
+          "The Host has no /usr/sbin/chroot (GNU coreutils), which ssh_put_sudo needs to read the upload as the Login user;",
+        ],
+      ])("%s: the call fails without writing, saying why", async (_, setup, why) => {
+        const { f } = await connected();
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        sshd.exec(setup);
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+        expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} failed: ${why} ${target} was not changed.`);
+        expect(remoteFile(target).contents).toBe("old\n");
+        expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
+        expect(uploadsLeft()).toBe("");
+      });
+    });
+
     describe("when stat does not give the owner, group and mode", () => {
       /**
        * While /run/sst-stat-fails names a path, one per line, `stat -c` fails for it, giving a reason on stderr as GNU

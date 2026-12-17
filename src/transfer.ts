@@ -3,7 +3,7 @@
  * each way, through the open Connection. The file travels on the ssh command's stdin or stdout; a short shell script
  * on the Host checks the remote path, keeps a backup, writes the file in place and checks its SHA-256. Through sudo,
  * stdin carries the sudo password instead, so `ssh_put_sudo` first uploads the file as the Login user to a private
- * folder, and the script, run through sudo, copies it from there.
+ * folder, and the script, run through sudo, copies it from there, reading it as the Login user.
  */
 import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
@@ -116,6 +116,16 @@ const UNDO = `undo() {
 `;
 
 /**
+ * Through sudo, the command of `putScript` that copies the upload into `$w/data`: it reads `<upload>/data` as the
+ * Login user, who controls that folder, and keeps at most `size` bytes. Fails first, without reading, when sudo set
+ * no numeric `SUDO_UID` and `SUDO_GID` or the Host has no `/usr/sbin/chroot`.
+ */
+const readUpload = (o: { upload: string; size: number }) => `digits() { case $1 in ''|*[!0-9]*) return 1;; esac; }
+digits "\${SUDO_UID-}" && digits "\${SUDO_GID-}" || fail "Cannot tell which user ran sudo on the Host (SUDO_UID or SUDO_GID is not set), and ssh_put_sudo reads the upload as that user; $t was not changed."
+[ -x /usr/sbin/chroot ] || fail "The Host has no /usr/sbin/chroot (GNU coreutils), which ssh_put_sudo needs to read the upload as the Login user; $t was not changed."
+/usr/sbin/chroot --userspec="$SUDO_UID:$SUDO_GID" / dd if=${shQuote(`${o.upload}/data`)} iflag=nonblock bs=65536 status=none | /usr/bin/head -c ${o.size} > "$w/data"`;
+
+/**
  * The script of `ssh_put` and `ssh_put_sudo`. It copies the file into a private folder `work` (from stdin, or through
  * sudo from the folder `upload` that the Login user filled), which also records how far it got (`pid`, then
  * `temporary`, `backup-started` and `backup`, then `writing`, or `new`; and `done` once it printed its last line or
@@ -137,8 +147,8 @@ const putScript = (o: {
   /** The arguments given that only a new file takes, such as "mode" or "mode and owner"; empty: none. */
   newFileArgs: string;
   mode: string | undefined;
-  /** Through sudo: who owns a new file, and the folder whose `data` holds the uploaded file. */
-  sudo: { owner: string; upload: string } | undefined;
+  /** Through sudo: who owns a new file, the folder whose `data` holds the uploaded file, and the local file's size. */
+  sudo: { owner: string; upload: string; size: number } | undefined;
   stamp: string;
   recorded: boolean;
   id: string;
@@ -192,7 +202,7 @@ ${o.newFileArgs ? `  fail "REFUSED: $t exists ($own). ${o.newFileArgs} ${are} on
 ${UNDO}trap '[ -n "$finished" ] || [ -f "$w/done" ] || undo >&2; rm -rf -- "$w"' EXIT
 trap 'exit 2' HUP INT TERM
 echo $$ > "$w/pid"
-${o.sudo ? `cat -- ${shQuote(`${o.sudo.upload}/data`)} > "$w/data"` : `cat > "$w/data"`} || fail "The upload to $w failed; $t was not changed."
+${o.sudo ? readUpload(o.sudo) : `cat > "$w/data"`} || fail "The upload to $w failed; $t was not changed."
 [ "$(sum "$w/data")" = "$want" ] || fail "The upload arrived incomplete or changed (SHA-256 mismatch); $t was not changed."
 backup_to_temporary() {
   temporary=${backups.word}/${o.stamp}-temporary-${o.id}; b=$temporary$t
@@ -658,8 +668,9 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         .filter((name) => name !== "")
         .join(" and ");
 
-      /** Through sudo, the Login user's upload folder (a shell word). */
-      const folder = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-${id}`;
+      /** Through sudo, the name of the Login user's upload folder, and the folder (a shell word). */
+      const uploadName = `ssh-secrets-mcp-up-${id}`;
+      const folder = `"\${TMPDIR:-/tmp}"/${uploadName}`;
 
       /**
        * Back up, write and check the file; on timeout, undo. `upload`: through sudo, the path of the Login user's
@@ -673,7 +684,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             sha256: hash,
             newFileArgs,
             mode: newMode,
-            sudo: owner !== undefined && upload !== undefined ? { owner, upload } : undefined,
+            sudo: owner !== undefined && upload !== undefined ? { owner, upload, size: data.length } : undefined,
             stamp,
             recorded: recorded !== undefined,
             id,
@@ -730,6 +741,14 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           if (up.code !== 0 || uploaded === undefined) {
             return yield* new ToolError({
               message: `${tool} to ${where} failed: ${sshReason(up.stderr) || `exit ${up.code ?? "unknown"}`} ${remotePath} was not changed.`,
+              cause: undefined,
+            });
+          }
+          if (!uploaded.endsWith(`/${uploadName}`)) {
+            return yield* new ToolError({
+              message:
+                `${tool} to ${where} failed: The upload step named a folder other than this call's ${uploadName}, so something in the Login user's shell files on '${host}' may print lines of its own. ` +
+                `sudo did not run; ${remotePath} was not changed. The Operator checks the Login user's shell files on '${host}' (Operator-Guide.md, "Sudo password exposed", step 1).`,
               cause: undefined,
             });
           }
