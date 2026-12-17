@@ -669,7 +669,7 @@ describe("a control socket that exists but cannot be checked", () => {
     }
   });
 
-  test("when the MCP server exits, a master whose socket cannot be checked is still told to exit, and one line is written", async () => {
+  test("when the MCP server exits, a master whose socket cannot be checked is still sent ssh -O exit, and one line is written", async () => {
     let failing = "";
     const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "access" && p === failing ? "EACCES" : undefined)) });
     try {
