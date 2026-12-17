@@ -189,7 +189,7 @@ const profileSchema = (allowlist: ReadonlyArray<AllowlistEntry>) =>
     deny_paths: Schema.Array(Schema.String)
       .annotate({ message: "must be a list of strings" })
       .annotateKey({ messageMissingKey: "missing (use [] when nothing is blocked)" }),
-    ca_file: Schema.optionalKey(Text),
+    ca_file: Schema.optionalKey(Schema.NullOr(Text).annotate({ message: "must be a non-empty string" })),
   }).annotate({
     message: "must be a mapping",
     messageUnexpectedKey: "unknown field; an API profile has host, base_url, auth, deny_paths and ca_file",
@@ -233,6 +233,14 @@ const parseProfile = (
   const auth = decodeAuth(p.auth);
   if (Exit.isFailure(auth)) return { problem: under("auth", problemOf(auth)) };
   const baseUrl = new URL(p.base_url);
+  if (p.ca_file === null) {
+    return {
+      problem: inFile(
+        "ca_file",
+        `is empty (YAML reads a bare ~ as empty); write it as an absolute path, a path starting with ~/, or a path relative to ${configDir}`,
+      ),
+    };
+  }
   if (p.ca_file !== undefined && baseUrl.protocol === "http:") return { problem: inFile("ca_file", "is only for an https base_url") };
   const read = p.ca_file === undefined ? undefined : readCaFile(p.ca_file, configDir);
   if (read !== undefined && "problem" in read) return { problem: inFile("ca_file", read.problem) };
