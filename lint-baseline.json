@@ -69,7 +69,7 @@
   "test/connection.test.ts": {
     "effecttsgo(global-date)": 8,
     "effecttsgo(global-random)": 1,
-    "effecttsgo(global-timers)": 8,
+    "effecttsgo(global-timers)": 7,
     "effecttsgo(node-builtin-import)": 2,
     "effecttsgo(process-env)": 1,
     "typescript(consistent-type-assertions)": 4,
@@ -104,7 +104,6 @@
   },
   "test/no-fallback.test.ts": {
     "effecttsgo(global-random)": 1,
-    "effecttsgo(global-timers)": 1,
     "effecttsgo(node-builtin-import)": 1
   },
   "test/pass-store.ts": {

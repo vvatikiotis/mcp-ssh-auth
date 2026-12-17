@@ -27,6 +27,8 @@ export interface TestSshd {
   readonly address: string;
   /** A `Host` block for this sshd. */
   readonly hostBlock: (alias: string, options?: HostBlockOptions) => string;
+  /** How many TCP connections and logins the sshd saw so far, from its log. */
+  readonly authCount: () => Promise<{ connections: number; logins: number }>;
   readonly stop: () => Promise<void>;
 }
 
@@ -58,6 +60,8 @@ const listening = (port: number) =>
     });
     socket.on("error", () => resolve(false));
   });
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const keygen = (file: string) => execFileSync("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", file]);
 
@@ -109,7 +113,7 @@ export async function startSshd(sshdOptions: SshdOptions = {}): Promise<TestSshd
   const sshd: ChildProcess = spawn("/usr/sbin/sshd", ["-D", "-f", p("sshd_config"), "-E", p("sshd.log")], {
     stdio: "ignore",
   });
-  for (let i = 0; i < 100 && !(await listening(port)); i++) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 0; i < 100 && !(await listening(port)); i++) await pause(50);
 
   const user = userInfo().username;
   return {
@@ -136,6 +140,15 @@ export async function startSshd(sshdOptions: SshdOptions = {}): Promise<TestSshd
         ...(options.extra ? [options.extra] : []),
         "",
       ].join("\n");
+    },
+    authCount: async () => {
+      // sshd writes its log lines asynchronously; give the last one a moment.
+      await pause(300);
+      const lines = (await readFile(p("sshd.log"), "utf8").catch(() => "")).split("\n");
+      return {
+        connections: lines.filter((l) => /Connection from /.test(l)).length,
+        logins: lines.filter((l) => /Accepted /.test(l)).length,
+      };
     },
     stop: async () => {
       sshd.kill("SIGTERM");

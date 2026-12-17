@@ -2,13 +2,13 @@
  * api_get with a bearer API profile. The local test sshd is the Host; a small HTTP server on its loopback is the
  * API. The MCP server gets the Credential from a fake `pass` (`pass_path`) that prints a chosen entry.
  */
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { connectExampleHost4, fakePass, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
 import { failingFileSystem } from "./failing-file-system.ts";
-import { elapse, type Fixture, type FixtureOptions, testClock, textOf } from "./fixture.ts";
+import { elapse, type Fixture, type FixtureOptions, runsAsRoot, testClock, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 const CREDENTIAL = "Bearer-Test-Credential-42";
@@ -187,6 +187,32 @@ describe("the forward", () => {
 
     await f.callTool("ssh_close", { host: "example-host-4" });
     expect(await f.sockets()).toEqual([]);
+  });
+
+  test.each(["ControlMaster yes", "ControlMaster ask"])(
+    "with '%s' in the Host's block, the forward is added through the master, and ssh makes no new connection to the Host",
+    async (line) => {
+      const { f } = await start({ fixture: { sshConfig: sshd.hostBlock("example-host-4", { extra: `  ${line}` }) } });
+      await connect(f);
+      const before = await sshd.authCount();
+      expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nok");
+      expect(await sshd.authCount()).toEqual(before);
+    },
+  );
+
+  // The master cannot bind the forward socket in a subfolder it cannot write to; root could.
+  test.skipIf(runsAsRoot)("with 'LogLevel QUIET' in the Host's block, a forward the master refuses still fails with ssh's line", async () => {
+    const { f } = await start({ fixture: { sshConfig: sshd.hostBlock("example-host-4", { extra: "  LogLevel QUIET" }) } });
+    await connect(f);
+    await chmod(f.socketDir, 0o500);
+    try {
+      const result = await f.callTool("api_get", { profile: "app", path: "/a" });
+      expect(textOf(result)).toMatch(
+        new RegExp(`^Could not add the forward to localhost:${api.port} on the Connection to 'example-host-4': mux_client_forward: forwarding request failed`),
+      );
+    } finally {
+      await chmod(f.socketDir, 0o700);
+    }
   });
 
   test("a forward socket that exists but cannot be checked fails the call, naming it and the code; no second forward is added and nothing is sent", async () => {

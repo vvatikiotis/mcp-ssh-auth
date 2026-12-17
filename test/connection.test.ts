@@ -366,6 +366,9 @@ const controlSocket = async (f: Fixture) => {
 const masterAnswers = (socket: string) =>
   spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${socket}`, "x"]).status === 0;
 
+/** No ssh process of this MCP server runs: none names its control socket folder. */
+const noMasterRuns = (f: Fixture) => expect(spawnSync("pgrep", ["-f", f.controlDir], { encoding: "utf8" }).stdout).toBe("");
+
 describe("Connection lifetime", () => {
   test("a second ssh_connect is refused, opens nothing, and the open Connection stays usable", async () => {
     const f = await start();
@@ -439,6 +442,18 @@ describe("Connection lifetime", () => {
     expect(masterAnswers(socket)).toBe(false);
     expect(await f.sockets()).toEqual([]);
   });
+
+  test.each(["ControlMaster yes", "ControlMaster ask"])(
+    "with '%s' in the Host's block, ssh_close ends the master, and ssh makes no new connection to the Host",
+    async (line) => {
+      const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { extra: `  ${line}` }) });
+      await connect(f);
+      const before = await sshd.authCount();
+      expect(textOf(await f.callTool("ssh_close", { host: "example-host-4" }))).toBe("Closed the Connection to 'example-host-4'.");
+      noMasterRuns(f);
+      expect(await sshd.authCount()).toEqual(before);
+    },
+  );
 
   test("a Connection closes after the idle time; ssh_hosts does not keep it alive", async () => {
     const f = await start({ idleTimeout: "3s" });
@@ -532,14 +547,14 @@ describe("vanished Connection", () => {
     const f = await start();
     await connect(f);
     killMaster(await controlSocket(f));
-    const logins = await authCount();
+    const logins = await sshd.authCount();
     const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" });
     expect(ran.isError).toBe(true);
     expect(textOf(ran)).toBe(
       "The Connection to 'example-host-4' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.",
     );
     // Not even a TCP connection to the Host.
-    expect(await authCount()).toEqual(logins);
+    expect(await sshd.authCount()).toEqual(logins);
     expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
     expect(textOf(await connect(f))).toMatch(/^Connected to 'example-host-4'/);
   });
@@ -550,12 +565,12 @@ describe("vanished Connection", () => {
       const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { extra: `  ${line}` }) });
       await connect(f);
       killMaster(await controlSocket(f));
-      const before = await authCount();
+      const before = await sshd.authCount();
       const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" });
       expect(textOf(ran)).toBe(
         "The Connection to 'example-host-4' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.",
       );
-      expect(await authCount()).toEqual(before);
+      expect(await sshd.authCount()).toEqual(before);
     },
   );
 
@@ -641,9 +656,6 @@ describe("vanished Connection", () => {
 });
 
 describe("a control socket that exists but cannot be checked", () => {
-  /** No ssh process of this MCP server runs: none names its control socket folder. */
-  const noMasterRuns = (f: Fixture) => expect(spawnSync("pgrep", ["-f", f.controlDir], { encoding: "utf8" }).stdout).toBe("");
-
   const fix = (f: Fixture) =>
     `The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${f.controlDir} ${f.socketDir}' (Operator-Guide.md, "A control socket cannot be checked").`;
 
@@ -755,18 +767,6 @@ describe("a control socket that exists but cannot be checked", () => {
     }
   });
 });
-
-/** How many TCP connections and logins the test sshd saw so far, from its log. */
-const authCount = async () => {
-  // sshd writes its log lines asynchronously; give the last one a moment.
-  await new Promise((r) => setTimeout(r, 300));
-  const log = await readFile(join(sshd.dir, "sshd.log"), "utf8").catch(() => "");
-  const lines = log.split("\n");
-  return {
-    connections: lines.filter((l) => /Connection from /.test(l)).length,
-    logins: lines.filter((l) => /Accepted /.test(l)).length,
-  };
-};
 
 describe("ssh_run", () => {
   const run = (f: Fixture, command: string, extra: Record<string, unknown> = {}) =>
