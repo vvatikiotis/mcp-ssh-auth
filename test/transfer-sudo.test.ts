@@ -723,6 +723,25 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         );
       });
 
+      test("during the write through sudo, the Host's script removes the new file and its work folder", async () => {
+        const { f } = await connected();
+        const target = join(remote, "new.conf");
+        await writeFile(join(f.workDir, "new.conf"), "new\n");
+        // The SHA-256 check of the written file hangs: the file has been written by then.
+        slow(`sha256sum ${target}`);
+
+        const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "new.conf", remote_path: target });
+        await eventually(() => expect(sshd.exec(`cat ${target} 2>/dev/null || true`)).toBe("new\n"));
+        await killMaster(f);
+        expect((await call).isError).toBe(true);
+
+        // The slowed sha256sum wakes after 10 s; the script then cannot print its last line.
+        await eventuallyWithin(20_000, () => {
+          expect(sshd.exec(`ls -A ${remote}`)).toBe("");
+          expect(sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-put-' || true").trim()).toBe("");
+        });
+      }, 40_000);
+
       test("after a successful write whose upload folder could not be removed, the result names the copy, and its command removes it", async () => {
         const { f } = await connected();
         const target = join(remote, "new.conf");
@@ -739,6 +758,25 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         expect(uploadFolder()).toBe("");
       });
     });
+
+    test("a SIGTERM to the write script restores the backup of an existing file, and the call fails saying so", async () => {
+      const { f } = await connected();
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      slow(`sha256sum ${target}`);
+
+      const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+      await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
+      // The script keeps its process id in its work folder, root's, in /tmp.
+      sshd.exec('kill -TERM "$(cat /tmp/ssh-secrets-mcp-put-*/pid)"');
+      const result = await call;
+
+      const backup = `/var/backups/ssh-secrets-mcp/${sshd.exec("ls /var/backups/ssh-secrets-mcp").trim()}${target}`;
+      expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} failed: Restored ${target} from the backup ${backup}.`);
+      expect(remoteFile(target).contents).toBe("old\n");
+      noWorkLeft();
+    }, 40_000);
 
     test("when the tool call is aborted, ssh_put_sudo restores the backup of an existing file", async () => {
       const { f } = await connected();

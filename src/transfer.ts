@@ -87,10 +87,41 @@ const shCommand = (script: string) => `exec /bin/sh -c ${shQuote(script)}`;
 const TAR_HINT = "File transfers copy single files only: pack a folder into an archive with ssh_run and tar";
 
 /**
+ * The shell function `undo` of `putScript` and `undoScript`: from what the work folder `$w` records, restore the file
+ * `$t` from its backup (one that exists, once the write started) or remove a new file, as on a failed write, and
+ * delete a temporary backup unless restoring failed, and a backup it had not finished. Prints what it did.
+ */
+const UNDO = `undo() {
+  temporary=
+  if [ -f "$w/temporary" ]; then IFS= read -r temporary < "$w/temporary"; fi
+  if [ -f "$w/writing" ] && [ -f "$w/backup" ]; then
+    IFS= read -r b < "$w/backup"
+    if [ ! -f "$b" ]; then echo "Not restored: the backup $b is gone; check $t."
+    elif ! cat -- "$b" > "$t"; then echo "RESTORING FAILED: $t may be damaged. The old file is in $b."
+    elif [ -z "$temporary" ]; then echo "Restored $t from the backup $b."
+    else
+      : > "$w/done"
+      if rm -rf -- "$temporary"; then echo "Restored $t from the temporary backup $b, then deleted it."
+      else echo "Restored $t from the temporary backup $b; deleting it failed."
+      fi
+    fi
+  elif [ -f "$w/new" ]; then
+    if rm -f -- "$t"; then echo "Removed the new file $t."; else echo "Could not remove the new file $t."; fi
+  else
+    if [ -n "$temporary" ]; then rm -rf -- "$temporary"; fi
+    if [ ! -f "$w/backup" ] && [ -f "$w/backup-started" ]; then IFS= read -r unfinished < "$w/backup-started"; rm -f -- "$unfinished"; fi
+    echo "$t was not changed."
+  fi
+}
+`;
+
+/**
  * The script of `ssh_put` and `ssh_put_sudo`. It copies the file into a private folder `work` (from stdin, or through
  * sudo from the folder `upload` that the Login user filled), which also records how far it got (`pid`, then
- * `temporary`, `backup-started` and `backup`, or `new`, and `done` before it deletes the temporary backup), so that
- * `undoScript` can put things back after a timeout or abort.
+ * `temporary`, `backup-started` and `backup`, then `writing`, or `new`; and `done` once it printed its last line or
+ * rolled back, before it deletes the temporary backup), so that `UNDO` can put things back: run by `undoScript` after
+ * a timeout or abort, or by the script itself when it exits before it is done (SIGHUP, SIGINT, SIGTERM, or a line it
+ * cannot print once the Connection vanished; it ignores SIGPIPE).
  *
  * An existing file is backed up into the Connection's folder `<root>/<stamp>`, unless `recorded` (this Connection
  * recorded its first backup, or created it) or a backup of it is there already, which it never replaces. Otherwise it
@@ -117,19 +148,20 @@ const putScript = (o: {
   const keptBackup = `  b=${backups.word}/${o.stamp}$t
   if [ -e "$b" ] || [ -L "$b" ]; then
     { [ -f "$b" ] && [ ! -L "$b" ]; } || fail "The backup to $b failed: it exists and is not a regular file; $t was not changed."
-    echo "earlier-backup $b"
+    echo "earlier-backup $b" || exit 2
     backup_to_temporary
   else
     (umask 077; mkdir -p -- "$(dirname -- "$b")" && set -C && : > "$b") || fail "The backup to $b failed; $t was not changed."
     printf '%s\\n' "$b" > "$w/backup-started"
     cp -p -- "$t" "$b" || { rm -f -- "$b"; fail "The backup to $b failed; $t was not changed."; }
-    echo "backup $b"
+    echo "backup $b" || exit 2
   fi
 `;
   const are = o.newFileArgs.includes(" and ") ? "are" : "is";
   return `set -u
-t=${shQuote(o.file)}; want=${o.sha256}; mode=${o.mode ?? DEFAULT_MODE}; w=${o.work}; temporary=
-fail() { printf '%s\\n' "$*" >&2; exit 2; }
+trap '' PIPE
+t=${shQuote(o.file)}; want=${o.sha256}; mode=${o.mode ?? DEFAULT_MODE}; w=${o.work}; temporary=; finished=
+fail() { finished=1; printf '%s\\n' "$*" >&2; exit 2; }
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
 if stat -c '%U %G %a' -- / > /dev/null 2>&1; then statf() { stat -c '%U %G %a' -- "$1"; }
 elif stat -f '%Su %Sg %Lp' -- / > /dev/null 2>&1; then statf() { stat -f '%Su %Sg %Lp' -- "$1"; }
@@ -157,7 +189,8 @@ ${o.newFileArgs ? `  fail "REFUSED: $t exists ($own). ${o.newFileArgs} ${are} on
   [ -w "$d" ] || fail "The Login user $(id -un) cannot create files in $d. ssh_put_sudo writes through sudo."
 `}fi
 (umask 077; mkdir -- "$w") || fail "Cannot create the private temporary folder $w on the Host."
-trap 'rm -rf -- "$w"' EXIT
+${UNDO}trap '[ -n "$finished" ] || [ -f "$w/done" ] || undo >&2; rm -rf -- "$w"' EXIT
+trap 'exit 2' HUP INT TERM
 echo $$ > "$w/pid"
 ${o.sudo ? `cat -- ${shQuote(`${o.sudo.upload}/data`)} > "$w/data"` : `cat > "$w/data"`} || fail "The upload to $w failed; $t was not changed."
 [ "$(sum "$w/data")" = "$want" ] || fail "The upload arrived incomplete or changed (SHA-256 mismatch); $t was not changed."
@@ -180,7 +213,8 @@ rollback() {
 }
 if [ -e "$t" ]; then
 ${o.recorded ? "  backup_to_temporary\n" : keptBackup}  printf '%s\\n' "$b" > "$w/backup"
-  echo "existing-file $own"
+  echo "existing-file $own" || exit 2
+  : > "$w/writing"
   cat -- "$w/data" > "$t" || rollback "Writing $t failed"
 else
   (umask 077; set -C; : > "$t") || fail "Cannot create $t; it was not changed."
@@ -189,12 +223,13 @@ ${o.sudo ? `  chown -- ${shQuote(o.sudo.owner)} "$t" || rollback "Setting the ow
 ` : ""}  cat -- "$w/data" > "$t" || rollback "Writing $t failed"
   chmod -- "$mode" "$t" || rollback "Setting the mode of $t failed"
   info=$(stats "$t") || rollback "Cannot read the owner, group and mode of $t"
-  echo "new-file $(describe "$info")"
+  echo "new-file $(describe "$info")" || exit 2
 fi
 s=$(sum "$t")
 [ "$s" = "$want" ] || rollback "The SHA-256 of $t after writing is \${s:-unknown}, not $want"
-if [ -n "$temporary" ]; then : > "$w/done"; rm -rf -- "$temporary" || echo "temporary-backup-left $temporary"; fi
-echo "sha256 $s"
+echo "sha256 $s" || exit 2
+: > "$w/done"
+if [ -n "$temporary" ]; then rm -rf -- "$temporary" || echo "temporary-backup-left $temporary"; fi
 `;
 };
 
@@ -222,9 +257,8 @@ const copyLeft = (upload: string) =>
   `A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- ${upload}`;
 
 /**
- * After a timeout or abort: stop the `ssh_put` script if it still runs, then, unless it was done, restore the backup
- * (one that exists) or remove the new file, as on a failed write, and delete a temporary backup unless restoring
- * failed, and a backup it had not finished. Prints what it did.
+ * After a timeout or abort: stop the `ssh_put` script if it still runs, then `undo` unless it was done. Prints what it
+ * did.
  */
 const undoScript = (file: string, work: string) => `t=${shQuote(file)}; w=${work}
 if [ ! -d "$w" ] || [ -L "$w" ] || [ ! -O "$w" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; exit 0; fi
@@ -233,25 +267,7 @@ if [ -f "$w/pid" ]; then
   kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
   n=0; while kill -0 "$p" 2>/dev/null && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
 fi
-temporary=
-if [ -f "$w/temporary" ]; then IFS= read -r temporary < "$w/temporary"; fi
-if [ -f "$w/done" ]; then
-  echo "The remote step had already ended, so there was nothing to undo; check $t."
-elif [ -f "$w/backup" ]; then
-  IFS= read -r b < "$w/backup"
-  if [ ! -f "$b" ]; then echo "Not restored: the backup $b is gone; check $t."
-  elif ! cat -- "$b" > "$t"; then echo "RESTORING FAILED: $t may be damaged. The old file is in $b."
-  elif [ -z "$temporary" ]; then echo "Restored $t from the backup $b."
-  elif rm -rf -- "$temporary"; then echo "Restored $t from the temporary backup $b, then deleted it."
-  else echo "Restored $t from the temporary backup $b; deleting it failed."
-  fi
-elif [ -f "$w/new" ]; then
-  if rm -f -- "$t"; then echo "Removed the new file $t."; else echo "Could not remove the new file $t."; fi
-else
-  if [ -n "$temporary" ]; then rm -rf -- "$temporary"; fi
-  if [ -f "$w/backup-started" ]; then IFS= read -r unfinished < "$w/backup-started"; rm -f -- "$unfinished"; fi
-  echo "$t was not changed."
-fi
+${UNDO}if [ -f "$w/done" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; else undo; fi
 rm -rf -- "$w"
 `;
 
