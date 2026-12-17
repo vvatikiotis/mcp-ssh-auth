@@ -530,7 +530,11 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### Transferring files: the reason the owner, group and mode cannot be read
+
+- **Given** `ssh_put` or `ssh_put_sudo` cannot read the owner, group and mode of the remote file, existing or new **Then** the error gives the reason that `stat` gave on the Host, and no other `stat` output.
+  Example: "ssh_put to example-host-2:/srv/app.conf failed: stat: cannot stat '/srv/app.conf': Permission denied" followed by "Cannot read the owner, group and mode of /srv/app.conf; removed the new file."
+  - This replaces the current behavior on a Host with GNU `stat`, where the reason is dropped and the error shows instead a `stat` line about a file named "%Su %Sg %Lp" (see "Transferring files").
 
 ### Coverage gaps
 
