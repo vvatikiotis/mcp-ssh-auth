@@ -86,28 +86,23 @@ interface SshGOutput {
   readonly stderr: string;
 }
 
-/** The error of an `ssh -G` that failed for `alias`, with `reason` saying why. */
 const resolveError = (alias: string, reason: string, cause: unknown): SshResolveError =>
   new SshResolveError({
     message: `ssh -G cannot resolve '${alias}': ${reason} ('ssh -G ${alias}' shows the same error; Operator-Guide.md, "Error messages").`,
     cause,
   });
 
-/** The lines of ssh's stderr that say why it failed: neither debug output, nor its version, nor its tty warning. */
+const sshVersionLine = /^OpenSSH_[^\s,]+, /;
+
 const reasonOf = (stderr: string): string =>
   stderr
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith("debug"))
-    // ssh -vvv prints its version first ("OpenSSH_9.9p2, LibreSSL 3.3.6"); macOS's ssh does so before a config error.
-    .filter((line) => !/^OpenSSH_[^\s,]+, /.test(line))
+    .filter((line) => !sshVersionLine.test(line))
     .filter((line) => !line.startsWith("Pseudo-terminal will not be allocated"))
     .join("; ");
 
-/**
- * Why `ssh -G` failed when its stderr gives no reason: the signal that stopped it, or its exit code. An error that is
- * not ssh's own exit (it did not start, or its output was too long) keeps Node's message, which holds no output.
- */
 const failureOf = (error: ExecFileException): string => {
   if (typeof error.signal === "string") return `ssh -G was stopped by ${error.signal}`;
   if (typeof error.code === "number") return `ssh -G exited with code ${error.code} and gave no reason`;
@@ -116,8 +111,7 @@ const failureOf = (error: ExecFileException): string => {
 
 /**
  * Run `ssh -G` for one alias. With `-vvv` ssh names each file it includes (`debug3: … Including file …`), with the
- * path as ssh expanded it: globs, `~`, paths relative to `~/.ssh`, tokens and environment variables. The time limit
- * reads Effect's `Clock`; when it runs out, ssh is killed.
+ * path as ssh expanded it: globs, `~`, paths relative to `~/.ssh`, tokens and environment variables.
  */
 const sshG = (alias: string, options: SshConfigOptions) =>
   Effect.callback<SshGOutput, SshResolveError>((resume, signal) => {
