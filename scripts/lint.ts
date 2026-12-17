@@ -4,8 +4,9 @@
  * rules run in `pnpm typecheck` instead.
  *
  * Usage: node scripts/lint.ts [--update]. Fails when a file has more findings of a rule than its baseline allows,
- * and when it has fewer, so the baseline is lowered in the same commit. `--update` rewrites the baseline, but never
- * raises an entry or adds one: new findings are fixed, not recorded.
+ * and when it has fewer, so the baseline is lowered in the same commit. On a rise, names the file and line of each
+ * finding of a `lint(…)` rule that rose, and tells how to see oxlint's own (see `riseDetails`). `--update` rewrites
+ * the baseline, but never raises an entry or adds one: new findings are fixed, not recorded.
  */
 
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
@@ -18,6 +19,11 @@ export type Counts = Record<string, Record<string, number>>;
 interface Diagnostic {
   readonly filename: string;
   readonly code: string;
+}
+
+/** A finding of a `lint(…)` rule of this script, with the 1-based `line` it starts on. */
+export interface Finding extends Diagnostic {
+  readonly line: number;
 }
 
 /** The lint run itself failed: oxlint printed no report, or the baseline file is not one. */
@@ -58,20 +64,29 @@ const PROCESS_ENV_DESTRUCTURED = /\{(?:[^{}]|\{[^{}]*\})*?\benv\b(?:[^{}]|\{[^{}
  * one per `process.env` reached or destructured in `src/` outside `src/main.ts`, its owner. `files` are paths from the
  * repo root, with their text.
  */
-export const processEnvFindings = (files: ReadonlyArray<{ readonly filename: string; readonly text: string }>): Diagnostic[] =>
+export const processEnvFindings = (files: ReadonlyArray<{ readonly filename: string; readonly text: string }>): Finding[] =>
   files.flatMap(({ filename, text }) =>
     !filename.startsWith("src/") || filename === "src/main.ts"
       ? []
-      : [...text.matchAll(PROCESS_ENV), ...text.matchAll(PROCESS_ENV_DESTRUCTURED)].map(() => ({
-          filename,
-          code: "lint(process-env-outside-main)",
-        })),
+      : [...text.matchAll(PROCESS_ENV), ...text.matchAll(PROCESS_ENV_DESTRUCTURED)]
+          .map(({ index }) => ({
+            filename,
+            line: text.slice(0, index).split("\n").length,
+            code: "lint(process-env-outside-main)",
+          }))
+          .sort((a, b) => a.line - b.line),
   );
 
-/** One line per file and rule whose count differs from `baseline`: `rose` above it, or `fell` below it. */
-export const compare = (current: Counts, baseline: Counts): { rose: string[]; fell: string[] } => {
-  const rose: string[] = [];
-  const fell: string[] = [];
+interface Difference {
+  readonly file: string;
+  readonly code: string;
+  readonly n: number;
+  readonly max: number;
+}
+
+/** Each file and rule, sorted, whose count `n` in `current` differs from `max`, its count in `baseline`. */
+const differences = (current: Counts, baseline: Counts): Difference[] => {
+  const found: Difference[] = [];
   const files = new Set([...Object.keys(current), ...Object.keys(baseline)]);
   for (const file of [...files].sort()) {
     const now = current[file] ?? {};
@@ -79,11 +94,33 @@ export const compare = (current: Counts, baseline: Counts): { rose: string[]; fe
     for (const code of [...new Set([...Object.keys(now), ...Object.keys(allowed)])].sort()) {
       const n = now[code] ?? 0;
       const max = allowed[code] ?? 0;
-      if (n > max) rose.push(`${file}: ${code}: ${n} (baseline ${max})`);
-      if (n < max) fell.push(`${file}: ${code}: ${n} (baseline ${max})`);
+      if (n !== max) found.push({ file, code, n, max });
     }
   }
-  return { rose, fell };
+  return found;
+};
+
+/** One line per file and rule whose count differs from `baseline`: `rose` above it, or `fell` below it. */
+export const compare = (current: Counts, baseline: Counts): { rose: string[]; fell: string[] } => {
+  const line = ({ file, code, n, max }: Difference) => `${file}: ${code}: ${n} (baseline ${max})`;
+  const found = differences(current, baseline);
+  return { rose: found.filter(({ n, max }) => n > max).map(line), fell: found.filter(({ n, max }) => n < max).map(line) };
+};
+
+/**
+ * Where to look for the findings that rose above `baseline`: for a `lint(…)` rule, one `<file>:<line>: <rule>` per
+ * finding of it in `own` (this script's findings), in a file where it rose; for an oxlint rule, which `own` lacks,
+ * one hint to run oxlint, printed once whichever and however many oxlint rules rose.
+ */
+export const riseDetails = (current: Counts, baseline: Counts, own: ReadonlyArray<Finding>): string[] => {
+  const rose = differences(current, baseline).filter(({ n, max }) => n > max);
+  const isOwn = (code: string) => code.startsWith("lint(");
+  const located = rose
+    .filter(({ code }) => isOwn(code))
+    .flatMap(({ file, code }) => own.filter((f) => f.filename === file && f.code === code))
+    .map(({ filename, line, code }) => `${filename}:${line}: ${code}`);
+  const oxlintRose = rose.some(({ code }) => !isOwn(code));
+  return oxlintRose ? [...located, "Run `pnpm exec effect-tsgo oxlint --type-aware <file>` to see each oxlint finding."] : located;
 };
 
 /** `baseline` lowered to `current` wherever `current` is lower; never raised, never extended. */
@@ -140,7 +177,8 @@ const main = Effect.gen(function* () {
   if (!isCounts(baseline)) {
     return yield* new LintError({ message: `${baselinePath} is not a map of file to rule to count.`, cause: undefined });
   }
-  const current = countFindings([...(yield* runOxlint), ...processEnvFindings(yield* readSrc(root))]);
+  const own = processEnvFindings(yield* readSrc(root));
+  const current = countFindings([...(yield* runOxlint), ...own]);
   const { rose, fell } = compare(current, baseline);
   if (args.includes("--update")) {
     yield* fs.writeFileString(baselinePath, `${JSON.stringify(shrink(baseline, current), null, 2)}\n`);
@@ -148,7 +186,7 @@ const main = Effect.gen(function* () {
   } else {
     for (const line of rose) yield* Console.error(`new finding: ${line}`);
     for (const line of fell) yield* Console.error(`fixed, lower the baseline with \`pnpm lint --update\`: ${line}`);
-    if (rose.length > 0) yield* Console.error("Run `pnpm exec effect-tsgo oxlint --type-aware <file>` to see each finding.");
+    for (const line of riseDetails(current, baseline, own)) yield* Console.error(line);
   }
   const failed = rose.length > 0 || (fell.length > 0 && !args.includes("--update"));
   if (failed) return yield* new LintError({ message: "The lint baseline does not match.", cause: undefined });

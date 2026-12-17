@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { compare, countFindings, processEnvFindings, shrink } from "../scripts/lint.ts";
+import { compare, countFindings, processEnvFindings, riseDetails, shrink } from "../scripts/lint.ts";
 
 const rule = "typescript(no-non-null-assertion)";
 
@@ -57,5 +57,23 @@ describe("lint baseline", () => {
     const text = "const env = { ...process.env };";
     const files = ["src/main.ts", "test/fixture.ts", "scripts/install-pi.ts"].map((filename) => ({ filename, text }));
     expect(processEnvFindings(files)).toEqual([]);
+  });
+
+  test("a rise of a lint(...) rule names the file and line of each of its findings, without the oxlint hint", () => {
+    const text = "const a = 1;\nconst home = process.env.HOME;\nconst {\n  env,\n} = process;\n";
+    const own = processEnvFindings([{ filename: "src/x.ts", text }]);
+    expect(riseDetails(countFindings(own), {}, own)).toEqual([
+      "src/x.ts:2: lint(process-env-outside-main)",
+      "src/x.ts:3: lint(process-env-outside-main)",
+    ]);
+  });
+
+  test("the oxlint hint appears only when an oxlint rule rose, and lint(...) findings at their baseline are not listed", () => {
+    const own = processEnvFindings([{ filename: "src/x.ts", text: "const home = process.env.HOME;" }]);
+    const current = { ...countFindings(own), "src/a.ts": { [rule]: 2 } };
+    const baseline = { "src/x.ts": { "lint(process-env-outside-main)": 1 }, "src/a.ts": { [rule]: 1 } };
+    expect(riseDetails(current, baseline, own)).toEqual([
+      "Run `pnpm exec effect-tsgo oxlint --type-aware <file>` to see each oxlint finding.",
+    ]);
   });
 });
