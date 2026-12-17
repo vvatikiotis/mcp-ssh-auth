@@ -3,11 +3,13 @@
  * records its arguments and environment, and prints what the test gives it.
  */
 import { spawnSync } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { ASKPASS_SCRIPT } from "../src/askpass.ts";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import { Effect } from "effect";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { ASKPASS_SCRIPT, readAskpass, writeAskpassCopy } from "../src/askpass.ts";
 
 let dir: string;
 beforeAll(async () => {
@@ -155,4 +157,16 @@ describe("reading the entry", () => {
     expect(await ask("(example-user@192.0.2.10) Password: ", { once })).toMatchObject(answered("Secret-1\n"));
     expect(await ask("example-user@192.0.2.10's password: ", { once })).toMatchObject(REFUSED);
   });
+});
+
+test("a login's copy of the helper is in a new folder of the OS's temporary folder, and only its owner can enter or run it", async () => {
+  vi.stubEnv("TMPDIR", dir);
+  const copy = await Effect.runPromise(
+    Effect.flatMap(readAskpass, writeAskpassCopy).pipe(Effect.provide(NodeFileSystem.layer)),
+  ).finally(() => vi.unstubAllEnvs());
+  expect(copy.dir.startsWith(join(dir, "ssh-secrets-mcp-askpass-"))).toBe(true);
+  expect(copy.file).toBe(join(copy.dir, "askpass.sh"));
+  expect((await stat(copy.dir)).mode & 0o777).toBe(0o700);
+  expect((await stat(copy.file)).mode & 0o777).toBe(0o700);
+  expect(await readFile(copy.file)).toEqual(await readFile(ASKPASS_SCRIPT));
 });

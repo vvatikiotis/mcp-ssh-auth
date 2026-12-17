@@ -1,6 +1,5 @@
-import { readdir } from "node:fs/promises";
-import { Data, Effect } from "effect";
-import { errorCode } from "./files.ts";
+import { Data, Effect, FileSystem } from "effect";
+import { errorCode, nodeError } from "./files.ts";
 import { shellWord } from "./shell.ts";
 
 /** A `pass` command for the Operator to run in a terminal, on the `pass` store `store`. */
@@ -29,15 +28,18 @@ export const findPassEntries = (
   store: string,
   alias: string,
   loginUser: string,
-): Effect.Effect<ReadonlyArray<string>, PassStoreError> =>
-  Effect.tryPromise({
-    try: () => readdir(store, { recursive: true }),
-    catch: (cause) =>
-      new PassStoreError({
+): Effect.Effect<ReadonlyArray<string>, PassStoreError, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    return yield* fs.readDirectory(store, { recursive: true });
+  }).pipe(
+    Effect.mapError((e) => {
+      const cause = nodeError(e);
+      return new PassStoreError({
         message: `The pass store '${store}' cannot be read (${errorCode(cause) ?? "no error code"}), so the pass entry of '${alias}' as '${loginUser}' cannot be looked up.${storeFix(errorCode(cause))}`,
         cause,
-      }),
-  }).pipe(
+      });
+    }),
     Effect.catchIf(
       (e) => isMissingFolder(e.cause, store),
       () => Effect.succeed<ReadonlyArray<string>>([]),

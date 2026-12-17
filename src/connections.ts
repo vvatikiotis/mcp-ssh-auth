@@ -6,7 +6,7 @@ import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
 import { type CredentialsOptions, passCommand, readEntry } from "./credentials.ts";
-import { cleanUp, codeOrMessage } from "./files.ts";
+import { cleanUp, codeOrMessage, exists, nodeError } from "./files.ts";
 import { cutForAgent } from "./output.ts";
 import { findPassEntries, passCommandLine } from "./pass-store.ts";
 import { type RunResult, runProcess } from "./run-process.ts";
@@ -54,6 +54,8 @@ export interface ConnectionsOptions {
   readonly idleTimeout: string;
   /** Writes one line to the MCP server's stderr, such as a clean-up that failed. */
   readonly warn: (line: string) => void;
+  /** The askpass helper's bytes, read once when the MCP server starts (readAskpass). */
+  readonly askpass: Uint8Array;
 }
 
 /** One Connection this MCP server opened. */
@@ -382,7 +384,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   /** Tell the master to exit, and remove its socket file if ssh left it behind. */
   const exitMaster = (handle: ConnectionHandle) =>
     Effect.gen(function* () {
-      if (existsSync(handle.controlPath)) {
+      if (yield* exists(handle.controlPath)) {
         yield* runProcess(SSH_BIN, exitArgs(handle), { env: sshEnv(options.ssh.env), timeoutMs: CONTROL_TIMEOUT_MS, warn: options.warn });
       }
       yield* cleanUp(handle.controlPath, { recursive: false }, options.warn);
@@ -443,14 +445,15 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         entry === undefined
           ? undefined
           : yield* Effect.acquireRelease(
-              Effect.tryPromise({
-                try: writeAskpassCopy,
-                catch: (e) =>
-                  new ToolError({
-                    message: `Could not write the askpass helper to a temporary folder: ${codeOrMessage(e)}. Nothing was opened.`,
-                    cause: e,
-                  }),
-              }),
+              writeAskpassCopy(options.askpass).pipe(
+                Effect.mapError(
+                  (e) =>
+                    new ToolError({
+                      message: `Could not write the askpass helper to a temporary folder: ${codeOrMessage(e)}. Nothing was opened.`,
+                      cause: nodeError(e),
+                    }),
+                ),
+              ),
               ({ dir }) => cleanUp(dir, { recursive: true }, options.warn),
             );
       const env = askpass && entry !== undefined ? { ...sshEnv(options.ssh.env), ...(yield* askpassEnv(askpass, tag, resolved, entry)) } : sshEnv(options.ssh.env);
@@ -496,7 +499,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     Effect.gen(function* () {
       const { result, events, expired, tag, remainingMs } = yield* runMaster(handle, resolved, login, entry, capMs, stop);
       if (stop.aborted) return yield* stoppedError(host);
-      if (result.code === 0 && expired === undefined && existsSync(handle.controlPath)) {
+      if (result.code === 0 && expired === undefined && (yield* exists(handle.controlPath))) {
         const how = events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
         return { how, remainingMs };
       }
@@ -691,7 +694,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       return yield* connection.forwardLock.withPermit(
         Effect.gen(function* () {
           const existing = connection.forwards.get(key);
-          if (existing !== undefined && existsSync(existing)) return existing;
+          if (existing !== undefined && (yield* exists(existing))) return existing;
           const socket = options.controlDir.forwardSocketPath();
           const result = yield* runProcess(SSH_BIN, forwardArgs(connection.handle, socket, remote.host, remote.port), {
             env: sshEnv(options.ssh.env),
@@ -699,7 +702,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
             warn: options.warn,
           });
           if (yield* vanished(host, connection.handle, result)) return yield* vanishedError(host);
-          if (result.code !== 0 || result.timedOut || !existsSync(socket)) {
+          if (result.code !== 0 || result.timedOut || !(yield* exists(socket))) {
             yield* cleanUp(socket, { recursive: false }, options.warn);
             const why = result.timedOut ? "ssh -O forward timed out" : sshReason(result.stderr) || `ssh exited with ${result.code}`;
             return yield* new ToolError({
@@ -717,7 +720,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     Effect.gen(function* () {
       const gone =
         result.code === 255 &&
-        (!existsSync(handle.controlPath) || result.stderr.includes(`Control socket connect(${handle.controlPath})`));
+        (!(yield* exists(handle.controlPath)) || result.stderr.includes(`Control socket connect(${handle.controlPath})`));
       if (gone && open.get(host)?.handle === handle) yield* forget(host);
       return gone;
     });

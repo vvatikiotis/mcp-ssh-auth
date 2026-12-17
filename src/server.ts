@@ -12,6 +12,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { Effect, type FileSystem, type Layer, Result, Schema } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { API_TIMEOUT_MS, type Api, makeApi, WRITE_METHODS } from "./api.ts";
+import { readAskpass } from "./askpass.ts";
 import { type Config, loadConfig } from "./config.ts";
 import { type Connections, type HostRequest, makeConnections } from "./connections.ts";
 import { decodeArgs, inputSchema, rule } from "./tool-args.ts";
@@ -367,10 +368,12 @@ const errorResult = (message: string): CallToolResult => ({
 /**
  * Start the MCP server: set up the control socket folder (which also cleans up after processes that ended without
  * closing their Connections) and read the config file, once. If either fails, the MCP server still starts and every
- * tool call fails with that error; a config file problem is reported first.
+ * tool call fails with that error; a config file problem is reported first. Reading the askpass helper comes before
+ * both; if it fails, startMcpServer rejects with the Node error.
  */
 export async function startMcpServer(options: McpServerOptions): Promise<McpServerHandle> {
   const fileSystem = options.fileSystem ?? NodeFileSystem.layer;
+  const askpass = await Effect.runPromise(readAskpass.pipe(Effect.provide(fileSystem)));
   const controlDirResult = await Effect.runPromise(
     Effect.result(makeControlDir(options.controlDir, { env: options.env, warn: options.warn })).pipe(Effect.provide(fileSystem)),
   );
@@ -405,6 +408,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
           controlDir,
           idleTimeout: options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT,
           warn: options.warn,
+          askpass,
         });
         const hosts: HostsOptions = { ssh, passStore, isConnectionOpen: connections.isOpen };
         const transfers = makeTransfers({
@@ -432,7 +436,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
         });
         return { config, hosts, connections, transfers, api } satisfies ToolContext;
       }),
-    ),
+    ).pipe(Effect.provide(fileSystem)),
   );
 
   const server = new Server(

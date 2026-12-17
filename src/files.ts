@@ -59,6 +59,24 @@ export const cleanUp = (
     ),
   );
 
+/** True if `path` exists, symlinks followed; false if it does not or cannot be checked, as Node's `existsSync` says. */
+export const exists = (path: string): Effect.Effect<boolean, never, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    return yield* fs.exists(path);
+  }).pipe(Effect.orElseSucceed(() => false));
+
+/**
+ * The text of the UTF-8 file `path`, as Node's `readFile(path, "utf8")` gives it: a byte order mark stays, where
+ * `FileSystem.readFileString` drops it.
+ */
+export const readText = (path: string): Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const bytes = yield* fs.readFile(path);
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+  });
+
 /** `realPath` failed; `cause` is the Node error. */
 export class RealPathError extends Data.TaggedError("RealPathError")<{ readonly path: string; readonly cause: unknown }> {}
 
