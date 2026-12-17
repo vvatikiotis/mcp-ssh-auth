@@ -532,7 +532,10 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### Transferring files: `stat` output that is not an owner, group and mode
+
+- **Given** `stat` on the Host exits without error for the remote file, existing or new, **When** it prints anything other than three fields, an owner, a group and a mode of octal digits **Then** `ssh_put` and `ssh_put_sudo` treat the owner, group and mode as not read: an existing file is not written, a new file is removed, and the call fails with "Cannot read the owner, group and mode of <path>" (see "Transferring files").
+  - This replaces the current behavior: with fewer than three fields the call fails, but a new file stays on the Host; with a mode that is not a number the call succeeds and names mode 0000.
 
 ### Coverage gaps
 
