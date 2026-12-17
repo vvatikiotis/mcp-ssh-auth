@@ -105,7 +105,7 @@ Prefer deep modules: small interface, deep implementation. Avoid shallow modules
 
 ### Global APIs have one owner
 
-`process.env`, `fetch`, `Date`, timers, `Math.random` and `console` fail lint outside their owner (`process-env`, `global-fetch`, `global-date`, `global-timers`, `global-random`, `global-console`, each also `-in-effect`; in `src/`, `lint(process-env-outside-main)` also catches a `process.env` that is spread). `process.env` belongs to the entry points: `src/main.ts` (the MCP server), `scripts/install-claude-code.ts` and `scripts/install-pi.ts` (the installers). The others belong to Effect's `Clock`, `Random` and `Effect.log`, or a module passed in.
+`process.env`, `fetch`, `Date`, timers, `Math.random` and `console` fail lint outside their owner (`process-env`, `global-fetch`, `global-date`, `global-timers`, `global-random`, `global-console`, each also `-in-effect`; in `src/`, `lint(process-env-outside-main)` also catches a `process.env` that is spread or destructured). `process.env` belongs to the entry points: `src/main.ts` (the MCP server), `scripts/install-claude-code.ts` and `scripts/install-pi.ts` (the installers). The others belong to Effect's `Clock`, `Random` and `Effect.log`, or a module passed in.
 
 ### Design for testability
 
