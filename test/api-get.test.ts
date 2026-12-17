@@ -202,7 +202,7 @@ describe("the forward", () => {
     const result = await f.callTool("api_get", { profile: "app", path: "/b" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `The forward socket ${forward} on the Connection to 'example-host-4' cannot be checked: EACCES. Nothing was sent. The Operator checks the MCP server's subfolder of the control socket folder with 'ls -ld ${f.socketDir}'.`,
+      `The forward socket ${forward} on the Connection to 'example-host-4' cannot be checked: EACCES. Nothing was sent. The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${f.controlDir} ${f.socketDir}' (Operator-Guide.md, "A control socket cannot be checked").`,
     );
     expect(api.seen).toHaveLength(1);
     expect(await pass.runs()).toHaveLength(1);
@@ -222,7 +222,7 @@ describe("the forward", () => {
     const socket = /but its socket (\S+) cannot be checked/.exec(textOf(result))?.[1] ?? "";
     expect(dirname(socket)).toBe(f.socketDir);
     expect(textOf(result)).toBe(
-      `Added the forward to localhost:${api.port} on the Connection to 'example-host-4', but its socket ${socket} cannot be checked: EACCES. Nothing was sent. The Operator checks the MCP server's subfolder of the control socket folder with 'ls -ld ${f.socketDir}'.`,
+      `Added the forward to localhost:${api.port} on the Connection to 'example-host-4', but its socket ${socket} cannot be checked: EACCES. Nothing was sent. The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${f.controlDir} ${f.socketDir}' (Operator-Guide.md, "A control socket cannot be checked").`,
     );
     expect(api.seen).toEqual([]);
     expect(await pass.runs()).toEqual([]);

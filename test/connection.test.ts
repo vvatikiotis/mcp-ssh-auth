@@ -351,7 +351,7 @@ describe("ssh_connect time cap", () => {
 });
 
 const hostsEntry = async (f: Fixture, host = "example-host-4") => {
-  const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ host: string; connection_open: boolean }>;
+  const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ host: string; connection_open: boolean; problem?: string }>;
   return hosts.find((h) => h.host === host);
 };
 
@@ -574,7 +574,8 @@ describe("a control socket that exists but cannot be checked", () => {
   /** No ssh process of this MCP server runs: none names its control socket folder. */
   const noMasterRuns = (f: Fixture) => expect(spawnSync("pgrep", ["-f", f.controlDir], { encoding: "utf8" }).stdout).toBe("");
 
-  const fix = (f: Fixture) => `The Operator checks the MCP server's subfolder of the control socket folder with 'ls -ld ${f.socketDir}'.`;
+  const fix = (f: Fixture) =>
+    `The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${f.controlDir} ${f.socketDir}' (Operator-Guide.md, "A control socket cannot be checked").`;
 
   test("a call on the Connection fails, naming the socket and the code; the Connection stays recorded and usable once the check passes", async () => {
     let failing = "";
@@ -593,12 +594,33 @@ describe("a control socket that exists but cannot be checked", () => {
       const closed = await f.callTool("ssh_close", { host: "example-host-4" });
       expect(closed.isError).toBe(true);
       expect(textOf(closed)).toBe(expected);
-      expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
+      expect(await hostsEntry(f)).toMatchObject({ connection_open: true, problem: expected });
       expect(masterAnswers(socket)).toBe(true);
       expect(await f.sockets()).toHaveLength(1);
 
       failing = "";
       expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
+    } finally {
+      spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
+    }
+  });
+
+  test.skipIf(runsAsRoot)("ssh_hosts puts the check error after a problem the Host's entry already has", async () => {
+    let failing = "";
+    const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "access" && p === failing ? "EACCES" : undefined)) });
+    try {
+      await connect(f);
+      const socket = await controlSocket(f);
+      failing = socket;
+      await chmod(f.passStore, 0o000);
+      expect(await hostsEntry(f)).toMatchObject({
+        connection_open: true,
+        problem:
+          `The pass store '${f.passStore}' cannot be read (EACCES), so the pass entry of 'example-host-4' as '${sshd.user}' cannot be looked up. ` +
+          "The Operator makes it, and every folder in it, readable by this OS user. " +
+          "ssh_connect (unless the Host is key-only) and the sudo tools will fail rather than act as if there were none. " +
+          `Cannot tell whether the Connection to 'example-host-4' is still open: its control socket ${socket} cannot be checked: EACCES. Nothing was done on 'example-host-4'. ${fix(f)}`,
+      });
     } finally {
       spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
     }
@@ -629,7 +651,7 @@ describe("a control socket that exists but cannot be checked", () => {
     }
   });
 
-  test("a new master whose socket cannot be checked is not recorded, is told to exit, and the clean-up writes one line", async () => {
+  test("a new master whose socket cannot be checked is not recorded, is sent ssh -O exit, and the clean-up writes one line", async () => {
     const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "access" && basename(p).startsWith("ctl-") ? "EACCES" : undefined)) });
     try {
       const connected = await connect(f);
@@ -637,7 +659,7 @@ describe("a control socket that exists but cannot be checked", () => {
       const socket = /control socket (\S+) of the new Connection/.exec(textOf(connected))?.[1] ?? "";
       expect(dirname(socket)).toBe(f.socketDir);
       expect(textOf(connected)).toBe(
-        `Login to 'example-host-4' as '${sshd.user}' succeeded, but the control socket ${socket} of the new Connection cannot be checked: EACCES. Not connected: the MCP server told the new master to exit. ${fix(f)}`,
+        `Login to 'example-host-4' as '${sshd.user}' succeeded, but the control socket ${socket} of the new Connection cannot be checked: EACCES. Not connected: the MCP server sent the new master ssh -O exit. ${fix(f)}`,
       );
       expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
       noMasterRuns(f);
