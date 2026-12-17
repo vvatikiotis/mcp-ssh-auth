@@ -821,19 +821,29 @@ describe.each(["ssh_put", "ssh_get"] as const)("%s without an open Connection", 
 const slow = (program: string, stdinFile?: string) =>
   writeFile(slowFlag(), stdinFile === undefined ? `${program}\n` : `${program} ${stdinFile}\n`);
 
-/** Wait until `check` passes, for at most 10 s. */
-const eventually = async (check: () => Promise<void>) => {
+/** Wait until `check` passes, for at most `ms`. */
+const eventuallyWithin = async (ms: number, check: () => Promise<void>) => {
   for (let i = 0; ; i++) {
     try {
       return await check();
     } catch (error) {
-      if (i >= 100) throw error;
+      if (i >= ms / 100) throw error;
       await new Promise((r) => setTimeout(r, 100));
     }
   }
 };
 
+/** Wait until `check` passes, for at most 10 s. */
+const eventually = (check: () => Promise<void>) => eventuallyWithin(10_000, check);
+
 const fast = { transferTimeoutMs: 1500 };
+
+/** Kill the master of the MCP server's only Connection, from outside the MCP server: its socket file stays behind. */
+const killMaster = async (f: Fixture) => {
+  const [socket] = await f.sockets();
+  const check = spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${join(f.socketDir, socket ?? "")}`, "x"], { encoding: "utf8" });
+  process.kill(Number(/pid=(\d+)/.exec(check.stderr)?.[1]), "SIGKILL");
+};
 
 /** The fake programs running on the Host, one per line. */
 const slowedPrograms = () => spawnSync("pgrep", ["-f", "-a", fakeBin], { encoding: "utf8" }).stdout.trim();
@@ -1013,6 +1023,29 @@ describe("ssh_put keeps one backup folder for each Connection", () => {
     expect(await readdir(hostTmp)).toEqual([]);
     noScriptLeft();
   });
+
+  test("a later upload whose Connection vanishes during the write: the Host's script restores the file, and deletes the temporary backup and its work folder", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+    await writeFile(join(f.workDir, "app.conf"), "second\n");
+    // The SHA-256 check of the written file hangs: the file has been overwritten by then.
+    await slow("sha256sum", target);
+
+    const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+    await eventually(async () => expect(await readFile(target, "utf8")).toBe("second\n"));
+    await killMaster(f);
+    expect((await call).isError).toBe(true);
+
+    // The slowed sha256sum wakes after 10 s; the script then cannot print its last line.
+    await eventuallyWithin(20_000, async () => {
+      expect(await readFile(target, "utf8")).toBe("first\n");
+      expect(await readdir(hostTmp)).toEqual([]);
+      expect(await readdir(backupRoot())).toEqual([FIRST_FOLDER]);
+    });
+    noScriptLeft();
+  }, 40_000);
 
   test("a second upload of a file the Connection created keeps no backup", async () => {
     const f = await connected();
