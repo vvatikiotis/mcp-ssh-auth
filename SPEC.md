@@ -535,7 +535,24 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### Transferring files: one backup folder for each Connection
+
+This replaces, in "Transferring files", the backup to `<timestamp>/…` that each call of `ssh_put` and `ssh_put_sudo` makes, and the result for an existing file. `<root>` below stays `~/.ssh-secrets-mcp-backups` for `ssh_put` and `/var/backups/ssh-secrets-mcp` for `ssh_put_sudo`.
+
+- `ssh_connect` reads the time once, when the Connection opens, and keeps it with the Connection. Every `ssh_put` and `ssh_put_sudo` on that Connection backs up into `<root>/<the time the Connection opened>/<remote path>`, owner, group and mode kept. The time is in UTC, to the millisecond, with `-` in place of `:` and `.`.
+  Example: a Connection to example-host-2 opened at `2026-12-17T09:30:05.123Z`. Eleven minutes later, `ssh_put` to `/srv/app.conf` backs the file up to `~/.ssh-secrets-mcp-backups/2026-12-17T09-30-05-123Z/srv/app.conf`.
+- **Given** an open Connection **When** `ssh_put` or `ssh_put_sudo` first changes an existing file on it **Then** the file is backed up into the Connection's folder, the backup is kept, and the result reads "Backup of the old file: <path>. The file kept its owner <user>, group <group>, mode <mode>."
+- **Given** a first upload of a file on a Connection that ended before it backed the file up (it was refused, or timed out during the upload) **Then** the file counts as not changed: the next upload of it makes the first backup.
+- **Given** `ssh_put` or `ssh_put_sudo` already backed up or created a file on this Connection, also in a call that then failed **When** either tool uploads it again **Then** only the first backup is kept: it shows the file as it was before this Connection first changed it, and it stays where that upload put it, also when the other tool made it.
+  - **And** the upload makes a temporary backup instead, at `<root>/<the time the Connection opened>-temporary-<random>/<remote path>`, used only to restore the file, and deletes it when the call succeeds.
+  - **And** the result names the first backup: "The backup from before this Connection first changed the file stays in <path>. The file kept its owner <user>, group <group>, mode <mode>."
+  - **Given** this Connection created the file **Then** it has no first backup, and the result reads "No backup: this Connection created the file. The file kept its owner <user>, group <group>, mode <mode>."
+  Example: two uploads of `/srv/app.conf` on one Connection. The Connection's folder holds `/srv/app.conf` as it was before the first upload, and nothing else.
+- **Given** a later upload of a file on the same Connection **When** the write fails, the checksum does not match, the call times out or it is aborted **Then** the file is restored from the temporary backup to its state before that upload, the temporary backup is deleted, and the first backup is unchanged.
+  Example: "ssh_put to example-host-2:/srv/app.conf timed out after 120 s. Restored /srv/app.conf from the temporary backup /home/example-user/.ssh-secrets-mcp-backups/2026-12-17T09-30-05-123Z-temporary-<random>/srv/app.conf, then deleted it."
+  - **Given** restoring fails **Then** the temporary backup is kept, and the error names it, as it names a backup today.
+  - **Given** the temporary backup cannot be deleted **Then** the result or the error says so, naming it.
+- **Given** a new Connection to the Host (after `ssh_close`, after the Connection closed when idle or vanished, or through `ssh_connect_root`) **Then** its uploads back up into a new folder, named after the time it opened. The folders of earlier Connections stay as they are.
 
 ### Coverage gaps
 
