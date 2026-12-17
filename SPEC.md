@@ -213,6 +213,7 @@ See ADR 0002.
     - **Given** `ssh -O check` gives any other answer, or none within 10 s **Then** the call fails, saying the command may or may not have run, and the MCP server still counts the Connection as open. The error has no sentence on what to do next.
       Example: "Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and ssh -O check on its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 failed: timed out after 10 s. The command may or may not have run."
       In place of `timed out after 10 s`, the error gives ssh's line, without a closing period, when `ssh -O check` answered, or `ssh exited with <n>` (`ssh was stopped by a signal` when it has no exit code) when it printed no line.
+  - The upload step of `ssh_put_sudo` has its own vanished error, and its own sentence on what may have run (see "Transferring files").
 
 ### Listing Hosts
 
@@ -339,6 +340,14 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
   Example: a Host whose `stat` takes neither `-c` (GNU) nor `-f` (BSD): `ssh_put` fails before writing, with "ssh_put to example-host-2:/srv/app.conf failed: Cannot read the owner, group and mode of files on the Host: its stat takes neither -c (GNU) nor -f (BSD). /srv/app.conf was not changed."
 - Timeout: 120 s. On timeout, or when the tool call is aborted, `ssh_put` and `ssh_put_sudo` restore the backup or remove a new file, as on a failed write; `ssh_get` and `ssh_get_sudo` leave the local file unchanged.
 - `ssh_put` and `ssh_put_sudo`: upload to a private temporary file on the Host, back up an existing file (see the backup rules below), overwrite it in place (same inode, owner, mode), and check the SHA-256. On a failed write or checksum mismatch they restore the file from its backup, or remove a new file. A missing remote folder is not created.
+- `ssh_put_sudo` works in two steps. First, as the Login user, it uploads the file to a private temporary folder on the Host, `"${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-<id>`. Then, through sudo, it writes the file to the remote path. After both steps, also when the call failed or was aborted, it removes that folder as the Login user, through the same Connection.
+  - **Given** the Connection vanishes during the upload step **Then** the call fails with "The Connection to '<host>' vanished during the upload to a temporary folder, before <path> was written: <path> was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection."
+    Example: "The Connection to 'example-host-2' vanished during the upload to a temporary folder, before /srv/app.conf was written: /srv/app.conf was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection."
+  - **Given** ssh exits with 255 after the upload step, and the MCP server cannot tell whether the Connection vanished (see "Tools and default approvals") **Then** the error's sentence "The command may or may not have run." becomes "The upload to a temporary folder may or may not have run; <path> was not changed.", placed before the sentence on what the Operator checks when the error has one.
+    Example: "Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and ssh -O check on its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 failed: timed out after 10 s. The upload to a temporary folder may or may not have run; /srv/app.conf was not changed."
+  - **Given** the Connection vanishes during the write step **Then** the call fails with "The Connection to '<host>' vanished during the transfer, and ssh did not log in again. Call ssh_connect to open a new Connection.", the vanished error of every transfer.
+  - **Given** removing the folder of the upload step did not work (the Connection vanished, `rm` failed, or `rm` timed out) **Then** the result or the error adds "A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-<id>", naming the folder of that call.
+    - **And** this holds after a successful write too, and for a Connection that vanished during the upload step or the write step.
 - Backups: `<root>` is `~/.ssh-secrets-mcp-backups` for `ssh_put` and `/var/backups/ssh-secrets-mcp` for `ssh_put_sudo`.
   - `ssh_connect` reads the time once, when the Connection opens, and keeps it with the Connection. Every `ssh_put` and `ssh_put_sudo` on that Connection backs up into `<root>/<the time the Connection opened>/<remote path>`, owner, group and mode kept. The time is in UTC, to the millisecond, with `-` in place of `:` and `.`.
     Example: a Connection to example-host-2 opened at 09:30:05.123 UTC on some day `<YYYY>-<MM>-<DD>`. Eleven minutes later, `ssh_put` to `/srv/app.conf` backs the file up to `~/.ssh-secrets-mcp-backups/<YYYY>-<MM>-<DD>T09-30-05-123Z/srv/app.conf`.
@@ -595,17 +604,7 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-### Transferring files: the upload step of `ssh_put_sudo`, and the copy it may leave on the Host
-
-`ssh_put_sudo` works in two steps. First, as the Login user, it uploads the file to a private temporary folder on the Host, `"${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-<id>`. Then, through sudo, it writes the file to the remote path. After both steps, it removes that folder as the Login user, through the same Connection. Today a Connection that vanishes during the upload step fails the call with the vanished error of every transfer, "The Connection to '<host>' vanished during the transfer, and ssh did not log in again. Call ssh_connect to open a new Connection.", which does not say that the remote path was not changed; and when the folder cannot be removed, nothing says so.
-
-- **Given** the Connection vanishes during the upload step of `ssh_put_sudo` **Then** the call fails with "The Connection to '<host>' vanished during the upload to a temporary folder, before <path> was written: <path> was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection."
-  Example: "The Connection to 'example-host-2' vanished during the upload to a temporary folder, before /srv/app.conf was written: /srv/app.conf was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection."
-- **Given** ssh exits with 255 after the upload step of `ssh_put_sudo`, and the MCP server cannot tell whether the Connection vanished (see "Tools and default approvals") **Then** the error's sentence "The command may or may not have run." becomes "The upload to a temporary folder may or may not have run; <path> was not changed.", placed before the sentence on what the Operator checks when the error has one.
-  Example: "Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and ssh -O check on its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 failed: timed out after 10 s. The upload to a temporary folder may or may not have run; /srv/app.conf was not changed."
-- **Given** removing the folder of the upload step did not work (the Connection vanished, `rm` failed, or `rm` timed out) **Then** the result or the error of `ssh_put_sudo` adds "A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-<id>", naming the folder of that call.
-  - **And** this holds after a successful write too.
-  - **And** this holds for a Connection that vanishes during the write step: its error keeps its text, "The Connection to '<host>' vanished during the transfer, and ssh did not log in again. Call ssh_connect to open a new Connection.", and adds this sentence.
+None.
 
 ### Coverage gaps
 
