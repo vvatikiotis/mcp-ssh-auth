@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { type Fixture, runsAsRoot, startFixture, textOf } from "./fixture.ts";
+import { elapse, type Fixture, runsAsRoot, startFixture, testClock, textOf } from "./fixture.ts";
 
 let fixture: Fixture | undefined;
 afterEach(async () => {
@@ -236,6 +236,56 @@ describe("ssh_hosts", () => {
       problem: expect.stringMatching(/^ssh -G cannot resolve 'broken': .*%Z/),
     });
     expect(exampleHost2).toMatchObject({ host: "example-host-2", login_user: "example-user", address: "192.0.2.10:22" });
+  });
+
+  describe("when ssh -G fails and leaves only debug and version lines", () => {
+    let bin: string | undefined;
+    afterEach(async () => {
+      if (bin !== undefined) await rm(bin, { recursive: true, force: true });
+      bin = undefined;
+    });
+    /** Starts the MCP server, on a fake clock, with an `ssh -G` that prints ssh's version and debug lines, then runs `then`. */
+    const start = async (then: string) => {
+      bin = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-ssh-g-"));
+      const sshG = join(bin, "ssh-g");
+      const stderr = "OpenSSH_9.9p2, OpenSSL 3.5.0 1 Jul 2025\ndebug1: Reading configuration data /etc/ssh/ssh_config\ndebug3: kex names ok";
+      await writeFile(sshG, `#!/bin/sh\nprintf '%s\\n' '${stderr.split("\n").join("' '")}' >&2\n${then}\n`, { mode: 0o755 });
+      const clock = testClock();
+      fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: false }\n", sshGBin: sshG, clock });
+      return { f: fixture, clock };
+    };
+    /** The entries of `ssh_hosts`, once checked to hold none of ssh's debug or version lines, nor Node's own text. */
+    const entriesOf = async (hosts: Promise<unknown>) => {
+      const entries = await hosts;
+      expect(JSON.stringify(entries)).not.toMatch(/debug|OpenSSH_|Command failed/);
+      return entries;
+    };
+    /** The one entry of `ssh_hosts`, whose problem is `reason` within the message of an alias that `ssh -G` cannot resolve. */
+    const failedWith = (reason: string) => [
+      {
+        host: "example-host-2",
+        sudo_allowed: false,
+        connection_open: false,
+        problem: `ssh -G cannot resolve 'example-host-2': ${reason} ('ssh -G example-host-2' shows the same error; Operator-Guide.md, "Error messages").`,
+      },
+    ];
+
+    test("a non-zero exit names its exit code", async () => {
+      const { f } = await start("exit 255");
+      expect(await entriesOf(hostsOf(f))).toEqual(failedWith("ssh -G exited with code 255 and gave no reason"));
+    });
+
+    test("a stop by a signal names the signal", async () => {
+      const { f } = await start("kill -KILL $$");
+      expect(await entriesOf(hostsOf(f))).toEqual(failedWith("ssh -G was stopped by SIGKILL"));
+    });
+
+    test("a run past the 10 s time limit says it timed out", async () => {
+      const { f, clock } = await start("exec sleep 30");
+      const hosts = hostsOf(f);
+      await elapse(clock, 10_000);
+      expect(await entriesOf(hosts)).toEqual(failedWith("ssh -G timed out after 10 s"));
+    });
   });
 
   test("an alias with no explicit User is reported in its entry; other entries still return", async () => {

@@ -106,7 +106,7 @@ Each message names the Host. Those about an `Include` line end with the file and
 | Message starts with | Meaning | What to do |
 |---|---|---|
 | `~/.ssh/config sets no User for '<alias>'` | No `User` for the Host | Add `User <name>` to its Host block |
-| `ssh -G cannot resolve '<alias>'` | `ssh -G` failed for this Host; ssh's own reason follows | Fix what ssh reports. `ssh -G <alias>` shows the same error |
+| `ssh -G cannot resolve '<alias>'` | `ssh -G` failed for this Host; ssh's own reason follows, or, when ssh gives none, `ssh -G timed out after 10 s`, `ssh -G was stopped by <SIGNAL>` or `ssh -G exited with code <n> and gave no reason` | Fix what ssh reports. `ssh -G <alias>` shows the same error |
 | `Cannot tell which files ~/.ssh/config includes for '<alias>': the Include argument '<arg>' holds <reason>` | One of the refused forms above | Rewrite the `Include` as the table above says |
 | `… the Include argument '<arg>' names the folder …` or `… matches the folder …` | The `Include` reaches a folder | Name files instead |
 | `… ssh may match the Include argument '<arg>' differently against <folder>, which holds a name outside ASCII` | A name outside ASCII in a folder that a glob is matched in | Rename or move every file there whose name is outside ASCII, even one the glob does not match |

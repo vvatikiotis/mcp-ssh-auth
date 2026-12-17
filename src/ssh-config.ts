@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { type ExecFileException, execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { Data, Effect, FileSystem, type PlatformError } from "effect";
 import { codeOf, errorCode, isMissing, nodeError, readText } from "./files.ts";
@@ -86,38 +86,52 @@ interface SshGOutput {
   readonly stderr: string;
 }
 
+/** The error of an `ssh -G` that failed for `alias`, with `reason` saying why. */
+const resolveError = (alias: string, reason: string, cause: unknown): SshResolveError =>
+  new SshResolveError({
+    message: `ssh -G cannot resolve '${alias}': ${reason} ('ssh -G ${alias}' shows the same error; Operator-Guide.md, "Error messages").`,
+    cause,
+  });
+
+/** The lines of ssh's stderr that say why it failed: neither debug output, nor its version, nor its tty warning. */
+const reasonOf = (stderr: string): string =>
+  stderr
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("debug"))
+    // ssh -vvv prints its version first ("OpenSSH_9.9p2, LibreSSL 3.3.6"); macOS's ssh does so before a config error.
+    .filter((line) => !/^OpenSSH_[^\s,]+, /.test(line))
+    .filter((line) => !line.startsWith("Pseudo-terminal will not be allocated"))
+    .join("; ");
+
+/**
+ * Why `ssh -G` failed when its stderr gives no reason: the signal that stopped it, or its exit code. An error that is
+ * not ssh's own exit (it did not start, or its output was too long) keeps Node's message, which holds no output.
+ */
+const failureOf = (error: ExecFileException): string => {
+  if (typeof error.signal === "string") return `ssh -G was stopped by ${error.signal}`;
+  if (typeof error.code === "number") return `ssh -G exited with code ${error.code} and gave no reason`;
+  return error.message;
+};
+
 /**
  * Run `ssh -G` for one alias. With `-vvv` ssh names each file it includes (`debug3: … Including file …`), with the
- * path as ssh expanded it: globs, `~`, paths relative to `~/.ssh`, tokens and environment variables.
+ * path as ssh expanded it: globs, `~`, paths relative to `~/.ssh`, tokens and environment variables. The time limit
+ * reads Effect's `Clock`; when it runs out, ssh is killed.
  */
 const sshG = (alias: string, options: SshConfigOptions) =>
   Effect.callback<SshGOutput, SshResolveError>((resume, signal) => {
     const args = [...(options.file === undefined ? [] : ["-F", options.file]), "-vvv", "-G", "--", alias];
-    execFile(
-      options.sshGBin ?? SSH_BIN,
-      args,
-      { env: { ...options.env, PATH: SAFE_PATH }, timeout: SSH_G_TIMEOUT_MS, signal },
-      (error, stdout, stderr) => {
-        if (!error) return resume(Effect.succeed({ stdout, stderr }));
-        const reason = stderr
-          .split("\n")
-          .map((line) => line.trim())
-          .filter((line) => line !== "" && !line.startsWith("debug"))
-          // ssh -vvv prints its version first ("OpenSSH_9.9p2, LibreSSL 3.3.6"); macOS's ssh does so before a config error.
-          .filter((line) => !/^OpenSSH_[^\s,]+, /.test(line))
-          .filter((line) => !line.startsWith("Pseudo-terminal will not be allocated"))
-          .join("; ");
-        resume(
-          Effect.fail(
-            new SshResolveError({
-              message: `ssh -G cannot resolve '${alias}': ${reason || error.message} ('ssh -G ${alias}' shows the same error; Operator-Guide.md, "Error messages").`,
-              cause: error,
-            }),
-          ),
-        );
-      },
-    );
-  });
+    execFile(options.sshGBin ?? SSH_BIN, args, { env: { ...options.env, PATH: SAFE_PATH }, signal }, (error, stdout, stderr) => {
+      if (!error) return resume(Effect.succeed({ stdout, stderr }));
+      resume(Effect.fail(resolveError(alias, reasonOf(stderr) || failureOf(error), error)));
+    });
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: SSH_G_TIMEOUT_MS,
+      orElse: () => Effect.fail(resolveError(alias, `ssh -G timed out after ${SSH_G_TIMEOUT_MS / 1000} s`, undefined)),
+    }),
+  );
 
 /** One file that ssh included, from its debug output. */
 interface Inclusion {
