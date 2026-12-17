@@ -140,7 +140,8 @@ else
 ${o.sudo ? `  chown -- ${shQuote(o.sudo.owner)} "$t" || rollback "Setting the owner of $t to ${o.sudo.owner} failed"
 ` : ""}  cat -- "$w/data" > "$t" || rollback "Writing $t failed"
   chmod -- "$mode" "$t" || rollback "Setting the mode of $t failed"
-  info=$(stats "$t") && echo "made $(describe "$info")"
+  info=$(stats "$t") || rollback "Cannot read the owner, group and mode of $t"
+  echo "made $(describe "$info")"
 fi
 s=$(sum "$t")
 [ "$s" = "$want" ] || rollback "The SHA-256 of $t after writing is \${s:-unknown}, not $want"
@@ -313,6 +314,12 @@ const parsePutOutput = (out: string): PutOutput => ({
   checked: /^sha256 ([0-9a-f]{64})$/m.exec(out)?.[1],
 });
 
+/** What the Host reported of a successful write: the backup of an existing file, and the owner, group and mode it read. */
+interface PutReport {
+  readonly backup: string | undefined;
+  readonly ownerGroupMode: string;
+}
+
 /** The text of a successful `ssh_put` or `ssh_put_sudo`. */
 const putSuccessText = (o: {
   readonly local: string;
@@ -321,16 +328,14 @@ const putSuccessText = (o: {
   readonly throughSudo: boolean;
   readonly size: number;
   readonly hash: string;
-  readonly printed: PutOutput;
-  readonly owner: string | undefined;
-  readonly newMode: string | undefined;
+  readonly report: PutReport;
 }) =>
   [
     `Uploaded ${o.local} to ${o.where} as ${o.throughSudo ? "root through sudo" : o.loginUser}.`,
     `Size: ${o.size} bytes. SHA-256: ${o.hash} (checked on the Host).`,
-    o.printed.backup
-      ? `Backup of the old file: ${o.printed.backup}. The file kept its ${o.printed.kept}.`
-      : `New file: ${o.printed.made ?? `owner ${o.throughSudo ? o.owner : o.loginUser}, mode ${o.newMode ?? DEFAULT_MODE}`}.`,
+    o.report.backup
+      ? `Backup of the old file: ${o.report.backup}. The file kept its ${o.report.ownerGroupMode}.`
+      : `New file: ${o.report.ownerGroupMode}.`,
   ].join("\n");
 
 /** The text of a successful `ssh_get` or `ssh_get_sudo`. */
@@ -396,8 +401,8 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     );
 
   /**
-   * Turn the write's result into the call's failure: withheld first, then timed out, vanished, failed, or the SHA-256
-   * not confirmed. Otherwise, what the script printed.
+   * Turn the write's result into the call's failure: withheld first, then timed out, vanished, failed, the SHA-256
+   * not confirmed, or the owner, group and mode not reported. Otherwise, what the Host reported.
    */
   const checkPutResult = (o: {
     readonly tool: string;
@@ -434,7 +439,14 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           cause: undefined,
         });
       }
-      return printed;
+      const ownerGroupMode = printed.backup ? printed.kept : printed.made;
+      if (ownerGroupMode === undefined) {
+        return yield* new ToolError({
+          message: `${tool} to ${where}: the Host did not report the owner, group and mode of the file.${printed.backup ? ` Backup of the old file: ${printed.backup}.` : ""}`,
+          cause: undefined,
+        });
+      }
+      return { backup: printed.backup, ownerGroupMode } satisfies PutReport;
     });
 
   const put: Transfers["put"] = ({ host, entry, localPath, remotePath, mode, sudo }) =>
@@ -506,19 +518,9 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       });
 
       const { result, undone } = password === undefined ? yield* write(undefined) : yield* uploadThenWrite;
-      const printed = yield* checkPutResult({ tool, host, where, handle, password, hash, result, undone });
+      const report = yield* checkPutResult({ tool, host, where, handle, password, hash, result, undone });
       return {
-        text: putSuccessText({
-          local,
-          where,
-          loginUser: handle.loginUser,
-          throughSudo: password !== undefined,
-          size: data.length,
-          hash,
-          printed,
-          owner,
-          newMode,
-        }),
+        text: putSuccessText({ local, where, loginUser: handle.loginUser, throughSudo: password !== undefined, size: data.length, hash, report }),
       };
     });
 

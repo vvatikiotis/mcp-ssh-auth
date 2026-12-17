@@ -280,6 +280,46 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(sshd.exec(`ls -A ${remote}`).trim()).toBe("");
       expect(uploadsLeft()).toBe("");
     });
+
+    describe("when stat fails", () => {
+      /** While /run/sst-stat-fails names a path, one per line, stat fails for it, printing nothing. Wrapped in place, as in "stopped half way". */
+      const STAT_FAILS = "/run/sst-stat-fails";
+      beforeAll(() => {
+        sshd.exec(
+          "mv /usr/bin/stat /usr/bin/stat.real && printf '%s\\n' '#!/bin/sh' 'for a; do last=$a; done' " +
+            `'if [ -f ${STAT_FAILS} ] && grep -qxF -- "$last" ${STAT_FAILS}; then exit 1; fi' ` +
+            "'exec /usr/bin/stat.real \"$@\"' > /usr/bin/stat && chmod 0755 /usr/bin/stat",
+        );
+      });
+      afterAll(() => {
+        sshd.exec("mv /usr/bin/stat.real /usr/bin/stat");
+      });
+      afterEach(() => {
+        sshd.exec(`rm -f ${STAT_FAILS}`);
+      });
+
+      test("a new file whose owner, group and mode cannot be read is removed, and the call fails without naming any", async () => {
+        const { f } = await connected();
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo '${target}' > ${STAT_FAILS}`);
+
+        const result = await f.callTool("ssh_put_sudo", {
+          host: "example-host-5",
+          local_path: "app.conf",
+          remote_path: target,
+          owner: "pwuser:daemon",
+          mode: "0600",
+        });
+
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toBe(
+          `ssh_put_sudo to example-host-5:${target} failed: Cannot read the owner, group and mode of ${target}; removed the new file.`,
+        );
+        expect(sshd.exec(`ls -A ${remote}`)).toBe("");
+        expect(uploadsLeft()).toBe("");
+      });
+    });
   });
 
   describe("ssh_get_sudo", () => {
