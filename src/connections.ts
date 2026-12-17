@@ -563,9 +563,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       }
       const existing = current(host);
       if (existing) {
-        return {
-          text: `A Connection to '${host}' is already open (Login user ${existing.handle.loginUser}, ${routeText(existing.route)}). Nothing was opened.`,
-        };
+        return yield* new ToolError({
+          message: `REFUSED: a Connection to '${host}' is already open (Login user ${existing.handle.loginUser}, ${routeText(existing.route)}). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened.`,
+        });
       }
       if (closing) return yield* stoppedError(host);
       if (opening.has(host)) {

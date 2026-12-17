@@ -366,14 +366,39 @@ const masterAnswers = (socket: string) =>
   spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${socket}`, "x"]).status === 0;
 
 describe("Connection lifetime", () => {
-  test("a second ssh_connect reports the open Connection and opens nothing", async () => {
+  test("a second ssh_connect is refused, opens nothing, and the open Connection stays usable", async () => {
     const f = await start();
     await connect(f);
     const socket = await controlSocket(f);
     const again = await connect(f);
-    expect(again.isError).toBeFalsy();
+    expect(again.isError).toBe(true);
     expect(textOf(again)).toBe(
-      `A Connection to 'example-host-4' is already open (Login user ${sshd.user}, address ${sshd.address}). Nothing was opened.`,
+      `REFUSED: a Connection to 'example-host-4' is already open (Login user ${sshd.user}, address ${sshd.address}). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened.`,
+    );
+    expect(await f.sockets()).toEqual([basename(socket)]);
+    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "true" }))).toBe("[exit 0]");
+  });
+
+  test("ssh_connect_root is refused while a Connection that is not root is open", async () => {
+    const f = await start();
+    await connect(f);
+    const socket = await controlSocket(f);
+    const root = await f.callTool("ssh_connect_root", { host: "example-host-4", address: sshd.address });
+    expect(root.isError).toBe(true);
+    expect(textOf(root)).toBe(
+      `REFUSED: a Connection to 'example-host-4' is already open (Login user ${sshd.user}, address ${sshd.address}). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened.`,
+    );
+    expect(await f.sockets()).toEqual([basename(socket)]);
+  });
+
+  test("a second ssh_connect with another address is refused for the open Connection, not checked against the Route", async () => {
+    const f = await start();
+    await connect(f);
+    const socket = await controlSocket(f);
+    const other = await f.callTool("ssh_connect", { host: "example-host-4", address: "127.0.0.2:22" });
+    expect(other.isError).toBe(true);
+    expect(textOf(other)).toBe(
+      `REFUSED: a Connection to 'example-host-4' is already open (Login user ${sshd.user}, address ${sshd.address}). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened.`,
     );
     expect(await f.sockets()).toEqual([basename(socket)]);
   });
