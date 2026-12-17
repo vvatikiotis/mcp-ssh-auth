@@ -528,7 +528,11 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### Transferring files: a new file whose owner, group and mode cannot be read
+
+- **Given** `ssh_put` or `ssh_put_sudo` has written a new file **When** the owner, group and mode of that file cannot be read on the Host **Then** the new file is removed and the call fails: "Cannot read the owner, group and mode of <path>; removed the new file."
+  - The result never names an owner, group or mode that was not read from the file: no default, and no value taken from the call's arguments.
+  - This replaces the current behavior, where such a call succeeds and its result names the Login user (`ssh_put`) or the `owner` argument (`ssh_put_sudo`) and the `mode` argument or `0644`, without a group (see "Transferring files").
 
 ### Coverage gaps
 
