@@ -413,7 +413,15 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### A second Connection to the same Host is refused
+
+Replaces this rule in "Connecting":
+
+> **Given** a Connection to the Host is already open **Then** `ssh_connect` reports it and opens nothing.
+
+- **Given** a Connection to the Host is already open **When** `ssh_connect` or `ssh_connect_root` is called for that Host **Then** the call fails and opens nothing, whatever the Login user of the open Connection (root or not), and whatever the call's `address` and `via`, even when they match the open Connection. The error names the open Connection's Login user and Route.
+  Example: "REFUSED: a Connection to 'example-host-2' is already open (Login user example-user, address 192.0.2.10:22). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened."
+- **And** the open Connection stays open and usable.
 
 ### Coverage gaps
 
