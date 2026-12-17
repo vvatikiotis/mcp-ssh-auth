@@ -28,6 +28,9 @@ let remote: string;
  */
 const slowFlag = () => join(fakeBin, "slow");
 
+/** While this file exists, the fake `stat` fails for each path it names, one per line. */
+const statFailsFlag = () => join(fakeBin, "stat-fails");
+
 beforeAll(async () => {
   hostDir = await realpath(await mkdtemp("/tmp/sst-host.")); // /private/tmp on macOS
   group = execFileSync("ls", ["-ld", hostDir], { encoding: "utf8" }).trim().split(/\s+/)[3]!;
@@ -59,6 +62,13 @@ beforeAll(async () => {
       { mode: 0o755 },
     );
   }
+  // stat fails, printing nothing, for a path the flag file names.
+  const realStat = execFileSync("/bin/sh", ["-c", "command -v stat"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).trim();
+  await writeFile(
+    join(fakeBin, "stat"),
+    ["#!/bin/sh", 'for a; do last=$a; done', `if [ -f ${statFailsFlag()} ] && grep -qxF -- "$last" ${statFailsFlag()}; then exit 1; fi`, `exec ${realStat} "$@"`, ""].join("\n"),
+    { mode: 0o755 },
+  );
   sshd = await startSshd({ setEnv: { HOME: hostHome, PATH: `${fakeBin}:/usr/bin:/bin`, TMPDIR: hostTmp } });
 });
 afterAll(async () => {
@@ -71,6 +81,7 @@ afterEach(async () => {
   await fixture?.close();
   fixture = undefined;
   await rm(slowFlag(), { force: true });
+  await rm(statFailsFlag(), { force: true });
   await rm(join(hostHome, ".ssh-secrets-mcp-backups"), { recursive: true, force: true });
   for (const name of await readdir(hostTmp)) await rm(join(hostTmp, name), { recursive: true, force: true });
   if (remote) await rm(remote, { recursive: true, force: true });
@@ -113,6 +124,21 @@ describe("ssh_put", () => {
     );
     expect(await readFile(target, "utf8")).toBe("secret-looking contents\n");
     expect((await stat(target)).mode & 0o7777).toBe(0o644);
+  });
+
+  test("a new file whose owner, group and mode cannot be read is removed, and the call fails without naming any", async () => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    const target = join(remote, "app.conf");
+    await writeFile(statFailsFlag(), `${target}\n`);
+
+    const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target, mode: "0600" });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `ssh_put to example-host-4:${target} failed: Cannot read the owner, group and mode of ${target}; removed the new file.`,
+    );
+    expect(await readdir(remote)).toEqual([]);
   });
 });
 
