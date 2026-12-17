@@ -23,6 +23,18 @@ export const errorCode = (e: unknown): string | undefined => {
   return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
 };
 
+/** The `code` of a failed file operation, such as `ENOENT`, or "no error code" when it has none. */
+export const codeOf = (e: unknown): string => errorCode(e) ?? "no error code";
+
+/**
+ * Whether a failed file operation means the path is missing: it does not exist (`ENOENT`), or a part of it that should
+ * be a folder is not one (`ENOTDIR`). Any other failure means the path may exist but cannot be read or resolved.
+ */
+export const isMissing = (e: unknown): boolean => {
+  const code = errorCode(e);
+  return code === "ENOENT" || code === "ENOTDIR";
+};
+
 /** The `code` of a failed file operation, such as `ENOENT`, or its message when it has none. */
 export const codeOrMessage = (e: unknown): string => {
   const error = nodeError(e);
@@ -57,13 +69,32 @@ export class RealPathError extends Data.TaggedError("RealPathError")<{ readonly 
 export const realPath = (path: string): Effect.Effect<string, RealPathError> =>
   Effect.tryPromise({ try: () => promises.realpath(path), catch: (cause) => new RealPathError({ path, cause }) });
 
-/** True if `file` exists, is a regular file (symlinks followed), and this process may run it. */
-export const isExecutableFile = (file: string) => {
+/**
+ * Whether `file` is a program this process may run: a regular file (symlinks followed) it may execute. `Missing`: it
+ * does not exist (`isMissing`). `Unchecked`: it may exist, but `stat` failed another way, with `code`; `cause` is the
+ * Node error.
+ */
+export type ExecutableCheck =
+  | { readonly _tag: "Executable" }
+  | { readonly _tag: "Missing" }
+  | { readonly _tag: "NotExecutable" }
+  | { readonly _tag: "Unchecked"; readonly code: string; readonly cause: unknown };
+
+/** Check `file` as `ExecutableCheck` says. */
+export const checkExecutable = (file: string): ExecutableCheck => {
+  let info;
   try {
-    if (!statSync(file).isFile()) return false;
+    info = statSync(file);
+  } catch (e) {
+    return isMissing(e) ? { _tag: "Missing" } : { _tag: "Unchecked", code: codeOf(e), cause: e };
+  }
+  if (!info.isFile()) return { _tag: "NotExecutable" };
+  try {
     accessSync(file, constants.X_OK);
-    return true;
-  } catch {
-    return false;
+    return { _tag: "Executable" };
+  } catch (e) {
+    // The file exists: EACCES is a mode without the x bit for this user.
+    if (errorCode(e) === "EACCES") return { _tag: "NotExecutable" };
+    return isMissing(e) ? { _tag: "Missing" } : { _tag: "Unchecked", code: codeOf(e), cause: e };
   }
 };

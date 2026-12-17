@@ -242,6 +242,24 @@ describe("ssh_put refuses local files that are not regular files", () => {
     expect(await readdir(remote)).toEqual([]);
   });
 
+  test.skipIf(runsAsRoot)("a local file that cannot be checked, naming it and the error code, without uploading", async () => {
+    const f = await connected();
+    const locked = join(f.workDir, "locked");
+    await mkdir(locked);
+    await writeFile(join(locked, "a"), "local\n");
+    // No search permission: the file exists, but it cannot be checked.
+    await chmod(locked, 0o000);
+    let result;
+    try {
+      result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "locked/a", remote_path: join(remote, "a") });
+    } finally {
+      await chmod(locked, 0o700);
+    }
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`The local file ${join(locked, "a")} cannot be checked: EACCES. Nothing was uploaded.`);
+    expect(existsSync(join(remote, "a"))).toBe(false);
+  });
+
   test("a local FIFO", async () => {
     const f = await connected();
     execFileSync("mkfifo", [join(f.workDir, "fifo")]);
@@ -411,6 +429,38 @@ describe.each(["ssh_put", "ssh_get"] as const)("%s local path rules", (tool) => 
     );
   });
 
+  test.skipIf(runsAsRoot)("a local folder that exists but cannot be resolved, naming it and the error code", async () => {
+    const f = await connected();
+    const locked = join(f.workDir, "locked");
+    await mkdir(join(locked, "sub"), { recursive: true });
+    await prepare(join(locked, "sub", "file"));
+    await chmod(locked, 0o000);
+    let result;
+    try {
+      result = await transferWith(f, tool, "locked/sub/file");
+    } finally {
+      await chmod(locked, 0o700);
+    }
+    expect(textOf(result)).toBe(`The local folder ${join(locked, "sub")} cannot be resolved: EACCES.`);
+  });
+
+  test("a working directory that cannot be resolved fails every transfer, naming it and the error code", async () => {
+    const f = await connected();
+    await prepare(join(f.workDir, "file"));
+    await rm(f.workDir, { recursive: true });
+    const result = await transferWith(f, tool, "file");
+    expect(textOf(result)).toBe(`The working directory ${f.workDir} cannot be resolved: ENOENT.`);
+  });
+
+  test("a folder that file transfers never touch, which exists but cannot be resolved, refuses the transfer", async () => {
+    const f = await connected();
+    await prepare(join(f.workDir, "file"));
+    // A link to itself: resolving it loops.
+    await symlink(".ssh", join(f.home, ".ssh"));
+    const result = await transferWith(f, tool, "file");
+    expect(textOf(result)).toBe(`REFUSED: local path 'file': ${join(f.home, ".ssh")}, which file transfers never touch, cannot be resolved: ELOOP.`);
+  });
+
   test("the folders of pass_path and gpg_path", async () => {
     const f = await connected({
       ...wide,
@@ -504,10 +554,10 @@ describe("ssh_get", () => {
     expect(await readFile(join(f.workDir, "real"), "utf8")).toBe("keep\n");
   });
 
-  test.skipIf(runsAsRoot)("a partial download that cannot be removed leaves the call's error as it is, and writes one line to stderr", async () => {
+  test.skipIf(runsAsRoot)("a local file that cannot be checked fails the call before downloading, naming the file and the error code", async () => {
     const f = await connected();
     await writeFile(join(remote, "a"), "x");
-    // No search permission: writing the partial download fails, and so does removing it.
+    // No search permission: whether the local file exists cannot be checked.
     const locked = join(f.workDir, "locked");
     await mkdir(locked, { mode: 0o000 });
     let result;
@@ -516,12 +566,9 @@ describe("ssh_get", () => {
     } finally {
       await chmod(locked, 0o700);
     }
-    const part = `${locked}/.a.ssh-secrets-mcp-[0-9a-f]{12}.part`.replaceAll(".", "\\.");
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toMatch(
-      new RegExp(`^Writing the local file ${join(locked, "a")} failed: EACCES: permission denied, open '${part}'\\. It was not changed\\.$`),
-    );
-    expect(f.warnings).toEqual([expect.stringMatching(new RegExp(`^ssh-secrets-mcp: could not remove ${part}: EACCES$`))]);
+    expect(textOf(result)).toBe(`The local file ${join(locked, "a")} cannot be checked: EACCES. Nothing was downloaded.`);
+    expect(await readdir(locked)).toEqual([]);
   });
 
   test("does not create a missing local folder", async () => {

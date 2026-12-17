@@ -8,6 +8,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ALIVE_SOCKET, BUILDING_PREFIX, type ControlDir, controlDirPath, makeControlDir } from "../src/control-dir.ts";
+import { runsAsRoot } from "./fixture.ts";
 
 let base: string;
 const made: ControlDir[] = [];
@@ -20,8 +21,11 @@ afterEach(async () => {
   await rm(base, { recursive: true, force: true });
 });
 
-const make = async (path: string) => {
-  const dir = await Effect.runPromise(makeControlDir(path, process.env).pipe(Effect.provide(NodeFileSystem.layer)));
+/** Make the control socket folder at `path`; the lines it writes to stderr go to `warnings`. */
+const make = async (path: string, warnings: string[] = []) => {
+  const dir = await Effect.runPromise(
+    makeControlDir(path, { env: process.env, warn: (line) => warnings.push(line) }).pipe(Effect.provide(NodeFileSystem.layer)),
+  );
   made.push(dir);
   return dir;
 };
@@ -52,7 +56,7 @@ describe("control socket folder", () => {
     const path = join(base, "control");
     await mkdir(join(base, "elsewhere"));
     await symlink(join(base, "elsewhere"), path);
-    const error = await Effect.runPromise(Effect.flip(makeControlDir(path, process.env)).pipe(Effect.provide(NodeFileSystem.layer)));
+    const error = await Effect.runPromise(Effect.flip(makeControlDir(path, { env: process.env, warn: () => {} })).pipe(Effect.provide(NodeFileSystem.layer)));
     expect(error.message).toBe(
       `Control socket folder ${path} is a symlink, not a folder; not using it. The Operator checks it with 'ls -ld ${path}', removes it, and restarts the MCP server, which then creates it.`,
     );
@@ -61,7 +65,7 @@ describe("control socket folder", () => {
   test("a folder that cannot be created fails, keeping the underlying error as cause", async () => {
     await writeFile(join(base, "file"), "");
     const error = await Effect.runPromise(
-      Effect.flip(makeControlDir(join(base, "file", "control"), process.env)).pipe(Effect.provide(NodeFileSystem.layer)),
+      Effect.flip(makeControlDir(join(base, "file", "control"), { env: process.env, warn: () => {} })).pipe(Effect.provide(NodeFileSystem.layer)),
     );
     expect(error.cause).toMatchObject({ code: "ENOTDIR" });
   });
@@ -141,6 +145,23 @@ describe("the subfolder of one MCP server process", () => {
     expect((await readdir(path)).sort()).toEqual(
       [first.subfolder, second.subfolder].map((s) => s.slice(path.length + 1)).sort(),
     );
+  });
+
+  test.skipIf(runsAsRoot)("of a process that ended, which cannot be removed, writes one line to stderr; the process still starts", async () => {
+    const path = join(base, "control");
+    await mkdir(path, { mode: 0o700 });
+    // A process that ended before its alive socket existed, with a folder in its subfolder that cannot be emptied.
+    const gone = join(path, "goneProcessName02");
+    await mkdir(join(gone, "locked", "sub"), { recursive: true });
+    await chmod(join(gone, "locked"), 0o000);
+    const warnings: string[] = [];
+    try {
+      const dir = await make(path, warnings);
+      expect((await stat(join(dir.subfolder, ALIVE_SOCKET))).isSocket()).toBe(true);
+    } finally {
+      await chmod(join(gone, "locked"), 0o700);
+    }
+    expect(warnings).toEqual([`ssh-secrets-mcp: could not remove ${gone}: EACCES`]);
   });
 
   test("of a busy process, refusing the first check but answering a later one, is left alone", async () => {

@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { userInfo } from "node:os";
 import { resolve } from "node:path";
-import { Data, Effect, FileSystem } from "effect";
+import { Data, Effect, FileSystem, type PlatformError } from "effect";
+import { codeOf, errorCode, isMissing, nodeError } from "./files.ts";
 
 /** Every ssh call uses this root-owned binary, never a `PATH` lookup. */
 export const SSH_BIN = "/usr/bin/ssh";
@@ -149,11 +150,20 @@ const readsFile = (stderr: string, file: string): boolean =>
 const namesFile = (parent: string, file: string): boolean =>
   parent === file || (Buffer.byteLength(parent) >= 197 && file.startsWith(parent.replace(/\uFFFD$/, "")));
 
-const readConfigFile = (file: string) =>
+/**
+ * The text of an ssh config file; empty when it is missing, or a folder, as ssh reads them (the check of the `Include`
+ * that named a folder then fails, naming it). Fails when it exists but cannot be read.
+ */
+const readConfigFile = (file: string): Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    return yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+    return yield* fs.readFileString(file).pipe(
+      Effect.catchTag("PlatformError", (e) => (isMissing(e) || errorCode(e) === "EISDIR" ? Effect.succeed("") : Effect.fail(e))),
+    );
   });
+
+/** A path an `Include` argument names exists, but cannot be checked; `cause` is the Node error. */
+class IncludePathError extends Data.TaggedError("IncludePathError")<{ readonly path: string; readonly cause: unknown }> {}
 
 /** Whether a backslash escapes the character `after` it: a quote or a backslash, or a space outside quotes. */
 const escapes = (after: string, quote: string): boolean =>
@@ -295,29 +305,30 @@ const includePaths = (
   home: string,
 ): Effect.Effect<
   { readonly paths: string[] } | { readonly nonAscii: string } | { readonly folder: string },
-  never,
+  IncludePathError,
   FileSystem.FileSystem
 > =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const isFolder = (path: string) =>
-      fs.stat(path).pipe(
-        Effect.map((info) => info.type === "Directory"),
-        Effect.orElseSucceed(() => false),
+    /** `false` for a missing path; a failure for one that cannot be checked. */
+    const unlessMissing = (path: string, check: Effect.Effect<boolean, PlatformError.PlatformError>) =>
+      check.pipe(
+        Effect.catchTag("PlatformError", (e) =>
+          isMissing(e) ? Effect.succeed(false) : Effect.fail(new IncludePathError({ path, cause: nodeError(e) })),
+        ),
       );
+    const isFolder = (path: string) => unlessMissing(path, fs.stat(path).pipe(Effect.map((info) => info.type === "Directory")));
     const path =
       arg === "~" || arg.startsWith("~/") ? `${home}${arg.slice(1)}` : arg.startsWith("/") ? arg : `${home}/.ssh/${arg}`;
     const slash = path.lastIndexOf("/");
     const pattern = globPattern(path.slice(slash + 1));
     if (pattern === undefined) {
       if (yield* isFolder(path)) return { folder: path };
-      const exists = yield* fs.lstat(path).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      );
+      const exists = yield* unlessMissing(path, fs.lstat(path).pipe(Effect.as(true)));
       return { paths: exists ? [path] : [] };
     }
     const folder = path.slice(0, slash);
+    // ssh's glob reads a folder it cannot read as one with no matches ("matched no files"), and goes on: so does the check.
     const names = yield* fs.readDirectory(folder || "/").pipe(Effect.orElseSucceed((): string[] => []));
     if (names.some((name) => [...name].some((c) => c.charCodeAt(0) > 0x7f))) return { nonAscii: folder || "/" };
     const paths = names.filter((name) => !name.startsWith(".") && pattern.test(name)).map((name) => `${folder}/${name}`);
@@ -404,7 +415,7 @@ const blockSets = (
       for (let inc = inclusions[next]; fromHere(inc); inc = inclusions[next]) {
         next++;
         reported.add(resolve(inc.file));
-        yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly);
+        yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly, ` (Include at ${file} line ${line})`);
       }
       return reported;
     });
@@ -416,14 +427,22 @@ const blockSets = (
   ): Effect.Effect<void, SshResolveError, FileSystem.FileSystem> =>
     Effect.gen(function* () {
       for (const arg of args) {
-        const named = yield* includePaths(arg, home);
+        const verb = /[*?[]/.test(arg) ? "matches" : "names";
+        const named = yield* includePaths(arg, home).pipe(
+          Effect.mapError(
+            (e) =>
+              new SshResolveError({
+                message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' ${verb} ${e.path}, which cannot be checked: ${codeOf(e.cause)} ${at}. The Operator makes it, and every folder above it, readable by this OS user.`,
+                cause: e.cause,
+              }),
+          ),
+        );
         if ("nonAscii" in named) {
           return yield* new SshResolveError({
             message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh may match the Include argument '${arg}' differently against ${named.nonAscii}, which holds a name outside ASCII ${at}. Rename or move the files there whose names are outside ASCII, even those the glob does not match.`,
           });
         }
         if ("folder" in named) {
-          const verb = /[*?[]/.test(arg) ? "matches" : "names";
           return yield* new SshResolveError({
             message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' ${verb} the folder ${named.folder}, which ssh may read differently on another platform ${at}. Change the Include so that it names files only.`,
           });
@@ -456,10 +475,21 @@ const blockSets = (
     depth: number,
     inherited: boolean,
     parseOnly: boolean,
+    /** Where the `Include` of this file is, as " (Include at <file> line <n>)"; empty for the scanned file. */
+    includedAt: string,
   ): Effect.Effect<void, SshResolveError, FileSystem.FileSystem> =>
     Effect.gen(function* () {
       let inBlock = inherited;
-      for (const [index, line] of (yield* readConfigFile(file)).split("\n").entries()) {
+      const text = yield* readConfigFile(file).pipe(
+        Effect.mapError((e) => {
+          const cause = nodeError(e);
+          return new SshResolveError({
+            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ${file} cannot be read: ${codeOf(cause)}${includedAt}. The Operator makes it readable by this OS user.`,
+            cause,
+          });
+        }),
+      );
+      for (const [index, line] of text.split("\n").entries()) {
         const text = line.replace(/#.*/, "").trim();
         const header = text.match(/^(Host|Match)(?:\s*=\s*|\s+)(.+)$/i);
         const include = header ? undefined : includeArgs(line);
@@ -472,7 +502,7 @@ const blockSets = (
         }
       }
     });
-  return scan(scannedFile, 0, false, false).pipe(Effect.map(() => [...found]));
+  return scan(scannedFile, 0, false, false, "").pipe(Effect.map(() => [...found]));
 };
 
 /** Resolve an alias with `ssh -G`, and read what its ssh config block sets. */

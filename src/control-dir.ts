@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { connect, createServer, type Server } from "node:net";
 import { join } from "node:path";
-import { Clock, Data, Effect, FileSystem, Option } from "effect";
-import { nodeError } from "./files.ts";
+import { Cause, Clock, Data, Effect, FileSystem, Option } from "effect";
+import { cleanUp, codeOrMessage, isMissing, nodeError } from "./files.ts";
 import { runProcess } from "./run-process.ts";
 import { SAFE_PATH, SSH_BIN } from "./ssh-config.ts";
 
@@ -94,43 +94,65 @@ const hasEnded = async (subfolder: string) => {
   }
 };
 
-/** Close the Connections of an ended process (each master ends its forwards with it), then remove its subfolder. */
-const cleanUp = (subfolder: string, env: NodeJS.ProcessEnv) =>
+/** Where the lines a clean-up drops go: the MCP server's stderr. */
+type Warn = (line: string) => void;
+
+/**
+ * Close the Connections of an ended process (each master ends its forwards with it), then remove its subfolder. A
+ * subfolder already gone is no failure; any other failure writes one line through `warn`.
+ */
+const closeEnded = (subfolder: string, env: NodeJS.ProcessEnv, warn: Warn) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const entries = yield* fs.readDirectoryEntries(subfolder).pipe(Effect.orElseSucceed((): FileSystem.DirectoryEntry[] => []));
+    const entries = yield* fs.readDirectoryEntries(subfolder).pipe(
+      Effect.catchTag("PlatformError", (e) =>
+        Effect.sync((): FileSystem.DirectoryEntry[] => {
+          if (!isMissing(e)) warn(`ssh-secrets-mcp: could not list ${subfolder}: ${codeOrMessage(e)}`);
+          return [];
+        }),
+      ),
+    );
     yield* Effect.forEach(
       entries.filter((e) => e.type === "Socket" && e.name.startsWith(CONTROL_PREFIX)),
       (e) =>
         runProcess(
           SSH_BIN,
           ["-F", "/dev/null", "-o", `ControlPath=${join(subfolder, e.name)}`, "-O", "exit", "--", "ssh-secrets-mcp"],
-          { env: { ...env, PATH: SAFE_PATH }, timeoutMs: EXIT_TIMEOUT_MS },
+          { env: { ...env, PATH: SAFE_PATH }, timeoutMs: EXIT_TIMEOUT_MS, warn },
         ),
       { concurrency: "unbounded", discard: true },
     );
-    yield* fs.remove(subfolder, { recursive: true, force: true }).pipe(Effect.ignore);
+    yield* cleanUp(subfolder, { recursive: true }, warn);
   });
 
 /**
  * Remove a half-built subfolder whose process has ended, unless it was last changed `HALF_BUILT_AGE_MS` ago or less:
  * another process may still be building it, before its alive socket exists. It holds no control sockets, because
- * masters start only once a subfolder is renamed into place, so there is nothing to close.
+ * masters start only once a subfolder is renamed into place, so there is nothing to close. A folder already gone is
+ * no failure; any other failure writes one line through `warn`.
  */
-const removeHalfBuilt = (folder: string) =>
+const removeHalfBuilt = (folder: string, warn: Warn) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const info = yield* fs.lstat(folder).pipe(Effect.orElseSucceed(() => undefined));
+    const info = yield* fs.lstat(folder).pipe(
+      Effect.map((found): FileSystem.File.Info | undefined => found),
+      Effect.catchTag("PlatformError", (e) =>
+        Effect.sync(() => {
+          if (!isMissing(e)) warn(`ssh-secrets-mcp: could not check ${folder}: ${codeOrMessage(e)}`);
+          return undefined;
+        }),
+      ),
+    );
     const changed = info === undefined ? undefined : Option.getOrUndefined(info.mtime)?.getTime();
     if (changed === undefined || (yield* Clock.currentTimeMillis) - changed <= HALF_BUILT_AGE_MS) return;
-    if (yield* Effect.promise(() => hasEnded(folder))) yield* fs.remove(folder, { recursive: true, force: true }).pipe(Effect.ignore);
+    if (yield* Effect.promise(() => hasEnded(folder))) yield* cleanUp(folder, { recursive: true }, warn);
   });
 
 /**
  * Clean up the subfolder of every other process that has ended, and every half-built one left by a process that
  * ended before renaming it into place.
  */
-const cleanUpEnded = (path: string, own: string, env: NodeJS.ProcessEnv) =>
+const cleanUpEnded = (path: string, own: string, env: NodeJS.ProcessEnv, warn: Warn) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const entries = yield* fs.readDirectoryEntries(path);
@@ -139,9 +161,9 @@ const cleanUpEnded = (path: string, own: string, env: NodeJS.ProcessEnv) =>
       (e) => {
         const folder = join(path, e.name);
         return e.name.startsWith(BUILDING_PREFIX)
-          ? removeHalfBuilt(folder)
+          ? removeHalfBuilt(folder, warn)
           : Effect.promise(() => hasEnded(folder)).pipe(
-              Effect.flatMap((ended) => (ended ? cleanUp(folder, env) : Effect.void)),
+              Effect.flatMap((ended) => (ended ? closeEnded(folder, env, warn) : Effect.void)),
             );
       },
       { concurrency: "unbounded", discard: true },
@@ -203,15 +225,22 @@ const makeSubfolder = (path: string) =>
 
 const closeServer = (server: Server) => new Promise<void>((resolve) => server.close(() => resolve()));
 
+export interface ControlDirOptions {
+  /** The MCP server's environment, which the `ssh -O exit` of the clean-up inherits, with `PATH` set to SAFE_PATH. */
+  readonly env: NodeJS.ProcessEnv;
+  /** Writes one line to the MCP server's stderr: a clean-up that failed, which does not stop the MCP server. */
+  readonly warn: Warn;
+}
+
 /**
  * Create the control socket folder with mode 0700, or take over an existing folder of this user and set it to 0700.
  * Then make this process's own subfolder, and clean up the subfolders of processes that ended without doing so,
- * including half-built ones left by processes that ended before renaming them into place. `env` is the MCP server's
- * environment, which the `ssh -O exit` of that clean-up inherits, with `PATH` set to SAFE_PATH.
+ * including half-built ones left by processes that ended before renaming them into place. A clean-up that fails
+ * writes one line through `warn`, and the MCP server starts all the same.
  */
 export const makeControlDir = (
   path: string,
-  env: NodeJS.ProcessEnv,
+  options: ControlDirOptions,
 ): Effect.Effect<ControlDir, ControlDirError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -219,7 +248,13 @@ export const makeControlDir = (
       Effect.andThen(makeSubfolder(path)),
       Effect.catchTag("PlatformError", (e) => Effect.fail(cannotSetUp(path, nodeError(e)))),
     );
-    yield* cleanUpEnded(path, subfolder, env).pipe(Effect.catchCause(() => Effect.void));
+    yield* cleanUpEnded(path, subfolder, options.env, options.warn).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() =>
+          options.warn(`ssh-secrets-mcp: could not clean up after ended processes in ${path}: ${codeOrMessage(Cause.squash(cause))}`),
+        ),
+      ),
+    );
     return {
       path,
       subfolder,
@@ -227,7 +262,8 @@ export const makeControlDir = (
       forwardSocketPath: () => join(subfolder, `${FORWARD_PREFIX}${randomName()}`),
       remove: () =>
         Effect.promise(() => closeServer(alive)).pipe(
-          Effect.andThen(fs.remove(subfolder, { recursive: true, force: true }).pipe(Effect.ignore)),
+          Effect.andThen(cleanUp(subfolder, { recursive: true }, options.warn)),
+          Effect.provideService(FileSystem.FileSystem, fs),
         ),
     };
   });

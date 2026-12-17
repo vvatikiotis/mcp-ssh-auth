@@ -1,6 +1,7 @@
 import { type ChildProcess, type ChildProcessByStdio, spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { Effect } from "effect";
+import { codeOrMessage, errorCode } from "./files.ts";
 import { TailBuffer } from "./tail-buffer.ts";
 
 /** Combined stdout and stderr keep only their last 1 MB, so a long run cannot exhaust memory. */
@@ -37,14 +38,21 @@ export interface RunOptions {
   readonly input?: Uint8Array;
   /** Keep stdout apart, as bytes, up to this many; past it the process is ended. */
   readonly stdoutLimit?: number;
+  /** Writes one line to the MCP server's stderr: ending the process group failed for a reason other than it being gone. */
+  readonly warn: (line: string) => void;
 }
 
-/** Signal the child's whole process group (it runs detached, as its leader). ESRCH: already gone. */
-const killGroup = (child: ChildProcess, signal: NodeJS.Signals) => {
+/**
+ * Signal the child's whole process group (it runs detached, as its leader). ESRCH: already gone, which is no failure;
+ * any other failure writes one line through `warn`.
+ */
+const killGroup = (child: ChildProcess, signal: NodeJS.Signals, warn: (line: string) => void) => {
   if (child.pid === undefined) return;
   try {
     process.kill(-child.pid, signal);
-  } catch {}
+  } catch (e) {
+    if (errorCode(e) !== "ESRCH") warn(`ssh-secrets-mcp: could not send ${signal} to process group ${child.pid}: ${codeOrMessage(e)}`);
+  }
 };
 
 /**
@@ -73,8 +81,8 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
     let graceTimer: NodeJS.Timeout | undefined;
     let killTimer: NodeJS.Timeout | undefined;
     const terminate = () => {
-      killGroup(child, "SIGTERM");
-      killTimer = setTimeout(() => killGroup(child, "SIGKILL"), KILL_GRACE_MS);
+      killGroup(child, "SIGTERM", options.warn);
+      killTimer = setTimeout(() => killGroup(child, "SIGKILL", options.warn), KILL_GRACE_MS);
       killTimer.unref();
     };
     const timer =
