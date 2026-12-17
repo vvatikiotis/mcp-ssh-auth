@@ -9,7 +9,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { Effect, FileSystem, Redacted } from "effect";
+import { Clock, DateTime, Effect, FileSystem, Redacted } from "effect";
 import { type Connections, type HostRequest, sshEnv, sshReason } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
@@ -306,7 +306,7 @@ const readOpened = (path: string, tool: string) =>
   });
 
 /** A backup folder name: the time, to the millisecond, in UTC. */
-const timestamp = () => new Date().toISOString().replace(/[:.]/g, "-");
+const timestamp = (time: DateTime.Utc) => DateTime.formatIso(time).replace(/[:.]/g, "-");
 
 /** The lines the `ssh_put` script printed; each may be missing. */
 interface PutOutput {
@@ -472,7 +472,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       const id = randomBytes(8).toString("hex");
       const work = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-${id}`;
       const where = `${host}:${remotePath}`;
-      const deadline = Date.now() + options.timeoutMs;
+      const deadline = (yield* Clock.currentTimeMillis) + options.timeoutMs;
       const newFileArgs = [mode !== undefined ? "mode" : "", sudo?.owner !== undefined ? "owner" : ""]
         .filter((name) => name !== "")
         .join(" and ");
@@ -487,14 +487,14 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             newFileArgs,
             mode: newMode,
             sudo: owner !== undefined && upload !== undefined ? { owner, upload } : undefined,
-            stamp: timestamp(),
+            stamp: timestamp(yield* DateTime.now),
             work,
           });
           // As the Login user the file goes on stdin; through sudo the password does, and the script reads `upload`.
           const result = yield* runScript(handle, script, {
             password,
             ...(password === undefined ? { input: data } : {}),
-            timeoutMs: Math.max(1, deadline - Date.now()),
+            timeoutMs: Math.max(1, deadline - (yield* Clock.currentTimeMillis)),
           }).pipe(
             // An aborted call: the ssh client is gone, but the script may still be writing on the Host.
             Effect.onInterrupt(() => undoPut(handle, remotePath, work, password)),

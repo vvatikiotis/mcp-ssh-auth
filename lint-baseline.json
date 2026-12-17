@@ -17,9 +17,6 @@
   "src/api-profiles.ts": {
     "effecttsgo(node-builtin-import)": 1
   },
-  "src/api.ts": {
-    "effecttsgo(global-date-in-effect)": 2
-  },
   "src/askpass.ts": {
     "effecttsgo(node-builtin-import)": 2
   },
@@ -28,18 +25,11 @@
   },
   "src/connections.ts": {
     "effecttsgo(global-date)": 4,
-    "effecttsgo(global-date-in-effect)": 2,
     "effecttsgo(global-timers)": 1,
     "effecttsgo(node-builtin-import)": 1
   },
-  "src/control-dir.ts": {
-    "effecttsgo(global-timers)": 2
-  },
   "src/files.ts": {
     "effecttsgo(node-builtin-import)": 1
-  },
-  "src/http-client.ts": {
-    "effecttsgo(global-timers-in-effect)": 1
   },
   "src/pass-store.ts": {
     "effecttsgo(node-builtin-import)": 1
@@ -53,8 +43,6 @@
     "effecttsgo(node-builtin-import)": 1
   },
   "src/transfer.ts": {
-    "effecttsgo(global-date)": 1,
-    "effecttsgo(global-date-in-effect)": 2,
     "effecttsgo(node-builtin-import)": 2
   },
   "test/api-client-credentials.test.ts": {

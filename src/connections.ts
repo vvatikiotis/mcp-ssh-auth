@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { Deferred, Effect, FileSystem, Redacted, Semaphore } from "effect";
+import { Clock, Deferred, Effect, FileSystem, Redacted, Semaphore } from "effect";
 import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
@@ -583,9 +583,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const stop = new AbortController();
       const done = Deferred.makeUnsafe<void>();
       opening.set(host, { stop, done });
-      // The time cap counts from here. Only reading the entry, during the login, is not counted.
-      const startedAt = Date.now();
       return yield* Effect.gen(function* () {
+        // The time cap counts from here. Only reading the entry, during the login, is not counted.
+        const startedAt = yield* Clock.currentTimeMillis;
         const { resolved, login, entry } = yield* prepareLogin(host, address, via, root).pipe(
           Effect.timeoutOrElse({
             duration: CONNECT_CAP_MS,
@@ -607,7 +607,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         };
         // The Connection is recorded only after the root check, so no other call can use it before then. A failed,
         // timed-out or aborted login or check must not leave a master or a socket file behind.
-        const capMs = CONNECT_CAP_MS - (Date.now() - startedAt);
+        const capMs = CONNECT_CAP_MS - ((yield* Clock.currentTimeMillis) - startedAt);
         const { how } = yield* openMaster(host, handle, resolved, login, entry, capMs, stop.signal).pipe(
           Effect.tap(({ remainingMs }) => checkRoot(host, handle, root, remainingMs, stop.signal)),
           // closeAll may have started during the checks: it would not see this Connection.
