@@ -123,6 +123,8 @@ A `_sudo` tool fails with "SUDO PASSWORD EXPOSED: …" when the output of sudo o
 2. Change the password wherever else it is used, and update its `pass` entry.
 3. The real fix: `NOPASSWD` for the Login user, or a password used only on that Host.
 
+`ssh_put_sudo` also sends you to step 1, when it fails with "… The upload step named a folder other than this call's ssh-secrets-mcp-up-<id> …": the last line `upload <folder>` of its upload step named another folder (SPEC.md, "Transferring files"). sudo did not run, so the password was not sent. Something in the Login user's shell files prints lines of its own: in step 1, look also for anything that prints, or that rewrites what the commands print.
+
 A downloaded file that only holds the sudo password is different: `ssh_get_sudo` fails with "Output withheld: …", writes nothing locally, and keeps the Connection open. The file holds the password; nothing shows that the Host captured it.
 
 ## A control socket cannot be checked
