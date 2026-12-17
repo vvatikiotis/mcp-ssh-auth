@@ -58,6 +58,9 @@ See ADR 0002.
   - **Given** any other result (no answer in time, another error) **Then** the subfolder counts as running and is left alone.
 - **Given** a clean-up fails (removing a control socket, the askpass helper's temporary folder, or an ended process's subfolder) **Then** the call's result does not change, and the MCP server keeps running; it writes one line to stderr naming the path and the error code.
   Example: "ssh-secrets-mcp: could not remove /var/folders/xy/T/ssh-secrets-mcp-askpass-Ab12Cd: EACCES".
+- **Given** the MCP server closes a master (after a failed `ssh_connect`, after a sudo leak, or when it exits) and the master's control socket exists but cannot be checked **Then** it still sends `ssh -O exit`, the call's result does not change, and it writes one line to stderr naming the path and the error code.
+  Example: "ssh-secrets-mcp: could not check /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56: EACCES".
+  - **Given** removing that control socket then fails too **Then** a second line names it, as for any clean-up that fails.
 - Known limit: until an MCP server process next starts, or until the 30-minute idle limit (see "Connecting"), the Connections of a killed process stay open.
 - No Credential and no Access token is ever written to disk, locally or on a Host.
 
@@ -70,6 +73,7 @@ See ADR 0002.
   - **Given** a `.` folder last changed more than 1 minute ago, whose process counts as ended **When** an MCP server process starts **Then** it removes the folder. Such a folder never holds the sockets of a Connection, because a process opens Connections only after its subfolder is renamed into place, so nothing is closed.
   - **Given** a `.` folder last changed 1 minute ago or less, or whose process counts as running **Then** it is left alone: another process may still be building it.
 - Socket names cannot be predicted from the Host alias or the **Login user**, and change each time the MCP server starts. Every socket path fits the 104-byte limit on macOS.
+- Errors may name a socket's path: its random name keeps it unpredictable before it exists, not secret after it exists (the harness's tools can list the control socket folder, see "Harness setup").
 
 ### Config file
 
@@ -196,6 +200,8 @@ See ADR 0002.
     - `api_*`: the `api:` section, the API profile (not in the config file, bad, or blocked after a leak) and the path, `deny_paths` included (see "Calling a REST API").
     Example: with no Connection open to example-host-2, `ssh_get` to a `local_path` that exists, without `overwrite`, fails with "The local file /Users/example-user/app.conf exists. Set overwrite: true to replace it. Nothing was downloaded."
 - **Given** the Connection vanished during or before a call **Then** the call fails; ssh does not log in again by any method.
+  - **Given** ssh exits with 255 after a call on a Connection, and its control socket exists but cannot be checked **Then** the call fails, saying the command may or may not have run, and the MCP server still counts the Connection as open: it never counts as vanished, because exit 255 can also be the remote command's own status.
+    Example: "Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 cannot be checked: EACCES. The command may or may not have run." followed by the sentence on what the Operator checks (see "A file or folder that exists but cannot be read").
 
 ### Listing Hosts
 
@@ -218,6 +224,7 @@ See ADR 0002.
     Example: `/usr/bin/ssh` is missing: the reason is `spawn /usr/bin/ssh ENOENT`.
 - **Given** two or more matching `pass` entries (see "Reading Credentials") **Then** that Host's entry in the result says "ambiguous" and lists them.
 - **Given** the `pass` store cannot be read (see "Reading Credentials") **Then** each entry it affects says so in its `problem`, naming the `pass` store and the error code, and gives the login method, with its `login_note`, only for a key-only Host; the other entries are still returned.
+- **Given** the MCP server counts a Connection to the Host as open and its control socket exists but cannot be checked **Then** its entry says the Connection is open, and its `problem` names the control socket and the error code, as the error of a call on that Connection does (see "A file or folder that exists but cannot be read"). That text comes after any other problem of the entry; the other entries are still returned.
 - No Credential is read: whether a `pass` entry exists is checked without decrypting it.
 
 ### Connecting
@@ -242,9 +249,12 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
     Example: `example-user@example-host-2's password:`, `(example-user@example-host-2) Password: ` and `example-user@example-host-2's PASSWORD:` are answered, and `Password: ` too without a proxy; `(other-user@example-host-2) Password:` and `Enter passphrase for key '/Users/example-user/.ssh/id_ed25519':` are not.
   - Unknown or changed host keys make `ssh_connect` fail. The Operator accepts a new key by running `ssh <alias>` once by hand.
   - No agent forwarding, no X11, no `LocalCommand`, no `RemoteCommand`, and no port forwards from `~/.ssh/config`. A call through the master can never start a login of its own (see "Tools and default approvals").
+- **Given** the login succeeded **When** the control socket of the new Connection exists but cannot be checked **Then** `ssh_connect` fails, the MCP server does not count the Connection as open, and it sends the new master `ssh -O exit`. The error says the login succeeded, and names the control socket and the error code.
+  Example: "Login to 'example-host-2' as 'example-user' succeeded, but the control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 of the new Connection cannot be checked: EACCES. Not connected: the MCP server sent the new master ssh -O exit." followed by the sentence on what the Operator checks (see "A file or folder that exists but cannot be read").
 - **Given** a Connection to the Host is already open **Then** `ssh_connect` fails and opens nothing, whatever the Login user of the open Connection (root or not), and whatever the call's `address` and `via`, even when they match the open Connection. The error names the open Connection's Login user and Route, and the open Connection stays open and usable.
   Example: "REFUSED: a Connection to 'example-host-2' is already open (Login user example-user, address 192.0.2.10:22). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened."
 - **Given** a Connection to the Host is being opened by another call **Then** the call fails with "REFUSED: a Connection … is being opened".
+- **Given** two `ssh_connect` calls for one Host run at the same time **Then** at most one opens a Connection, also when one waits on the check of an earlier Connection's control socket; the other fails with "REFUSED: … already open" or "REFUSED: … being opened".
 - **Given** the login fails **Then** the error says why (timed out, key-only and key refused, no entry so no password offered), without any Credential.
 - **Given** a key-only Host **When** the login fails because the Host refused the key **Then** the error names the file that holds the `IdentityFile` line of the Host's own block, as the `login_note` of `ssh_hosts` does (see "Listing Hosts"): written with `~/` for the home folder, a file outside it by its full path, and every such file when there are several.
   Example: example-host-2, its own block in `~/.ssh/conf.d/example-host-2.conf` (included by `~/.ssh/config`) setting `IdentityFile`: "'example-host-2' is key-only (its Host block in ~/.ssh/conf.d/example-host-2.conf sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for 'example-user'."
@@ -269,7 +279,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
     - `kex_exchange_identification: read: Connection reset by peer`
     - `Connection reset by peer` (which line ssh prints depends on when the reset arrives: during the TCP connection it is `Connection reset by peer`, which macOS's ssh usually prints, and after it the `kex_exchange_identification` line, which Linux's ssh usually prints)
     - `Bad owner or permissions on <local path>`
-  - Their variable parts are checked against what is known, not only their shape: a user name must be the Login user; a host must be the alias, the `HostName` that `ssh -G` reports, or a jump host from `via` (or ssh's literal `UNKNOWN`, which it prints for a proxied connection); a port must be a number from 0 to 65535; a local path must exist. A Host could otherwise send a banner line in the shape of an allowed one.
+  - Their variable parts are checked against what is known, not only their shape: a user name must be the Login user; a host must be the alias, the `HostName` that `ssh -G` reports, or a jump host from `via` (or ssh's literal `UNKNOWN`, which it prints for a proxied connection); a port must be a number from 0 to 65535; a local path must exist, and a path that cannot be checked counts as not known, so its line is not shown and is counted with the other lines. A Host could otherwise send a banner line in the shape of an allowed one.
   - **Given** ssh printed other lines **Then** the error says how many, that they are not shown because they can come from the Host, and that the Operator sees them by running `ssh <alias>` by hand. Example: a line in an allowed shape but naming an unknown host.
   - The output of `id -u` is never returned. **Given** it fails or prints no number **Then** the error gives only its exit status.
 - Timeout: ssh's `ConnectTimeout` is 10 s (reaching the Host, the handshake and the key exchange), and the whole `ssh_connect` call is capped at 11 s, not counting the time spent reading the entry (see "Reading Credentials").
@@ -298,6 +308,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - **Then** the command runs as `exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -S -k -p '' -- /bin/sh -c 'exec </dev/null; <command>'`, with the password on stdin. The command itself cannot read the password, also under `NOPASSWD`.
 - **Given** the output of `ssh_run_sudo`, the output of `ssh_put_sudo`, or sudo's error output in `ssh_get_sudo` contains the sudo password used in that call **Then** the output is withheld (see "Withheld output"), the Connection is closed, and the error starts with a marker in capitals, so the Operator, who has just approved the call, sees it in the tool result. The MCP server alerts the Operator only there: no notification from the harness, no system notification.
   Example: "SUDO PASSWORD EXPOSED: the output of sudo on 'example-host-2' contained the sudo password used in this call, so something on the Host may have captured it. Output withheld, and the Connection to 'example-host-2' was closed. The Operator checks the Login user's shell files on 'example-host-2' before approving sudo there again (Operator-Guide.md, "Sudo password exposed")."
+  - **And** this holds whatever ssh's exit status, and also when the control socket of the Connection cannot be checked: the error starts with the marker, and the Connection is closed.
 - **Given** the file `ssh_get_sudo` downloads contains the sudo password used in that call, and sudo's error output does not **Then** nothing is written locally, the Connection stays open, and the call fails: the file only holds the password, and nothing shows that the Host captured it. **Given** both contain it **Then** the rule above applies.
   Example: "Output withheld: example-host-2:/etc/app/secret.conf contains the sudo password used in this call. The local file was not changed; the Connection to 'example-host-2' stays open."
 - Known limit: a Misled agent that changed the Login user's shell files with `ssh_run` can make approving sudo reveal the password. `NOPASSWD`, or a password used only on that Host, is the real fix.
@@ -361,6 +372,10 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - **Then** the MCP server sends the HTTP request itself, from its own process on the local machine, through an SSH forward on the Host's Connection (ADR 0003). No curl and no other process runs on the Host for the call; no Credential or Access token ever reaches the Host.
 - The forward is added to the existing master Connection (`ssh -O forward`): no new login and no new approval. Its local end is a Unix socket in the MCP server's subfolder of the control socket folder, never a TCP port. Its remote end is the address and port in the profile's `base_url`, as seen from the Host.
 - **When** the first API call of a profile needs the forward **Then** the MCP server opens it. It closes with the Connection.
+- **Given** the profile's forward is open and its socket exists but cannot be checked **Then** the call fails before the Credential is read, nothing is sent, and no second forward is added. The error names the forward socket and the error code.
+  Example: "The forward socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/fwd-Qr78St90Uv12Wx34 on the Connection to 'example-host-2' cannot be checked: EACCES. Nothing was sent." followed by the sentence on what the Operator checks (see "A file or folder that exists but cannot be read").
+- **Given** `ssh -O forward` succeeded **When** the new forward socket exists but cannot be checked **Then** the call fails, nothing is sent, the MCP server removes the socket file, and the forward does not count as open. Known limit: the master keeps the forward until it exits.
+  Example: "Added the forward to localhost:8080 on the Connection to 'example-host-2', but its socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/fwd-Qr78St90Uv12Wx34 cannot be checked: EACCES. Nothing was sent." followed by the same sentence.
 - The request carries the `Host` header (and, for `https`, the TLS SNI value) of `base_url`.
 - For `https`, the certificate is always verified against the host name in `base_url`, with the system's trusted CAs plus, if set, the profile's optional `ca_file` (a CA certificate for internal or self-signed certificates, inside `~/.config/ssh-secrets-mcp/`; **Given** it is elsewhere **Then** the profile is bad, see "Config file").
   - There is no option to turn verification off.
@@ -403,6 +418,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - **Given** a `base_url` with a user name or password, a query string or a fragment **Then** the profile is bad (see "Config file"). A path in `base_url` (for example `http://localhost:8080/api`) goes in front of every request's `path`.
 - Timeout: 15 s for each HTTP request, including the token request. Aborting the tool call cancels the request.
 - **Given** an `api_write` request fails after it may have reached the API (it timed out, the connection dropped, or the Connection vanished) **Then** the error says the API may still have applied the change. **Given** it is aborted **Then** MCP returns no result to the agent, so the tool's description carries the same warning.
+- **Given** a request fails and the control socket of its Connection cannot be checked **Then** the error gives the request's own failure; it does not say the Connection vanished.
 
 #### Path checks
 
@@ -462,6 +478,10 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - The working directory: **Given** it cannot be resolved (it was removed or renamed after the MCP server started, or a folder above it lost search permission) **Then** every file transfer fails: "The working directory <path> cannot be resolved: <code>."
 - The local file of `ssh_put` and `ssh_put_sudo`: **Given** it exists but cannot be checked **Then** the call fails without uploading, naming the file and the error code.
 - The local file of `ssh_get` and `ssh_get_sudo`: **Given** it exists but cannot be checked **Then** the call fails before downloading, naming the file and the error code.
+- The control socket of a Connection: **Given** it is missing **Then** the Connection counts as closed (see "Connecting"). **Given** it exists but cannot be checked **When** `ssh_run`, `ssh_run_sudo`, a transfer tool, `api_get`, `api_write`, `ssh_connect` or `ssh_close` needs the Connection **Then** the call fails and does nothing on the Host, the MCP server still counts the Connection as open, and the error names the control socket and the error code. **Given** a later check passes **Then** the Connection works as before.
+  Example: "Cannot tell whether the Connection to 'example-host-2' is still open: its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 cannot be checked: EACCES. Nothing was done on 'example-host-2'. The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld /tmp/ssh-secrets-mcp-501 /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78' (Operator-Guide.md, "A control socket cannot be checked")."
+  - The other cases where a socket cannot be checked follow from this rule: ssh exiting with 255 (see "Tools and default approvals"), a new Connection (see "Connecting"), an API forward (see "Calling a REST API"), `ssh_hosts` (see "Listing Hosts"), a sudo leak (see "Running commands with sudo"), and closing a master (see "Process and lifetime").
+  - Every error of a call, and every `problem` of `ssh_hosts`, that names a socket that cannot be checked ends with the same sentence, naming the control socket folder and the MCP server's subfolder in one `ls -ld` command, as in the example above. The stderr line of a clean-up does not.
 
 ### Harness setup
 
