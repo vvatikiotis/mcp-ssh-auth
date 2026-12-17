@@ -165,6 +165,10 @@ export function checkDocs(docs: ReadonlyArray<Doc>): Finding[] {
         const reason = checkLink(doc, target, byPath);
         if (reason !== undefined) findings.push({ file: doc.path, line, reason });
       }
+      // SPEC.md states behavior and its status only; when something happened lives in issues, PRs and commits.
+      for (const [date] of doc.path === "SPEC.md" ? text.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g) : []) {
+        findings.push({ file: doc.path, line, reason: `date "${date}": SPEC.md states behavior, not when something happened` });
+      }
       for (const [, run = ""] of text.matchAll(sectionReference)) {
         for (const [, section = ""] of run.matchAll(/"([^"]+)"/g)) {
           if (!sections.has(section)) findings.push({ file: doc.path, line, reason: `section "${section}" does not exist` });

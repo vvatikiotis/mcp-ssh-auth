@@ -85,6 +85,31 @@ describe("bold words", () => {
   });
 });
 
+describe("dates in SPEC.md", () => {
+  test("a date in SPEC.md is reported with file, line and reason", () => {
+    const spec = { path: "SPEC.md", text: "# Spec\n\nThe check passed on 2026-12-15.\n" };
+    expect(checkDocs([glossary, spec])).toEqual([
+      { file: "SPEC.md", line: 3, reason: `date "2026-12-15": SPEC.md states behavior, not when something happened` },
+    ]);
+  });
+
+  test("a date in a code span or a fenced code block is not reported", () => {
+    const spec = {
+      path: "SPEC.md",
+      text: ["Backups go to `/var/backups/2026-12-15/`.", "```text", "2026-12-15", "```", "Passed 2026-12-16."].join("\n"),
+    };
+    expect(checkDocs([glossary, spec]).map((f) => f.line)).toEqual([5]);
+  });
+
+  test("a date in another checked doc is not reported", () => {
+    const docs = ["Operator-Guide.md", "harness/pi/README.md", "docs/adr/0001-x.md"].map((path) => ({
+      path,
+      text: "# Doc\n\nIt was dropped on 2026-12-12.\n",
+    }));
+    expect(checkDocs([glossary, ...docs])).toEqual([]);
+  });
+});
+
 describe("links to sections", () => {
   const spec = {
     path: "SPEC.md",
