@@ -8,4 +8,20 @@ describe("the home folders the MCP server does not start in", () => {
         'Use an account whose home folder path holds none of *, ?, [, a backslash or a character outside ASCII, and leave HOME set to it (Operator-Guide.md, "Home folder").',
     );
   });
+
+  test("a $HOME that is not the account's home folder stops the MCP server, naming both", () => {
+    expect(homeFolderProblem("/tmp/other", "/Users/example-user")).toBe(
+      "ssh-secrets-mcp cannot run with HOME=/tmp/other: the home folder of the Operator's account is /Users/example-user. " +
+        "ssh, pass and the MCP server would read some files under one and some under the other. " +
+        'Leave HOME set to /Users/example-user (Operator-Guide.md, "Home folder").',
+    );
+  });
+
+  test.each([
+    ["with a trailing slash", "/Users/example-user/"],
+    ["through . and ..", "/Users/./other/../example-user"],
+    ["unset", undefined],
+  ])("a $HOME %s that names the account's home folder starts the MCP server", (_, home) => {
+    expect(homeFolderProblem(home, "/Users/example-user")).toBeUndefined();
+  });
 });
