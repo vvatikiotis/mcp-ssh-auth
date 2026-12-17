@@ -280,4 +280,23 @@ describe("ca_file", () => {
 
     expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nsecure ok");
   });
+
+  // YAML reads a bare ~, and no value at all, as null. The empty error comes before the check of the base URL.
+  test.each([
+    { name: "a bare ~", scheme: "https", written: "~" },
+    { name: "no value, on an http base_url,", scheme: "http", written: "" },
+  ])("$name is empty, and the error names the three forms", async ({ scheme, written }) => {
+    const { f, pass } = await start(
+      profile("app", `https://localhost:${good.port}`, "ca.pem") + profile("bad", `${scheme}://localhost:${good.port}`, written),
+    );
+
+    const bad = await f.callTool("api_get", { profile: "bad", path: "/a" });
+    expect(bad.isError).toBe(true);
+    expect(textOf(bad)).toBe(
+      `API profile 'bad' is not usable: ${f.configFile}: api.bad.ca_file: is empty (YAML reads a bare ~ as empty); ` +
+        `write it as an absolute path, a path starting with ~/, or a path relative to ${dirname(f.configFile)}. ${FIX}`,
+    );
+    expect(good.seen).toEqual([]);
+    expect(await pass.runs()).toEqual([]);
+  });
 });
