@@ -1,14 +1,26 @@
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
+import type { TestClock } from "effect/testing";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { elapse, type Fixture, runsAsRoot, startFixture, testClock, textOf } from "./fixture.ts";
 
 let fixture: Fixture | undefined;
+let fakeSshGFolders: string[] = [];
 afterEach(async () => {
   await fixture?.close();
   fixture = undefined;
+  await Promise.all(fakeSshGFolders.map((folder) => rm(folder, { recursive: true, force: true })));
+  fakeSshGFolders = [];
 });
+
+const fakeSshG = async (script: string) => {
+  const folder = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-ssh-g-"));
+  fakeSshGFolders.push(folder);
+  const path = join(folder, "ssh-g");
+  await writeFile(path, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  return path;
+};
 
 describe("tool list", () => {
   test("ssh_hosts is listed with readOnlyHint", async () => {
@@ -239,28 +251,11 @@ describe("ssh_hosts", () => {
   });
 
   describe("when ssh -G fails and leaves only debug and version lines", () => {
-    let bin: string | undefined;
-    afterEach(async () => {
-      if (bin !== undefined) await rm(bin, { recursive: true, force: true });
-      bin = undefined;
-    });
-    /** Starts the MCP server, on a fake clock, with an `ssh -G` that prints ssh's version and debug lines, then runs `then`. */
-    const start = async (then: string) => {
-      bin = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-ssh-g-"));
-      const sshG = join(bin, "ssh-g");
-      const stderr = "OpenSSH_9.9p2, OpenSSL 3.5.0 1 Jul 2025\ndebug1: Reading configuration data /etc/ssh/ssh_config\ndebug3: kex names ok";
-      await writeFile(sshG, `#!/bin/sh\nprintf '%s\\n' '${stderr.split("\n").join("' '")}' >&2\n${then}\n`, { mode: 0o755 });
-      const clock = testClock();
-      fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: false }\n", sshGBin: sshG, clock });
-      return { f: fixture, clock };
-    };
-    /** The entries of `ssh_hosts`, once checked to hold none of ssh's debug or version lines, nor Node's own text. */
-    const entriesOf = async (hosts: Promise<unknown>) => {
-      const entries = await hosts;
-      expect(JSON.stringify(entries)).not.toMatch(/debug|OpenSSH_|Command failed/);
-      return entries;
-    };
-    /** The one entry of `ssh_hosts`, whose problem is `reason` within the message of an alias that `ssh -G` cannot resolve. */
+    const sshVersionAndDebugLines = "OpenSSH_9.9p2, OpenSSL 3.5.0 1 Jul 2025\ndebug1: Reading configuration data /etc/ssh/ssh_config\ndebug3: kex names ok";
+    const sshGPrintingVersionAndDebugThen = (script: string) =>
+      fakeSshG(`printf '%s\\n' '${sshVersionAndDebugLines.split("\n").join("' '")}' >&2\n${script}`);
+    const startWith = (sshG: string, clock: TestClock.TestClock) =>
+      startFixture({ config: "hosts:\n  example-host-2: { sudo: false }\n", sshGBin: sshG, clock });
     const failedWith = (reason: string) => [
       {
         host: "example-host-2",
@@ -270,21 +265,22 @@ describe("ssh_hosts", () => {
       },
     ];
 
-    test("a non-zero exit names its exit code", async () => {
-      const { f } = await start("exit 255");
-      expect(await entriesOf(hostsOf(f))).toEqual(failedWith("ssh -G exited with code 255 and gave no reason"));
+    test("a non-zero exit with no reason line names its exit code", async () => {
+      fixture = await startWith(await sshGPrintingVersionAndDebugThen("exit 255"), testClock());
+      expect(await hostsOf(fixture)).toEqual(failedWith("ssh -G exited with code 255 and gave no reason"));
     });
 
     test("a stop by a signal names the signal", async () => {
-      const { f } = await start("kill -KILL $$");
-      expect(await entriesOf(hostsOf(f))).toEqual(failedWith("ssh -G was stopped by SIGKILL"));
+      fixture = await startWith(await sshGPrintingVersionAndDebugThen("kill -KILL $$"), testClock());
+      expect(await hostsOf(fixture)).toEqual(failedWith("ssh -G was stopped by SIGKILL"));
     });
 
-    test("a run past the 10 s time limit says it timed out", async () => {
-      const { f, clock } = await start("exec sleep 30");
-      const hosts = hostsOf(f);
+    test("a run past the 10 s time limit with no reason line says it timed out", async () => {
+      const clock = testClock();
+      fixture = await startWith(await sshGPrintingVersionAndDebugThen("exec sleep 30"), clock);
+      const hosts = hostsOf(fixture);
       await elapse(clock, 10_000);
-      expect(await entriesOf(hosts)).toEqual(failedWith("ssh -G timed out after 10 s"));
+      expect(await hosts).toEqual(failedWith("ssh -G timed out after 10 s"));
     });
   });
 
@@ -924,17 +920,11 @@ describe("control socket folder", () => {
 
 describe("error results", () => {
   test("carry an error's message only, never what its cause holds", async () => {
-    const bin = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-ssh-g-"));
-    try {
-      // The debug line is left out of the message, but stays in the error ssh -G failed with: the cause.
-      const sshG = join(bin, "ssh-g");
-      await writeFile(sshG, "#!/bin/sh\necho 'debug1: password=cause-only-secret' >&2\necho 'no such host' >&2\nexit 255\n", { mode: 0o755 });
-      fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: false }\n", sshGBin: sshG });
-      const text = textOf(await fixture.callTool("ssh_connect", { host: "example-host-2", address: "192.0.2.10:22" }));
-      expect(text).toMatch(/^ssh -G cannot resolve 'example-host-2': no such host /);
-      expect(text).not.toContain("cause-only-secret");
-    } finally {
-      await rm(bin, { recursive: true, force: true });
-    }
+    // The debug line is left out of the message, but stays in the error ssh -G failed with: the cause.
+    const sshG = await fakeSshG("echo 'debug1: password=cause-only-secret' >&2\necho 'no such host' >&2\nexit 255");
+    fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: false }\n", sshGBin: sshG });
+    const text = textOf(await fixture.callTool("ssh_connect", { host: "example-host-2", address: "192.0.2.10:22" }));
+    expect(text).toMatch(/^ssh -G cannot resolve 'example-host-2': no such host /);
+    expect(text).not.toContain("cause-only-secret");
   });
 });
