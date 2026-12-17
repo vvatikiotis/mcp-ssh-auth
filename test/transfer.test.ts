@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { chmod, copyFile, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
+import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 let sshd: TestSshd;
@@ -502,6 +502,26 @@ describe("ssh_get", () => {
     const intoDir = await f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "a"), local_path: "dir", overwrite: true });
     expect(textOf(intoDir)).toMatch(/is a directory\. File transfers copy single files only/);
     expect(await readFile(join(f.workDir, "real"), "utf8")).toBe("keep\n");
+  });
+
+  test.skipIf(runsAsRoot)("a partial download that cannot be removed leaves the call's error as it is, and writes one line to stderr", async () => {
+    const f = await connected();
+    await writeFile(join(remote, "a"), "x");
+    // No search permission: writing the partial download fails, and so does removing it.
+    const locked = join(f.workDir, "locked");
+    await mkdir(locked, { mode: 0o000 });
+    let result;
+    try {
+      result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "a"), local_path: "locked/a" });
+    } finally {
+      await chmod(locked, 0o700);
+    }
+    const part = `${locked}/.a.ssh-secrets-mcp-[0-9a-f]{12}.part`.replaceAll(".", "\\.");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(
+      new RegExp(`^Writing the local file ${join(locked, "a")} failed: EACCES: permission denied, open '${part}'\\. It was not changed\\.$`),
+    );
+    expect(f.warnings).toEqual([expect.stringMatching(new RegExp(`^ssh-secrets-mcp: could not remove ${part}: EACCES$`))]);
   });
 
   test("does not create a missing local folder", async () => {

@@ -47,6 +47,8 @@ export interface McpServerOptions {
   readonly sshGBin?: string;
   /** The MCP server's environment, which every ssh it starts inherits, with `PATH` set to SAFE_PATH. */
   readonly env: NodeJS.ProcessEnv;
+  /** Writes one line to the MCP server's stderr, such as a clean-up that failed. */
+  readonly warn: (line: string) => void;
 }
 
 const DEFAULT_IDLE_TIMEOUT = "30m";
@@ -395,6 +397,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
           readTimeoutMs: options.readTimeoutMs ?? READ_TIMEOUT_MS,
           controlDir,
           idleTimeout: options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT,
+          warn: options.warn,
         });
         const hosts: HostsOptions = { ssh, passStore, isConnectionOpen: connections.isOpen };
         const transfers = makeTransfers({
@@ -411,6 +414,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
             ],
           },
           timeoutMs: options.transferTimeoutMs ?? TRANSFER_TIMEOUT_MS,
+          warn: options.warn,
         });
         const api = makeApi({
           profiles: config.api,

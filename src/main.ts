@@ -31,6 +31,7 @@ if (uid === undefined) {
       passStore: join(homedir(), ".password-store"),
       controlDir: controlDirPath(uid),
       env,
+      warn: (line) => process.stderr.write(`${line}\n`),
     });
   }
 }

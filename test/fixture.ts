@@ -49,6 +49,8 @@ export interface Fixture {
   /** The MCP server's working directory: local transfer paths must be inside it. */
   readonly workDir: string;
   readonly client: Client;
+  /** The lines the MCP server wrote to stderr, such as a clean-up that failed. */
+  readonly warnings: ReadonlyArray<string>;
   readonly callTool: (name: string, args?: Record<string, unknown>, signal?: AbortSignal) => Promise<CallToolResult>;
   readonly close: () => Promise<void>;
 }
@@ -81,6 +83,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
   const workDir = options.workDir?.(dir) ?? join(dir, "work");
   await mkdir(workDir, { recursive: true });
   await options.beforeStart?.({ controlDir, configDir: dirname(configFile) });
+  const warnings: string[] = [];
   const server = await startMcpServer({
     configFile,
     sshConfigFile,
@@ -95,6 +98,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     ...(options.apiTimeoutMs === undefined ? {} : { apiTimeoutMs: options.apiTimeoutMs }),
     ...(options.sshGBin === undefined ? {} : { sshGBin: options.sshGBin }),
     env: process.env,
+    warn: (line) => warnings.push(line),
   });
   // The control socket folder is new, so the only subfolder in it is this MCP server's (none if it is unusable).
   const subfolders = await readdir(controlDir).catch(() => []);
@@ -114,6 +118,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     sockets: async () => (await readdir(socketDir)).filter((name) => name !== ALIVE_SOCKET && name !== GPG_FOLDER),
     workDir,
     client,
+    warnings,
     callTool: async (name, args = {}, signal) =>
       (await client.callTool({ name, arguments: args }, undefined, signal ? { signal } : undefined)) as CallToolResult,
     close: async () => {
