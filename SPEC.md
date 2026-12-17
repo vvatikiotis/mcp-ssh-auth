@@ -4,7 +4,7 @@ A local **MCP server** that lets an agent run commands on remote **Hosts**, tran
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: implemented on Linux and macOS. Two proposals are open (see "Proposed").
+Status: implemented; version 1 runs on macOS. Two proposals are open (see "Proposed").
 
 ## Design rule: API-agnostic
 
@@ -534,7 +534,7 @@ Local support for Claude Code on Linux and Windows, for the other **Operators**,
 - the control socket folder and its path length limit;
 - the folders searched for `pass` and `gpg`, and the GUI pinentry to require;
 - which Secrets store Operators on Windows have, since `pass` is rare there;
-- the harness setup and the release check, redone for each operating system.
+- the harness setup, and its harness setup guarantees (see "Harness setup guarantees"), redone for each operating system.
 
 ### KeePass as a second Secrets store
 
