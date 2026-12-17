@@ -640,7 +640,19 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### Transferring files: the write step of `ssh_put_sudo` reads the upload as the Login user
+
+`ssh_put_sudo` works in two steps (see "Transferring files"). Today the MCP server takes the folder from the last line `upload <folder>` that the upload step prints, whatever the folder's name, and the write step reads `<folder>/data` with `cat` as root. The Login user controls that output, the folder, its parent folders and `data`: their shell files run before each step, and can print a line of their own or replace `data`. Root then reads what the Login user names: a file only root may read, a named pipe (FIFO) that stalls the call until the timeout, or a device such as `/dev/zero` that fills the Host's `/tmp`. Nothing leaks and nothing wrong is written: root writes only data whose SHA-256 matches the local file.
+
+These rules replace, in "Transferring files", the line "Transfers need a Linux Host with GNU coreutils (`sha256sum`, `readlink -f`, `stat -c`)." (the rest of that bullet stays), and add three bullets to the bullet on the two steps of `ssh_put_sudo`.
+
+- Transfers need a Linux Host with GNU coreutils (`sha256sum`, `readlink -f`, `stat -c`; for `ssh_put_sudo`, `chroot --userspec` at `/usr/sbin/chroot`).
+- The MCP server takes the folder from the last line `upload <folder>` that the upload step prints. **Given** that folder's name is not `ssh-secrets-mcp-up-<id>`, the name of the call's own folder **Then** the write step does not run, and the call fails with "ssh_put_sudo to <host>:<path> failed: The upload step named a folder other than this call's ssh-secrets-mcp-up-<id>, so something in the Login user's shell files on '<host>' may print lines of its own. sudo did not run; <path> was not changed. The Operator checks the Login user's shell files on '<host>' (Operator-Guide.md, "Sudo password exposed", step 1)." The error never repeats the line the Host printed.
+  Example: a line in the Login user's `~/.bashrc` prints `upload /etc`: "ssh_put_sudo to example-host-2:/srv/app.conf failed: The upload step named a folder other than this call's ssh-secrets-mcp-up-<id>, so something in the Login user's shell files on 'example-host-2' may print lines of its own. sudo did not run; /srv/app.conf was not changed. The Operator checks the Login user's shell files on 'example-host-2' (Operator-Guide.md, "Sudo password exposed", step 1)."
+  - **And** the MCP server still removes the call's own upload folder, and the sentence "A copy of the file may be left on the Host, …" follows on its own line when that removal did not work.
+- The write step reads `<folder>/data` as the Login user, never as root: `/usr/sbin/chroot --userspec="$SUDO_UID:$SUDO_GID" / dd … iflag=nonblock`. Root keeps at most the size of the local file. The Login user controls the folder, its parent folders and every line the upload step prints. So a symlink, a named pipe (FIFO) or a device there opens only what the Login user can open. It never stalls the read, and it never fills the Host's `/tmp`.
+  Example: a line in the Login user's `~/.bashrc` replaces `data` with a symlink to `/etc/shadow`. The read is refused (Permission denied), and the call fails with the SHA-256 mismatch error: /srv/app.conf was not changed.
+- **Given** sudo sets no numeric `SUDO_UID` and `SUDO_GID`, or the Host has no `/usr/sbin/chroot` **Then** the write step fails without reading, with "Cannot tell which user ran sudo on the Host (SUDO_UID or SUDO_GID is not set), and ssh_put_sudo reads the upload as that user; <path> was not changed." or "The Host has no /usr/sbin/chroot (GNU coreutils), which ssh_put_sudo needs to read the upload as the Login user; <path> was not changed."
 
 ### Coverage gaps
 
