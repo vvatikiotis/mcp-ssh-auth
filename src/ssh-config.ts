@@ -59,7 +59,7 @@ export const identityFileBlocks = (files: ReadonlyArray<string>): string =>
     : `blocks in ${files.slice(0, -1).join(", ")} and ${files.at(-1) ?? ""} set`;
 
 /** `ssh -G` could not resolve the alias. */
-export class SshResolveError extends Data.TaggedError("SshResolveError")<{ readonly message: string; readonly cause?: unknown }> {}
+export class SshResolveError extends Data.TaggedError("SshResolveError")<{ readonly message: string; readonly cause: unknown }> {}
 
 /** The values `ssh -G` printed for `key`; `none` counts as unset. */
 const valueOf = (out: string, key: string): string | undefined => {
@@ -387,6 +387,7 @@ const blockSets = (
       if (depth === 0 && !scannedFileRead) {
         return yield* new SshResolveError({
           message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh's debug output has changed (it does not say it read ${file}), so the MCP server cannot know what ssh read. Report it, with the output of 'ssh -V'; meanwhile, copy the included blocks into ~/.ssh/config.`,
+          cause: undefined,
         });
       }
       const args = include.filter((arg) => !skipped(arg));
@@ -395,6 +396,7 @@ const blockSets = (
         if (reason !== undefined) {
           return yield* new SshResolveError({
             message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' holds ${reason}, which ssh may expand differently ${at}. Rewrite it as Operator-Guide.md, "\`Include\` lines", says.`,
+            cause: undefined,
           });
         }
       }
@@ -440,17 +442,20 @@ const blockSets = (
         if ("nonAscii" in named) {
           return yield* new SshResolveError({
             message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh may match the Include argument '${arg}' differently against ${named.nonAscii}, which holds a name outside ASCII ${at}. Rename or move the files there whose names are outside ASCII, even those the glob does not match.`,
+            cause: undefined,
           });
         }
         if ("folder" in named) {
           return yield* new SshResolveError({
             message: `Cannot tell which files ~/.ssh/config includes for '${alias}': the Include argument '${arg}' ${verb} the folder ${named.folder}, which ssh may read differently on another platform ${at}. Change the Include so that it names files only.`,
+            cause: undefined,
           });
         }
         const missed = named.paths.map((path) => resolve(path)).find((path) => !reported.has(path));
         if (missed !== undefined) {
           return yield* new SshResolveError({
             message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh did not report ${missed}, which exists ${at}. Run 'ssh -vvv -G ${alias}' and look for an 'Including file' line for it; if there is none, ssh's debug output has changed: report it.`,
+            cause: undefined,
           });
         }
       }

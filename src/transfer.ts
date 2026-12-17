@@ -196,21 +196,29 @@ exec cat -- "$f"
 const checkRemotePath = (path: string) =>
   path.startsWith("/")
     ? Effect.void
-    : Effect.fail(new ToolError({ message: `The remote path '${path}' must be absolute.` }));
+    : Effect.fail(new ToolError({ message: `The remote path '${path}' must be absolute.`, cause: undefined }));
 
 /** `ssh_put_sudo`'s `owner`: `user` or `user:group`, as names or numbers. */
 const checkOwner = (owner: string | undefined) =>
   owner === undefined || /^[A-Za-z0-9_][A-Za-z0-9_.-]*\$?(:[A-Za-z0-9_][A-Za-z0-9_.-]*\$?)?$/.test(owner)
     ? Effect.succeed(owner ?? DEFAULT_SUDO_OWNER)
     : Effect.fail(
-        new ToolError({ message: `owner must be 'user' or 'user:group', such as www-data:www-data; got '${owner}'. Nothing was written.` }),
+        new ToolError({
+          message: `owner must be 'user' or 'user:group', such as www-data:www-data; got '${owner}'. Nothing was written.`,
+          cause: undefined,
+        }),
       );
 
 /** A new file's mode: three or four octal digits. */
 const checkMode = (mode: string | undefined) =>
   mode === undefined || /^[0-7]{3,4}$/.test(mode)
     ? Effect.succeed(mode === undefined ? undefined : mode.padStart(4, "0"))
-    : Effect.fail(new ToolError({ message: `mode must be three or four octal digits, such as 0644; got '${mode}'. Nothing was written.` }));
+    : Effect.fail(
+        new ToolError({
+          message: `mode must be three or four octal digits, such as 0644; got '${mode}'. Nothing was written.`,
+          cause: undefined,
+        }),
+      );
 
 /** Why a local file is not a regular file that a transfer may use, if it is not. */
 const notRegular = (path: string, type: FileSystem.File.Type) => {
@@ -253,7 +261,7 @@ const readLocalFile = (path: string, tool: string) =>
       ),
     );
     const why = notRegular(path, info.type);
-    if (why) return yield* new ToolError({ message: why });
+    if (why) return yield* new ToolError({ message: why, cause: undefined });
     return yield* readOpened(path, tool);
   });
 
@@ -346,6 +354,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
   const vanishedError = (host: string) =>
     new ToolError({
       message: `The Connection to '${host}' vanished during the transfer, and ssh did not log in again. Call ssh_connect to open a new Connection.`,
+      cause: undefined,
     });
 
   /** The Connection a transfer uses, and for a `_sudo` tool the sudo password; fails as `ssh_run_sudo` does. */
@@ -409,18 +418,20 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         return yield* connections.withhold(host);
       }
       if (result.timedOut) {
-        return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone}` });
+        return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone}`, cause: undefined });
       }
       if (yield* connections.vanished(host, handle, result)) return yield* vanishedError(host);
       if (result.code !== 0) {
         return yield* new ToolError({
           message: `${tool} to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`}`,
+          cause: undefined,
         });
       }
       const printed = parsePutOutput(result.out);
       if (printed.checked !== hash) {
         return yield* new ToolError({
           message: `${tool} to ${where}: the Host did not confirm the SHA-256 ${hash}.${printed.backup ? ` Backup of the old file: ${printed.backup}.` : ""}`,
+          cause: undefined,
         });
       }
       return printed;
@@ -476,7 +487,10 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         return yield* Effect.gen(function* () {
           const up = yield* runScript(handle, uploadScript(upload), { input: data, timeoutMs: options.timeoutMs });
           if (up.timedOut) {
-            return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${remotePath} was not changed.` });
+            return yield* new ToolError({
+              message: `${tool} to ${where} timed out after ${seconds}. ${remotePath} was not changed.`,
+              cause: undefined,
+            });
           }
           if (yield* connections.vanished(host, handle, up)) return yield* vanishedError(host);
           // The last such line: the Login user's shell files may print before the script runs.
@@ -484,6 +498,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           if (up.code !== 0 || folder === undefined) {
             return yield* new ToolError({
               message: `${tool} to ${where} failed: ${sshReason(up.stderr) || `exit ${up.code ?? "unknown"}`} ${remotePath} was not changed.`,
+              cause: undefined,
             });
           }
           return yield* write(folder);
@@ -554,8 +569,8 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       );
       if (!info) return false;
       const why = notRegular(dest, info.type);
-      if (why) return yield* new ToolError({ message: why });
-      if (!overwrite) return yield* new ToolError({ message: existsMessage });
+      if (why) return yield* new ToolError({ message: why, cause: undefined });
+      if (!overwrite) return yield* new ToolError({ message: existsMessage, cause: undefined });
       return true;
     });
 
@@ -580,22 +595,26 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       if (password !== undefined && (result.stdout?.includes(Redacted.value(password)) ?? false)) {
         return yield* new ToolError({
           message: `Output withheld: ${where} contains the sudo password used in this call. The local file was not changed; the Connection to '${host}' stays open.`,
+          cause: undefined,
         });
       }
       if (result.stdoutOverLimit) {
         return yield* new ToolError({
           message: `${tool} from ${where} failed: the file grew past the ${megabytes(TRANSFER_MAX_BYTES)} limit during the download. The local file was not changed.`,
+          cause: undefined,
         });
       }
       if (result.timedOut) {
         return yield* new ToolError({
           message: `${tool} from ${where} timed out after ${seconds}. The local file was not changed.`,
+          cause: undefined,
         });
       }
       if (yield* connections.vanished(host, handle, result)) return yield* vanishedError(host);
       if (result.code !== 0) {
         return yield* new ToolError({
           message: `${tool} from ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`} The local file was not changed.`,
+          cause: undefined,
         });
       }
       return result.stdout ?? Buffer.alloc(0);
@@ -625,6 +644,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       if (again !== dest) {
         return yield* new ToolError({
           message: `REFUSED: local path '${localPath}' now resolves to ${again}, not ${dest}. The local file was not changed.`,
+          cause: undefined,
         });
       }
       const replaced = yield* checkDestination(dest, overwrite, createdDuringDownload(dest), "It was not changed.");

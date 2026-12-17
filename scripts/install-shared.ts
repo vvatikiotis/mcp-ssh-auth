@@ -63,7 +63,7 @@ export function parseJsonFile(file: string, text: string): Json {
 }
 
 /** The refusal for `file`, at `repo`/`file` a file this repository ships: names `problem` and how to restore the file. */
-function shippedRefusal(repo: string, file: string, problem: string, cause?: unknown): InstallError {
+function shippedRefusal(repo: string, file: string, problem: string, cause: unknown): InstallError {
   return new InstallError(
     `${join(repo, file)}: ${problem}. This repository ships that file, so this checkout is incomplete or changed. ` +
       `Restore it with "git -C ${repo} checkout -- ${file}" ("git -C ${repo} status" shows what else changed) and run this again.`,
@@ -98,8 +98,8 @@ export async function readShipped(repo: string, file: string): Promise<ShippedFi
 /** The JSON object in `file`, a shipped file (see `readShipped`); refuses when it cannot be read or is not one. */
 export async function readShippedObject(repo: string, file: string): Promise<JsonObject> {
   const json = parseJson((await readShipped(repo, file)).text);
-  if (json === undefined) throw shippedRefusal(repo, file, "not valid JSON");
-  if (!isObject(json)) throw shippedRefusal(repo, file, "not a JSON object");
+  if (json === undefined) throw shippedRefusal(repo, file, "not valid JSON", undefined);
+  if (!isObject(json)) throw shippedRefusal(repo, file, "not a JSON object", undefined);
   return json;
 }
 

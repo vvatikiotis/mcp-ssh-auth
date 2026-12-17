@@ -51,7 +51,7 @@ export class HttpError extends Data.TaggedError("HttpError")<{
   readonly message: string;
   readonly timedOut: boolean;
   readonly untrustedIssuer: boolean;
-  readonly cause?: unknown;
+  readonly cause: unknown;
 }> {}
 
 /** OpenSSL's verification errors for a certificate that no trusted CA signed. */
@@ -77,8 +77,10 @@ export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpErro
       clearTimeout(timer);
       resume(effect);
     };
-    const fail = (message: string, timedOut = false, untrustedIssuer = false, cause?: unknown) =>
-      settle(Effect.fail(new HttpError({ message, timedOut, untrustedIssuer, cause })));
+    const fail = (
+      message: string,
+      { timedOut, untrustedIssuer, cause }: { readonly timedOut: boolean; readonly untrustedIssuer: boolean; readonly cause: unknown },
+    ) => settle(Effect.fail(new HttpError({ message, timedOut, untrustedIssuer, cause })));
     const options = {
       socketPath: req.socketPath,
       method: req.method,
@@ -90,8 +92,10 @@ export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpErro
     const onResponse = (res: IncomingMessage) => {
       const body = new TailBuffer(KEPT_OUTPUT_BYTES);
       res.on("data", (chunk: Buffer) => body.push(chunk));
-      res.on("error", (e) => fail(e.message, false, false, e));
-      res.on("aborted", () => fail("the connection closed before the whole response arrived"));
+      res.on("error", (e) => fail(e.message, { timedOut: false, untrustedIssuer: false, cause: e }));
+      res.on("aborted", () =>
+        fail("the connection closed before the whole response arrived", { timedOut: false, untrustedIssuer: false, cause: undefined }),
+      );
       res.on("end", () =>
         settle(
           Effect.succeed({
@@ -121,16 +125,16 @@ export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpErro
         : httpRequest(options, onResponse);
     } catch (e) {
       // Node checks the headers when the request is made, and throws; its message names the header, not the value.
-      fail(e instanceof Error ? e.message : String(e), false, false, e);
+      fail(e instanceof Error ? e.message : String(e), { timedOut: false, untrustedIssuer: false, cause: e });
       return;
     }
     timer = setTimeout(() => {
-      fail(`no complete response within ${req.timeoutMs / 1000} s`, true);
+      fail(`no complete response within ${req.timeoutMs / 1000} s`, { timedOut: true, untrustedIssuer: false, cause: undefined });
       client.destroy();
     }, req.timeoutMs);
     client.on("error", (e) => {
-      if (isUntrustedIssuer(e)) fail(e.message.split(";")[0] ?? e.message, false, true, e);
-      else fail(e.message, false, false, e);
+      if (isUntrustedIssuer(e)) fail(e.message.split(";")[0] ?? e.message, { timedOut: false, untrustedIssuer: true, cause: e });
+      else fail(e.message, { timedOut: false, untrustedIssuer: false, cause: e });
     });
     client.end(req.body);
     return Effect.sync(() => {

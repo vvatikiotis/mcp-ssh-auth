@@ -177,18 +177,23 @@ export const makeApi = (options: ApiOptions): Api => {
   const blockedError = (name: string) =>
     new ToolError({
       message: `API profile '${name}' is blocked after a leaked Credential or Access token, until the MCP server restarts.`,
+      cause: undefined,
     });
 
   const profileOf = (name: string): Effect.Effect<ApiProfile, ToolError> =>
     Effect.suspend(() => {
-      if (options.profiles.sectionError !== undefined) return Effect.fail(new ToolError({ message: options.profiles.sectionError }));
+      if (options.profiles.sectionError !== undefined) {
+        return Effect.fail(new ToolError({ message: options.profiles.sectionError, cause: undefined }));
+      }
       const entry = options.profiles.byName.get(name);
       if (!entry) {
         const names = [...options.profiles.byName.keys()];
         const known = names.length === 0 ? "it has no API profiles" : `its API profiles: ${names.join(", ")}`;
-        return Effect.fail(new ToolError({ message: `API profile '${name}' is not in the config file (${known}). Nothing was sent.` }));
+        return Effect.fail(
+          new ToolError({ message: `API profile '${name}' is not in the config file (${known}). Nothing was sent.`, cause: undefined }),
+        );
       }
-      if (entry._tag === "Bad") return Effect.fail(new ToolError({ message: entry.message }));
+      if (entry._tag === "Bad") return Effect.fail(new ToolError({ message: entry.message, cause: undefined }));
       if (blocked.has(name)) return Effect.fail(blockedError(name));
       return Effect.succeed(entry.profile);
     });
@@ -204,6 +209,7 @@ export const makeApi = (options: ApiOptions): Api => {
       return Effect.fail(
         new ToolError({
           message: `${WITHHELD_MESSAGE} API profile '${profile.name}' is now blocked until the MCP server restarts; the Connection to '${profile.host}' stays open.`,
+          cause: undefined,
         }),
       );
     });
@@ -286,7 +292,10 @@ export const makeApi = (options: ApiOptions): Api => {
         const { statusLine, output, leaks } = readResponse(response, forms);
         if (leaks) return yield* withhold(profile);
         const shown = isBinary(response) ? "" : `\n${output.text}`;
-        return yield* new ToolError({ message: `The token request to API profile '${profile.name}' failed: ${statusLine}${shown}` });
+        return yield* new ToolError({
+          message: `The token request to API profile '${profile.name}' failed: ${statusLine}${shown}`,
+          cause: undefined,
+        });
       }
       const parsed = parseJson(response.body.toString("utf8"));
       const fields: Record<string, unknown> = isJsonObject(parsed) ? parsed : {};
@@ -294,6 +303,7 @@ export const makeApi = (options: ApiOptions): Api => {
       const unusable = (why: string) =>
         new ToolError({
           message: `The token endpoint of API profile '${profile.name}' answered HTTP ${response.status} ${why}; its response is not shown.`,
+          cause: undefined,
         });
       if (typeof token !== "string" || token === "" || /[^\x21-\x7e]/.test(token)) {
         return yield* unusable("without a usable access_token");
@@ -354,6 +364,7 @@ export const makeApi = (options: ApiOptions): Api => {
       if (!Object.values(authorization.headers).every(fitsHeader)) {
         return yield* new ToolError({
           message: `The Credential of API profile '${profile.name}' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent. The Operator checks the first line of pass entry ${auth.entry}.`,
+          cause: undefined,
         });
       }
       return yield* Effect.result(request(authorization.headers));
@@ -381,6 +392,7 @@ export const makeApi = (options: ApiOptions): Api => {
       if (isBinary(response)) {
         return yield* new ToolError({
           message: `${statusLine}: the response of API profile '${profile.name}' is binary; only text is returned. Use ssh_get to download files.`,
+          cause: undefined,
         });
       }
       return { text: `${statusLine}\n${output.text}`, isError: response.status >= 400 };
@@ -391,7 +403,7 @@ export const makeApi = (options: ApiOptions): Api => {
       const profile = yield* profileOf(name);
       const { baseUrl, auth } = profile;
       const checked = checkPath(profile, path);
-      if (!checked.ok) return yield* new ToolError({ message: `${checked.reason} Nothing was sent.` });
+      if (!checked.ok) return yield* new ToolError({ message: `${checked.reason} Nothing was sent.`, cause: undefined });
       const socketPath = yield* options.connections.forward(profile.host, profile.name, {
         host: baseUrl.hostname,
         port: portOf(baseUrl),
