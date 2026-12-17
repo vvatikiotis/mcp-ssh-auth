@@ -239,7 +239,7 @@ describe("a home folder the MCP server does not start in", () => {
 describe("Connections of an MCP server process that was killed", () => {
   let sshd: TestSshd;
   let dir: string;
-  let options: Omit<McpServerOptions, "env">;
+  let options: Omit<McpServerOptions, "env" | "warn">;
   beforeAll(async () => {
     sshd = await startSshd();
   });

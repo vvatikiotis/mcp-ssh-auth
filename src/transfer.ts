@@ -13,7 +13,7 @@ import { Effect, Redacted } from "effect";
 import { type Connections, type HostRequest, sshEnv, sshReason } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
-import { errorCode } from "./files.ts";
+import { cleanUp, errorCode } from "./files.ts";
 import { runProcess, type RunResult } from "./run-process.ts";
 import { shQuote, sudoCommand } from "./shell.ts";
 import { mustWithhold } from "./withheld.ts";
@@ -41,6 +41,8 @@ export interface TransfersOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly localPaths: LocalPathRules;
   readonly timeoutMs: number;
+  /** Writes one line to the MCP server's stderr, such as a clean-up that failed. */
+  readonly warn: (line: string) => void;
 }
 
 export interface PutRequest extends HostRequest {
@@ -496,7 +498,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
               cause: e,
             }),
         }),
-      (part) => Effect.promise(() => rm(part, { force: true })),
+      (part) => cleanUp(part, () => rm(part, { force: true }), options.warn),
     );
 
   /**

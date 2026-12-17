@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
@@ -208,6 +208,18 @@ describe("login rules", () => {
     expect(textOf(result)).toBe(
       `The pass store '${f.passStore}' cannot be read (EACCES), so the pass entry of 'example-host-4' as '${sshd.user}' cannot be looked up. The Operator makes it, and every folder in it, readable by this OS user. Not connecting.`,
     );
+    await expectNoConnection(f);
+  });
+
+  test("a temporary folder the askpass helper cannot be written to fails ssh_connect before the login", async () => {
+    const f = await start({
+      sshConfig: sshd.hostBlock("example-host-4", { identityFile: false }),
+      passEntries: [`example-host-4/${sshd.user}`],
+    });
+    vi.stubEnv("TMPDIR", join(f.dir, "missing"));
+    const result = await connect(f).finally(() => vi.unstubAllEnvs());
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("Could not write the askpass helper to a temporary folder: ENOENT. Nothing was opened.");
     await expectNoConnection(f);
   });
 
