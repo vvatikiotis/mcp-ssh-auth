@@ -99,6 +99,13 @@ const KEPT_NODE_MODULES: Readonly<Record<string, string>> = {
     "with a per-call CA list, and keeps only the tail of the body; `src/api.ts` checks header values with " +
     "`validateHeaderValue`.",
   "node:https": "As `node:http`: the HTTP client in `src/http-client.ts`.",
+  "node:child_process":
+    "Effect's `ChildProcess` sends SIGTERM to the process group when the child exits non-zero and again when its " +
+    "scope closes. On an interrupt it waits for the child to exit, so an abort would wait. When a group signal " +
+    "fails, it signals the leader alone and does not report it. `src/run-process.ts` signals the group only on a " +
+    "timeout or an abort, returns at once with a SIGKILL timer, and warns instead. `src/ssh-config.ts` runs " +
+    "`ssh -G` with `execFile`, whose timeout, output limit and error texts would have to be copied by hand.",
+  "node:stream": "The stream types of the child that `src/run-process.ts` starts.",
 };
 
 /** The module a `node-builtin-import` finding is about: the string literal its first label spans in the file's `text`. */
