@@ -585,7 +585,18 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### Tools and default approvals: a vanished Connection is confirmed with `ssh -O check`
+
+This replaces, in "Tools and default approvals", how the MCP server decides that a Connection vanished after ssh exits with 255. Today it counts the Connection as vanished when its control socket is gone, or when ssh's error output holds `Control socket connect(<control socket path>)`. The remote command's own error output reaches the same stream, so a command that prints that line and exits with 255 makes the MCP server forget a Connection that is still open. The rule for a control socket that exists but cannot be checked stays as it is.
+
+- **Given** ssh exits with 255 after a call on a Connection, and its control socket is gone **Then** the Connection vanished, as today.
+- **Given** ssh exits with 255 after a call on a Connection, and its control socket exists and can be checked **Then** the MCP server asks the master with `ssh -O check` on that control socket. It ignores any `Control socket connect` line in the call's output.
+  - **Given** `ssh -O check` exits with 0 **Then** the Connection is open, and the agent gets only the command's own result: its output, then `[exit 255]`. Nothing is added.
+    Example: `ssh_run` on example-host-2 with the command `echo 'Control socket connect(/tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56): Connection refused' >&2; exit 255` returns that line, then `[exit 255]`, as an error result, and `ssh_hosts` still reports the Connection open.
+  - **Given** `ssh -O check` exits with 255, and ssh's line is exactly `Control socket connect(<control socket path>): Connection refused` or `Control socket connect(<control socket path>): No such file or directory` **Then** the Connection vanished: the MCP server forgets it and removes its stale control socket and its forward sockets, and the call fails with the vanished error of its tool, as today.
+  - **Given** `ssh -O check` gives any other answer, or none within 10 s **Then** the call fails, saying the command may or may not have run, and the MCP server still counts the Connection as open. The error has no sentence on what to do next.
+    Example: "Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and ssh -O check on its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 failed: timed out after 10 s. The command may or may not have run."
+    In place of `timed out after 10 s`, the error gives ssh's line when `ssh -O check` answered.
 
 ### Coverage gaps
 
