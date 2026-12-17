@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, type FileSystem } from "effect";
 import type { AllowlistEntry, Config } from "./config.ts";
 import { findPassEntries, passCommandLine } from "./pass-store.ts";
 import { identityFileBlocks, resolveHost, type SshConfigOptions } from "./ssh-config.ts";
@@ -51,7 +51,7 @@ const loginWith = (alias: string, loginUser: string, entries: ReadonlyArray<stri
       }
     : { login_method: "keys then password" as const };
 
-const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<HostListing> =>
+const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<HostListing, never, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const base = { host: entry.alias };
     const tail = { sudo_allowed: entry.sudo, connection_open: options.isConnectionOpen(entry.alias) };
@@ -82,5 +82,8 @@ const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<H
   });
 
 /** The `ssh_hosts` result: one entry per Allowlist alias, in the order of the config file. */
-export const listHosts = (config: Config, options: HostsOptions): Effect.Effect<ReadonlyArray<HostListing>> =>
+export const listHosts = (
+  config: Config,
+  options: HostsOptions,
+): Effect.Effect<ReadonlyArray<HostListing>, never, FileSystem.FileSystem> =>
   Effect.forEach(config.hosts, (entry) => listHost(entry, options), { concurrency: 8 });

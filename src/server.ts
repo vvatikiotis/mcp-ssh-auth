@@ -8,7 +8,8 @@ import {
   ListToolsRequestSchema,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
-import { Effect, Result, Schema } from "effect";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import { Effect, type FileSystem, Result, Schema } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { API_TIMEOUT_MS, type Api, makeApi, WRITE_METHODS } from "./api.ts";
 import { type Config, loadConfig } from "./config.ts";
@@ -70,7 +71,7 @@ interface ToolContext {
 /** One of the MCP server's tools: its MCP listing and a handler that checks its arguments and runs it. */
 interface ToolSpec {
   readonly listing: Tool;
-  readonly run: (context: ToolContext, args: unknown) => Effect.Effect<ToolResult, ToolError>;
+  readonly run: (context: ToolContext, args: unknown) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
 }
 
 /** The Allowlist entry a call names, if `host` is in the Allowlist. */
@@ -182,7 +183,7 @@ const ApiWriteArgs = Schema.Struct({
 const tool = <S extends Schema.ConstraintDecoder<unknown>>(
   listing: Omit<Tool, "inputSchema">,
   args: S,
-  run: (context: ToolContext, args: S["Type"]) => Effect.Effect<ToolResult, ToolError>,
+  run: (context: ToolContext, args: S["Type"]) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>,
 ): ToolSpec => ({
   listing: { ...listing, inputSchema: inputSchema(args) },
   run: (context, raw) => decodeArgs(listing.name, args, raw).pipe(Effect.flatMap((decoded) => run(context, decoded))),
@@ -367,7 +368,9 @@ const errorResult = (message: string): CallToolResult => ({
  * tool call fails with that error; a config file problem is reported first.
  */
 export async function startMcpServer(options: McpServerOptions): Promise<McpServerHandle> {
-  const controlDirResult = await Effect.runPromise(Effect.result(makeControlDir(options.controlDir, options.env)));
+  const controlDirResult = await Effect.runPromise(
+    Effect.result(makeControlDir(options.controlDir, options.env)).pipe(Effect.provide(NodeFileSystem.layer)),
+  );
   const started = await Effect.runPromise(
     Effect.result(
       Effect.gen(function* () {
@@ -440,6 +443,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
     const result = await Effect.runPromise(
       tool.run(started.success, request.params.arguments).pipe(
         Effect.catchTag("ToolError", (e) => Effect.succeed<ToolResult>({ text: e.message, isError: true })),
+        Effect.provide(NodeFileSystem.layer),
       ),
       { signal: extra.signal },
     );
@@ -450,7 +454,9 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
     connect: (transport) => server.connect(transport),
     close: async () => {
       await server.close();
-      if (Result.isSuccess(started)) await Effect.runPromise(started.success.connections.closeAll());
+      if (Result.isSuccess(started)) {
+        await Effect.runPromise(started.success.connections.closeAll().pipe(Effect.provide(NodeFileSystem.layer)));
+      }
       if (Result.isSuccess(controlDirResult)) await Effect.runPromise(controlDirResult.success.remove());
     },
   };

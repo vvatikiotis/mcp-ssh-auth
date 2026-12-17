@@ -175,6 +175,9 @@ importers:
 
   .:
     dependencies:
+      '@effect/platform-node':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(zod@4.6.7)
@@ -185,9 +188,6 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
     devDependencies:
-      '@effect/platform-node':
-        specifier: 4.2.1
-        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
       '@effect/tsgo':
         specifier: 0.78.0
         version: 0.78.0

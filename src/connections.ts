@@ -1,13 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { Deferred, Effect, Redacted, Semaphore } from "effect";
+import { Deferred, Effect, FileSystem, Redacted, Semaphore } from "effect";
 import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
 import { type CredentialsOptions, passCommand, readEntry } from "./credentials.ts";
-import { cleanUp, codeOrMessage } from "./files.ts";
+import { cleanUp, codeOrMessage, nodeError } from "./files.ts";
 import { cutForAgent } from "./output.ts";
 import { findPassEntries, passCommandLine } from "./pass-store.ts";
 import { type RunResult, runProcess } from "./run-process.ts";
@@ -106,39 +105,39 @@ export interface Connections {
    * the idle time, or it vanished) is dropped from the record.
    */
   readonly isOpen: (alias: string) => boolean;
-  readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError>;
-  readonly run: (host: string, command: string, timeoutMs: number) => Effect.Effect<ToolResult, ToolError>;
+  readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
+  readonly run: (host: string, command: string, timeoutMs: number) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
   /**
    * Run a command through sudo, with the password from the Login user's `pass` entry on stdin. A result that
    * contains the password is withheld, and the Connection is closed.
    */
-  readonly runSudo: (request: RunSudoRequest) => Effect.Effect<ToolResult, ToolError>;
+  readonly runSudo: (request: RunSudoRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
   /**
    * For a `_sudo` tool, before it runs anything: fails if the Allowlist entry has `sudo: false`, if no Connection is
    * open, or if the Login user has no single `pass` entry; otherwise reads the sudo password.
    */
-  readonly sudo: (request: HostRequest) => Effect.Effect<SudoAccess, ToolError>;
+  readonly sudo: (request: HostRequest) => Effect.Effect<SudoAccess, ToolError, FileSystem.FileSystem>;
   /**
    * The output of sudo in a `_sudo` tool contained the sudo password: close the Connection and fail with the
    * "SUDO PASSWORD EXPOSED" error, carrying none of the output.
    */
-  readonly withhold: (host: string) => Effect.Effect<never, ToolError>;
+  readonly withhold: (host: string) => Effect.Effect<never, ToolError, FileSystem.FileSystem>;
   /**
    * The local Unix socket of the forward `key` on the open Connection to `host`, to `remote` as seen from the Host.
    * The first call for a key adds it to the master (`ssh -O forward`: no new login); later calls reuse it. It closes
    * with the Connection. Fails if no Connection is open, or the forward cannot be added.
    */
-  readonly forward: (host: string, key: string, remote: ForwardRemote) => Effect.Effect<string, ToolError>;
+  readonly forward: (host: string, key: string, remote: ForwardRemote) => Effect.Effect<string, ToolError, FileSystem.FileSystem>;
   /** The open Connection to `host`, for a tool that runs its own ssh commands on it; fails if none is open. */
   readonly requireOpen: (host: string) => Effect.Effect<ConnectionHandle, ToolError>;
   /**
    * After an ssh command on `host` ended: whether the Connection vanished (ssh exits with 255 when the master is
    * gone, after a direct login that the options refuse). If so, it is dropped from the record.
    */
-  readonly vanished: (host: string, handle: ConnectionHandle, result: RunResult) => Effect.Effect<boolean>;
-  readonly close: (host: string) => Effect.Effect<ToolResult>;
+  readonly vanished: (host: string, handle: ConnectionHandle, result: RunResult) => Effect.Effect<boolean, never, FileSystem.FileSystem>;
+  readonly close: (host: string) => Effect.Effect<ToolResult, never, FileSystem.FileSystem>;
   /** The MCP server is exiting: stop every login in progress, and close every Connection. Opens none after. */
-  readonly closeAll: () => Effect.Effect<void>;
+  readonly closeAll: () => Effect.Effect<void, never, FileSystem.FileSystem>;
 }
 
 export const sshEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, PATH: SAFE_PATH });
@@ -361,11 +360,14 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   };
 
   const forget = (alias: string) =>
-    Effect.promise(async () => {
+    Effect.gen(function* () {
       const connection = open.get(alias);
       open.delete(alias);
       if (connection) {
-        await rm(connection.handle.controlPath, { force: true });
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.remove(connection.handle.controlPath, { force: true }).pipe(
+          Effect.catchTag("PlatformError", (e) => Effect.die(nodeError(e))),
+        );
         removeForwards(connection);
       }
     });
@@ -386,7 +388,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (existsSync(handle.controlPath)) {
         yield* runProcess(SSH_BIN, exitArgs(handle), { env: sshEnv(options.ssh.env), timeoutMs: CONTROL_TIMEOUT_MS });
       }
-      yield* cleanUp(handle.controlPath, () => rm(handle.controlPath, { force: true }), options.warn);
+      yield* cleanUp(handle.controlPath, { recursive: false }, options.warn);
     });
 
   const stoppedError = (host: string) =>
@@ -451,7 +453,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
                     cause: e,
                   }),
               }),
-              ({ dir }) => cleanUp(dir, () => rm(dir, { recursive: true, force: true }), options.warn),
+              ({ dir }) => cleanUp(dir, { recursive: true }, options.warn),
             );
       const env = askpass && entry !== undefined ? { ...sshEnv(options.ssh.env), ...(yield* askpassEnv(askpass, tag, resolved, entry)) } : sshEnv(options.ssh.env);
       const clock = yield* Effect.acquireRelease(
@@ -686,7 +688,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           });
           if (yield* vanished(host, connection.handle, result)) return yield* vanishedError(host);
           if (result.code !== 0 || result.timedOut || !existsSync(socket)) {
-            yield* cleanUp(socket, () => rm(socket, { force: true }), options.warn);
+            yield* cleanUp(socket, { recursive: false }, options.warn);
             const why = result.timedOut ? "ssh -O forward timed out" : sshReason(result.stderr) || `ssh exited with ${result.code}`;
             return yield* new ToolError({
               message: `Could not add the forward to ${remote.host}:${remote.port} on the Connection to '${host}': ${why.replace(/\.$/, "")}. Nothing was sent.`,

@@ -3,10 +3,9 @@
  * `pass` runs with, and whether gpg-agent could ask for the gpg passphrase at all.
  */
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readdir, readFile, readlink, realpath, rename, rm, symlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { Data, Effect, Redacted } from "effect";
-import { isExecutableFile } from "./files.ts";
+import { Data, Effect, FileSystem, Redacted } from "effect";
+import { isExecutableFile, nodeError, realPath } from "./files.ts";
 import { passCommandLine } from "./pass-store.ts";
 import { runProcess } from "./run-process.ts";
 
@@ -57,34 +56,37 @@ const notFound = (name: string, key: string, folders: ReadonlyArray<string>) =>
 const TERMINAL_PINENTRIES = ["pinentry-tty", "pinentry-curses"];
 
 /** The last `pinentry-program` set in gpg-agent.conf, if any. */
-const configuredPinentry = async (conf: string) => {
-  const text = await readFile(conf, "utf8").catch(() => "");
-  let value: string | undefined;
-  for (const line of text.split("\n")) {
-    const match = /^\s*pinentry-program\s+(.+?)\s*$/.exec(line);
-    if (match) value = match[1];
-  }
-  return value;
-};
+const configuredPinentry = (conf: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const text = yield* fs.readFileString(conf).pipe(Effect.orElseSucceed(() => ""));
+    let value: string | undefined;
+    for (const line of text.split("\n")) {
+      const match = /^\s*pinentry-program\s+(.+?)\s*$/.exec(line);
+      if (match) value = match[1];
+    }
+    return value;
+  });
 
 /**
  * Why gpg-agent could not ask for the gpg passphrase, if it uses a terminal pinentry: the `pinentry-program`
  * in `~/.gnupg/gpg-agent.conf`, or else gpg-agent's default, `pinentry` next to `gpg`. Symlinks are followed,
  * so a `pinentry` that is `pinentry-curses` counts.
  */
-const terminalPinentry = async (home: string, gpg: string) => {
-  const conf = join(home, ".gnupg", "gpg-agent.conf");
-  const configured = await configuredPinentry(conf);
-  const program = configured ?? join(dirname(gpg), "pinentry");
-  if (configured === undefined && !isExecutableFile(program)) return undefined;
-  const resolved = await realpath(program).catch(() => program);
-  if (!TERMINAL_PINENTRIES.some((name) => basename(resolved).startsWith(name))) return undefined;
-  const where = configured === undefined ? "gpg-agent's default" : `set in ${conf}`;
-  return (
-    `gpg-agent uses a terminal pinentry (${program}, ${where}), which cannot ask for the gpg passphrase without a terminal. ` +
-    `A GUI pinentry is required: set pinentry-program to pinentry-mac in ${conf}.`
-  );
-};
+const terminalPinentry = (home: string, gpg: string) =>
+  Effect.gen(function* () {
+    const conf = join(home, ".gnupg", "gpg-agent.conf");
+    const configured = yield* configuredPinentry(conf);
+    const program = configured ?? join(dirname(gpg), "pinentry");
+    if (configured === undefined && !isExecutableFile(program)) return undefined;
+    const resolved = yield* realPath(program).pipe(Effect.orElseSucceed(() => program));
+    if (!TERMINAL_PINENTRIES.some((name) => basename(resolved).startsWith(name))) return undefined;
+    const where = configured === undefined ? "gpg-agent's default" : `set in ${conf}`;
+    return (
+      `gpg-agent uses a terminal pinentry (${program}, ${where}), which cannot ask for the gpg passphrase without a terminal. ` +
+      `A GUI pinentry is required: set pinentry-program to pinentry-mac in ${conf}.`
+    );
+  });
 
 /** A link that `linkGpg` is making, under its random name, before it is renamed into place. */
 const LINK_IN_PROGRESS = /^\.gpg2?-[0-9a-f]{16}$/;
@@ -95,26 +97,25 @@ const LINK_IN_PROGRESS = /^\.gpg2?-[0-9a-f]{16}$/;
  * that `pass` runs would run instead. Each link is made under a random name and renamed into place, so concurrent
  * reads never see a missing or half-made link, and never delete each other's.
  */
-const linkGpg = async (folder: string, gpg: string) => {
-  await mkdir(folder, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
-    if (e.code !== "EEXIST") throw e;
+const linkGpg = (folder: string, gpg: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(folder, { mode: 0o700 }).pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
+    yield* fs.chmod(folder, 0o700);
+    for (const name of yield* fs.readDirectory(folder)) {
+      if (name === "gpg" || name === "gpg2" || LINK_IN_PROGRESS.test(name)) continue;
+      yield* fs.remove(join(folder, name), { recursive: true, force: true });
+    }
+    for (const name of ["gpg", "gpg2"]) {
+      const link = join(folder, name);
+      if ((yield* fs.readLink(link).pipe(Effect.orElseSucceed(() => undefined))) === gpg) continue;
+      const temporary = join(folder, `.${name}-${randomBytes(8).toString("hex")}`);
+      yield* fs.symlink(gpg, temporary);
+      yield* fs.rename(temporary, link).pipe(
+        Effect.catchTag("PlatformError", (e) => fs.remove(temporary, { force: true }).pipe(Effect.andThen(Effect.fail(e)))),
+      );
+    }
   });
-  await chmod(folder, 0o700);
-  for (const name of await readdir(folder)) {
-    if (name === "gpg" || name === "gpg2" || LINK_IN_PROGRESS.test(name)) continue;
-    await rm(join(folder, name), { recursive: true, force: true });
-  }
-  for (const name of ["gpg", "gpg2"]) {
-    const link = join(folder, name);
-    if ((await readlink(link).catch(() => undefined)) === gpg) continue;
-    const temporary = join(folder, `.${name}-${randomBytes(8).toString("hex")}`);
-    await symlink(gpg, temporary);
-    await rename(temporary, link).catch(async (e) => {
-      await rm(temporary, { force: true });
-      throw e;
-    });
-  }
-};
 
 /**
  * How to run `pass`, or why no Credential can be read. `pass` runs with only HOME, the fixed PATH and
@@ -122,18 +123,20 @@ const linkGpg = async (folder: string, gpg: string) => {
  * private gpg folder, where both lead to the chosen gpg. Then come the folder of `gpg_path`, then that of `pass_path`
  * (each if set), then the search folders.
  */
-export const passCommand = (options: CredentialsOptions): Effect.Effect<PassCommand, CredentialError> =>
+export const passCommand = (options: CredentialsOptions): Effect.Effect<PassCommand, CredentialError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const pass = yield* Effect.sync(() => find("pass", options.passPath, options.searchFolders));
     if (pass === undefined) return yield* new CredentialError({ message: notFound("pass", "pass_path", options.searchFolders) });
     const gpg = yield* Effect.sync(() => find("gpg", options.gpgPath, options.searchFolders));
     if (gpg === undefined) return yield* new CredentialError({ message: notFound("gpg", "gpg_path", options.searchFolders) });
-    const pinentry = yield* Effect.promise(() => terminalPinentry(options.home, gpg));
+    const pinentry = yield* terminalPinentry(options.home, gpg);
     if (pinentry !== undefined) return yield* new CredentialError({ message: pinentry });
-    yield* Effect.tryPromise({
-      try: () => linkGpg(options.gpgFolder, gpg),
-      catch: (e) => new CredentialError({ message: `Cannot read Credentials: ${options.gpgFolder} cannot be set up: ${String(e)}`, cause: e }),
-    });
+    yield* linkGpg(options.gpgFolder, gpg).pipe(
+      Effect.mapError((e) => {
+        const cause = nodeError(e);
+        return new CredentialError({ message: `Cannot read Credentials: ${options.gpgFolder} cannot be set up: ${String(cause)}`, cause });
+      }),
+    );
     const configured = [options.gpgPath, options.passPath].flatMap((file) => (file === undefined ? [] : [dirname(file)]));
     const path = [...new Set([options.gpgFolder, ...configured, ...options.searchFolders])].join(":");
     return { pass, env: { HOME: options.home, PATH: path, PASSWORD_STORE_DIR: options.passStore } };
@@ -151,7 +154,7 @@ export const readEntry = (
   options: CredentialsOptions,
   entry: string,
   timeoutMs: number,
-): Effect.Effect<Redacted.Redacted<string>, CredentialError> =>
+): Effect.Effect<Redacted.Redacted<string>, CredentialError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const { pass, env } = yield* passCommand(options);
     const result = yield* runProcess(pass, ["show", "--", entry], { env, timeoutMs, stdoutLimit: ENTRY_MAX_BYTES });

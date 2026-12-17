@@ -33,15 +33,14 @@
     "effecttsgo(global-date)": 4,
     "effecttsgo(global-date-in-effect)": 2,
     "effecttsgo(global-timers)": 1,
-    "effecttsgo(node-builtin-import)": 4
+    "effecttsgo(node-builtin-import)": 3
   },
   "src/control-dir.ts": {
-    "effecttsgo(global-date)": 1,
     "effecttsgo(global-timers)": 2,
-    "effecttsgo(node-builtin-import)": 3
+    "effecttsgo(node-builtin-import)": 2
   },
   "src/credentials.ts": {
-    "effecttsgo(node-builtin-import)": 3
+    "effecttsgo(node-builtin-import)": 2
   },
   "src/files.ts": {
     "effecttsgo(node-builtin-import)": 2
@@ -51,7 +50,7 @@
     "effecttsgo(node-builtin-import)": 2
   },
   "src/local-paths.ts": {
-    "effecttsgo(node-builtin-import)": 2
+    "effecttsgo(node-builtin-import)": 1
   },
   "src/main.ts": {
     "effecttsgo(node-builtin-import)": 1
@@ -68,7 +67,7 @@
     "effecttsgo(node-builtin-import)": 1
   },
   "src/ssh-config.ts": {
-    "effecttsgo(node-builtin-import)": 3
+    "effecttsgo(node-builtin-import)": 2
   },
   "src/transfer.ts": {
     "effecttsgo(global-date)": 1,
