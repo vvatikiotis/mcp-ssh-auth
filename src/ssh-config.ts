@@ -57,7 +57,7 @@ export const identityFileBlocks = (files: ReadonlyArray<string>): string =>
     : `blocks in ${files.slice(0, -1).join(", ")} and ${files.at(-1) ?? ""} set`;
 
 /** `ssh -G` could not resolve the alias. */
-export class SshResolveError extends Data.TaggedError("SshResolveError")<{ readonly message: string }> {}
+export class SshResolveError extends Data.TaggedError("SshResolveError")<{ readonly message: string; readonly cause?: unknown }> {}
 
 /** The values `ssh -G` printed for `key`; `none` counts as unset. */
 const valueOf = (out: string, key: string): string | undefined => {
@@ -108,6 +108,7 @@ const sshG = (alias: string, options: SshConfigOptions) =>
           Effect.fail(
             new SshResolveError({
               message: `ssh -G cannot resolve '${alias}': ${reason || error.message} ('ssh -G ${alias}' shows the same error; Operator-Guide.md, "Error messages").`,
+              cause: error,
             }),
           ),
         );

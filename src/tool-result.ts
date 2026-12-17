@@ -2,7 +2,7 @@
 import { Data } from "effect";
 
 /** A tool call failed; the agent gets `message` as an error result. */
-export class ToolError extends Data.TaggedError("ToolError")<{ readonly message: string }> {}
+export class ToolError extends Data.TaggedError("ToolError")<{ readonly message: string; readonly cause?: unknown }> {}
 
 /** What a tool returns: the result text, and whether it is an error result. */
 export interface ToolResult {

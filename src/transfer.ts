@@ -252,7 +252,7 @@ const readLocalFile = (path: string, tool: string) =>
         await handle.close();
       }
     },
-    catch: (e) => new ToolError({ message: e instanceof Error ? e.message : String(e) }),
+    catch: (e) => new ToolError({ message: e instanceof Error ? e.message : String(e), cause: e }),
   });
 
 /** A backup folder name: the time, to the millisecond, in UTC. */
@@ -491,6 +491,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
                 errorCode(e) === "EEXIST"
                   ? createdDuringDownload(dest)
                   : `Writing the local file ${dest} failed: ${e instanceof Error ? e.message : String(e)}. It was not changed.`,
+              cause: e,
             }),
         }),
       (part) => Effect.promise(() => rm(part, { force: true })),

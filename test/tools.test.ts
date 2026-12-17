@@ -781,3 +781,20 @@ describe("control socket folder", () => {
   });
 });
 
+
+describe("error results", () => {
+  test("carry an error's message only, never what its cause holds", async () => {
+    const bin = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-ssh-g-"));
+    try {
+      // The debug line is left out of the message, but stays in the error ssh -G failed with: the cause.
+      const sshG = join(bin, "ssh-g");
+      await writeFile(sshG, "#!/bin/sh\necho 'debug1: password=cause-only-secret' >&2\necho 'no such host' >&2\nexit 255\n", { mode: 0o755 });
+      fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: false }\n", sshGBin: sshG });
+      const text = textOf(await fixture.callTool("ssh_connect", { host: "example-host-2", address: "192.0.2.10:22" }));
+      expect(text).toMatch(/^ssh -G cannot resolve 'example-host-2': no such host /);
+      expect(text).not.toContain("cause-only-secret");
+    } finally {
+      await rm(bin, { recursive: true, force: true });
+    }
+  });
+});

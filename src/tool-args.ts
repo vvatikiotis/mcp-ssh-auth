@@ -42,8 +42,8 @@ export const decodeArgs = <S extends Schema.ConstraintDecoder<unknown>>(tool: st
     Effect.mapError((e) => {
       const [issue] = formatIssue(e.issue).issues;
       const worded = issue === undefined ? undefined : rules.get(issue.message)?.(valueAt(args, issue.path ?? []));
-      if (worded !== undefined) return new ToolError({ message: worded });
-      return new ToolError({ message: `Invalid arguments for ${tool}: ${e.message.replace(/\n\s*/g, " ")}` });
+      if (worded !== undefined) return new ToolError({ message: worded, cause: e });
+      return new ToolError({ message: `Invalid arguments for ${tool}: ${e.message.replace(/\n\s*/g, " ")}`, cause: e });
     }),
   );
 

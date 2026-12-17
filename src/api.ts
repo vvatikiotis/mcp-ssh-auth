@@ -279,7 +279,7 @@ export const makeApi = (options: ApiOptions): Api => {
       );
       if (sent._tag === "Failure") {
         if (leaked(forms, [[sent.failure.message, false]])) return yield* withhold(profile);
-        return yield* new ToolError({ message: failureText(profile, "the token request", sent.failure) });
+        return yield* new ToolError({ message: failureText(profile, "the token request", sent.failure), cause: sent.failure });
       }
       const response = sent.success;
       if (response.status < 200 || response.status > 299) {
@@ -372,6 +372,7 @@ export const makeApi = (options: ApiOptions): Api => {
         const failure = failureText(profile, "the request", sent.failure);
         return yield* new ToolError({
           message: method === "GET" ? failure : `${failure.replace(/\.?$/, ".")} ${MAY_HAVE_APPLIED}`,
+          cause: sent.failure,
         });
       }
       const response = sent.success;
@@ -396,7 +397,7 @@ export const makeApi = (options: ApiOptions): Api => {
         port: portOf(baseUrl),
       });
       const credential = yield* readEntry(options.credentials, auth.entry, options.readTimeoutMs).pipe(
-        Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was sent.` })),
+        Effect.mapError((e) => new ToolError({ message: `${e.message} Nothing was sent.`, cause: e })),
       );
       const request: SendRequest = (headers) =>
         send(profile, socketPath, {

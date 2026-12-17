@@ -30,7 +30,7 @@ export interface ControlDir {
 }
 
 /** The control socket folder cannot be used. */
-export class ControlDirError extends Data.TaggedError("ControlDirError")<{ readonly message: string }> {}
+export class ControlDirError extends Data.TaggedError("ControlDirError")<{ readonly message: string; readonly cause?: unknown }> {}
 
 /**
  * 12 random bytes as 16 base64url characters. Short, so a socket path (subfolder, prefix and name) stays within the
@@ -193,7 +193,10 @@ export const makeControlDir = (path: string): Effect.Effect<ControlDir, ControlD
       catch: (e) =>
         e instanceof ControlDirError
           ? e
-          : new ControlDirError({ message: `Control socket folder ${path} cannot be set up: ${String(e)}. Fix that and restart the MCP server.` }),
+          : new ControlDirError({
+              message: `Control socket folder ${path} cannot be set up: ${String(e)}. Fix that and restart the MCP server.`,
+              cause: e,
+            }),
     });
     yield* cleanUpEnded(path, subfolder).pipe(Effect.catchCause(() => Effect.void));
     return {

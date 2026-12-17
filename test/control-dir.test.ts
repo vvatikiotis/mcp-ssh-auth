@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, utimes } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -55,6 +55,12 @@ describe("control socket folder", () => {
     expect(error.message).toBe(
       `Control socket folder ${path} is a symlink, not a folder; not using it. The Operator checks it with 'ls -ld ${path}', removes it, and restarts the MCP server, which then creates it.`,
     );
+  });
+
+  test("a folder that cannot be created fails, keeping the underlying error as cause", async () => {
+    await writeFile(join(base, "file"), "");
+    const error = await Effect.runPromise(Effect.flip(makeControlDir(join(base, "file", "control"))));
+    expect(error.cause).toMatchObject({ code: "ENOTDIR" });
   });
 
   test("socket names change each time the MCP server starts", async () => {
