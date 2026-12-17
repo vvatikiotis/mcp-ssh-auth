@@ -732,7 +732,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         );
       });
 
-      test("during the write through sudo, the Host's script removes the new file and its work folder", async () => {
+      test("during the write through sudo, the Host removes the new file, root's work folder and the upload folder", async () => {
         const { f } = await connected();
         const target = join(remote, "new.conf");
         await writeFile(join(f.workDir, "new.conf"), "new\n");
@@ -747,7 +747,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         // The slowed sha256sum wakes after 10 s; the script then cannot print its last line.
         await eventuallyWithin(20_000, () => {
           expect(sshd.exec(`ls -A ${remote}`)).toBe("");
-          expect(sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-put-' || true").trim()).toBe("");
+          expect(sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-' || true").trim()).toBe("");
         });
       }, 40_000);
 
