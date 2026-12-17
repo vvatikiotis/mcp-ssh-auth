@@ -110,7 +110,7 @@ stats() {
   case $3 in *[!0-7]*) return 1;; esac
   printf '%s %s %s\\n' "$1" "$2" "$3"
 }
-describe() { set -- $1; printf 'owner %s, group %s, mode %04d' "$1" "$2" "$3"; }
+describe() { set -f; set -- $1; set +f; printf 'owner %s, group %s, mode %04d' "$1" "$2" "$3"; }
 if [ -L "$t" ]; then fail "REFUSED: $t is a symlink to $(readlink -f -- "$t"). Give the real path."; fi
 if [ -d "$t" ]; then fail "$t is a directory. ${TAR_HINT}."; fi
 d=$(dirname -- "$t")

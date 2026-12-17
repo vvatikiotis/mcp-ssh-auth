@@ -175,6 +175,17 @@ describe("ssh_put", () => {
     expect(await readdir(remote)).toEqual([]);
   });
 
+  test("names an owner that looks like a file pattern as it is, not as the paths it matches on the Host", async () => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    const target = join(remote, "app.conf");
+    await writeFile(statPrintsFlag(), `${target}\n/* staff 644\n`);
+
+    const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+
+    expect(textOf(result)).toMatch(/\nNew file: owner \/\*, group staff, mode 0644\.$/);
+  });
+
   test("fails without writing when the Host's stat takes neither the GNU nor the BSD form", async () => {
     const f = await connected();
     await writeFile(join(f.workDir, "app.conf"), "new\n");
