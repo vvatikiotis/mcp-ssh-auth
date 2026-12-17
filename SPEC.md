@@ -397,6 +397,24 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - **Given** the output was truncated **Then** it is also withheld if it starts with a suffix of that Credential or Access token of at least 4 characters.
 - After a sudo leak the Connection is closed, unless only a file that `ssh_get_sudo` downloads holds the sudo password (see "Running commands with sudo"). After an API leak the API profile is blocked until the MCP server restarts (see "Responses").
 
+### A file or folder that exists but cannot be read
+
+- **Given** a file or folder that the MCP server reads, or resolves (links followed), is missing **Then** that keeps the meaning this spec gives it.
+  - **Given** it exists but cannot be read or resolved (for example its permissions refuse it, or a link loops) **Then** the call, or the check, fails, naming the path and the error code ("no error code" when the error has none).
+  - It never acts as if the file were missing or empty, and never falls back to a default.
+  - This is the rule the `pass` store already follows (see "Reading Credentials"), made the rule for every file; the cases below follow from it.
+- `Include` (see "Config file"):
+  - **Given** `~/.ssh/config` or a file it includes exists but cannot be read, or a plain `Include` path cannot be checked **Then** the check fails for that Host, naming the file and the error code.
+  - **Given** the folder an accepted glob is matched in cannot be read **Then** the glob matches no files and the check does not fail for it: ssh does the same (OpenSSH 10.2 reports that the glob "matched no files" and goes on), so it reads nothing there either.
+- `~/.gnupg/gpg-agent.conf` (see "Reading Credentials"): **Given** it exists but cannot be read **Then** reading an entry fails at once, naming the file and the error code; the MCP server never assumes gpg-agent's default pinentry instead. **Given** it is missing **Then** gpg-agent's default pinentry is checked. **Given** the pinentry to check exists but cannot be resolved **Then** reading an entry fails the same way.
+- Finding `pass` and `gpg` (see "Reading Credentials"): **Given** a candidate in a search folder, or `pass_path` or `gpg_path`, exists but cannot be checked **Then** the call, or the config file check, fails, naming the path and the error code; the search does not go on to the next folder.
+- Folders that file transfers never touch (see "Transferring files"): each is checked as written and with links resolved. **Given** one exists but cannot be resolved **Then** the transfer is refused, naming the folder and the error code. **Given** one is missing **Then** only the written form is checked: there is nothing to resolve.
+- The local file's folder in a file transfer: **Given** it does not exist **Then** the call fails: "The local folder <path> does not exist. File transfers do not create local folders: create it first." **Given** it exists but cannot be resolved **Then** the call fails: "The local folder <path> cannot be resolved: <code>."
+  Example: "The local folder /Users/example-user/project/out cannot be resolved: EACCES."
+- The working directory: **Given** it cannot be resolved (it was removed or renamed after the MCP server started, or a folder above it lost search permission) **Then** every file transfer fails: "The working directory <path> cannot be resolved: <code>."
+- The local file of `ssh_put` and `ssh_put_sudo`: **Given** it exists but cannot be checked **Then** the call fails without uploading, naming the file and the error code.
+- The local file of `ssh_get` and `ssh_get_sudo`: **Given** it exists but cannot be checked **Then** the call fails before downloading, naming the file and the error code.
+
 ### Harness setup
 
 The project ships settings for both harnesses; installing them is part of installing the MCP server. They are installed at user level (`~/.claude/settings.json`, and pi's global settings), never in a project, so they apply in every working directory.
@@ -498,18 +516,7 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-### A file or folder that exists but cannot be read
-
-- **Given** a file or folder that the MCP server reads, or resolves (links followed), is missing **Then** that keeps the meaning this spec gives it. **Given** it exists but cannot be read or resolved (for example its permissions refuse it, or a link loops) **Then** the call, or the check, fails, naming the path and the error code ("no error code" when the error has none). It never acts as if the file were missing or empty, and never falls back to a default. This is the rule the `pass` store already follows (see "Reading Credentials"), made the rule for every file; the cases below follow from it, and replace the outcomes noted.
-- `Include` (see "Config file"): **Given** `~/.ssh/config` or a file it includes exists but cannot be read, or a plain `Include` path cannot be checked **Then** the check fails for that Host, naming the file and the error code. Until now such a file was read as empty. **Given** the folder an accepted glob is matched in cannot be read **Then** the glob matches no files and the check does not fail for it: ssh does the same (OpenSSH 10.2 reports that the glob "matched no files" and goes on), so it reads nothing there either.
-- `~/.gnupg/gpg-agent.conf` (see "Reading Credentials"): **Given** it exists but cannot be read **Then** reading an entry fails at once, naming the file and the error code; the MCP server never assumes gpg-agent's default pinentry instead. **Given** it is missing **Then** gpg-agent's default pinentry is checked, as now. **Given** the pinentry to check exists but cannot be resolved **Then** reading an entry fails the same way; until now it was checked by its path as written.
-- Finding `pass` and `gpg` (see "Reading Credentials"): **Given** a candidate in a search folder, or `pass_path` or `gpg_path`, exists but cannot be checked **Then** the call, or the config file check, fails, naming the path and the error code. Until now it counted as not found, or as not executable, and the search went on to the next folder.
-- Folders that file transfers never touch (see "Transferring files"): each is checked as written and with links resolved. **Given** one exists but cannot be resolved **Then** the transfer is refused, naming the folder and the error code. Until now only the written form was checked. **Given** one is missing **Then** only the written form is checked, as now: there is nothing to resolve.
-- The local file's folder in a file transfer: **Given** it does not exist **Then** the call fails, as now: "The local folder <path> does not exist. File transfers do not create local folders: create it first." **Given** it exists but cannot be resolved **Then** the call fails: "The local folder <path> cannot be resolved: <code>." Until now that case also said "does not exist".
-  Example: "The local folder /Users/example-user/project/out cannot be resolved: EACCES."
-- The working directory: **Given** it cannot be resolved (it was removed or renamed after the MCP server started, or a folder above it lost search permission) **Then** every file transfer fails: "The working directory <path> cannot be resolved: <code>." Until now the path as written was used, which refused every local path as outside the working directory.
-- The local file of `ssh_put` and `ssh_put_sudo`: **Given** it exists but cannot be checked **Then** the call fails without uploading, naming the file and the error code. Until now it said the file does not exist.
-- The local file of `ssh_get` and `ssh_get_sudo`: **Given** it exists but cannot be checked **Then** the call fails before downloading, naming the file and the error code. Until now it counted as absent, and the write failed later.
+None.
 
 ### Coverage gaps
 
