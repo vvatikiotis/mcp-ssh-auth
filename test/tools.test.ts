@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import type { TestClock } from "effect/testing";
@@ -250,7 +250,7 @@ describe("ssh_hosts", () => {
     expect(exampleHost2).toMatchObject({ host: "example-host-2", login_user: "example-user", address: "192.0.2.10:22" });
   });
 
-  describe("when ssh -G fails and leaves only debug and version lines", () => {
+  describe("when ssh -G fails after printing its version and debug lines", () => {
     const sshVersionAndDebugLines = "OpenSSH_9.9p2, OpenSSL 3.5.0 1 Jul 2025\ndebug1: Reading configuration data /etc/ssh/ssh_config\ndebug3: kex names ok";
     const sshGPrintingVersionAndDebugThen = (script: string) =>
       fakeSshG(`printf '%s\\n' '${sshVersionAndDebugLines.split("\n").join("' '")}' >&2\n${script}`);
@@ -281,6 +281,16 @@ describe("ssh_hosts", () => {
       const hosts = hostsOf(fixture);
       await elapse(clock, 10_000);
       expect(await hosts).toEqual(failedWith("ssh -G timed out after 10 s"));
+    });
+
+    test("a run past the 10 s time limit gives the reason line ssh printed before it", async () => {
+      const clock = testClock();
+      const sshG = await sshGPrintingVersionAndDebugThen(`echo 'Match exec: waiting for the VPN' >&2\n: > "$0.printed"\nexec sleep 30`);
+      fixture = await startWith(sshG, clock);
+      const hosts = hostsOf(fixture);
+      await expect.poll(() => access(`${sshG}.printed`).then(() => true, () => false)).toBe(true);
+      await elapse(clock, 10_000);
+      expect(await hosts).toEqual(failedWith("Match exec: waiting for the VPN"));
     });
   });
 

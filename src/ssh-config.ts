@@ -103,29 +103,45 @@ const reasonOf = (stderr: string): string =>
     .filter((line) => !line.startsWith("Pseudo-terminal will not be allocated"))
     .join("; ");
 
-const failureOf = (error: ExecFileException): string => {
+const failureOf = (error: ExecFileException, timedOut: boolean): string => {
+  if (timedOut) return `ssh -G timed out after ${SSH_G_TIMEOUT_MS / 1000} s`;
   if (typeof error.signal === "string") return `ssh -G was stopped by ${error.signal}`;
   if (typeof error.code === "number") return `ssh -G exited with code ${error.code} and gave no reason`;
   return error.message;
 };
+
+interface SshGRun {
+  readonly error: ExecFileException | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+const runSshG = (alias: string, options: SshConfigOptions, stop: AbortSignal) =>
+  Effect.callback<SshGRun>((resume, signal) => {
+    const args = [...(options.file === undefined ? [] : ["-F", options.file]), "-vvv", "-G", "--", alias];
+    execFile(
+      options.sshGBin ?? SSH_BIN,
+      args,
+      { env: { ...options.env, PATH: SAFE_PATH }, signal: AbortSignal.any([signal, stop]) },
+      (error, stdout, stderr) => resume(Effect.succeed({ error, stdout, stderr })),
+    );
+  });
 
 /**
  * Run `ssh -G` for one alias. With `-vvv` ssh names each file it includes (`debug3: … Including file …`), with the
  * path as ssh expanded it: globs, `~`, paths relative to `~/.ssh`, tokens and environment variables.
  */
 const sshG = (alias: string, options: SshConfigOptions) =>
-  Effect.callback<SshGOutput, SshResolveError>((resume, signal) => {
-    const args = [...(options.file === undefined ? [] : ["-F", options.file]), "-vvv", "-G", "--", alias];
-    execFile(options.sshGBin ?? SSH_BIN, args, { env: { ...options.env, PATH: SAFE_PATH }, signal }, (error, stdout, stderr) => {
-      if (!error) return resume(Effect.succeed({ stdout, stderr }));
-      resume(Effect.fail(resolveError(alias, reasonOf(stderr) || failureOf(error), error)));
-    });
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: SSH_G_TIMEOUT_MS,
-      orElse: () => Effect.fail(resolveError(alias, `ssh -G timed out after ${SSH_G_TIMEOUT_MS / 1000} s`, undefined)),
-    }),
-  );
+  Effect.gen(function* () {
+    const timeLimit = new AbortController();
+    const killAtTimeLimit = Effect.sleep(SSH_G_TIMEOUT_MS).pipe(
+      Effect.andThen(Effect.sync(() => timeLimit.abort())),
+      Effect.andThen(Effect.never),
+    );
+    const { error, stdout, stderr } = yield* Effect.race(runSshG(alias, options, timeLimit.signal), killAtTimeLimit);
+    if (error === null) return { stdout, stderr } satisfies SshGOutput;
+    return yield* resolveError(alias, reasonOf(stderr) || failureOf(error, timeLimit.signal.aborted), error);
+  });
 
 /** One file that ssh included, from its debug output. */
 interface Inclusion {
