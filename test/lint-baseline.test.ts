@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { compare, countFindings, shrink } from "../scripts/lint.ts";
+import { compare, countFindings, processEnvFindings, shrink } from "../scripts/lint.ts";
 
 const rule = "typescript(no-non-null-assertion)";
 
@@ -28,5 +28,22 @@ describe("lint baseline", () => {
     const baseline = { "src/a.ts": { [rule]: 2 }, "src/b.ts": { [rule]: 1 } };
     const current = { "src/a.ts": { [rule]: 5 }, "src/new.ts": { [rule]: 1 } };
     expect(shrink(baseline, current)).toEqual({ "src/a.ts": { [rule]: 2 } });
+  });
+
+  test("process.env in src/ is a finding, spread, member access or bracketed", () => {
+    const text = [
+      "const env = { ...process.env, PATH: SAFE_PATH };",
+      "const home = process.env.HOME;",
+      'const user = process["env"]["USER"];',
+    ].join("\n");
+    expect(countFindings(processEnvFindings([{ filename: "src/connections.ts", text }]))).toEqual({
+      "src/connections.ts": { "lint(process-env-outside-main)": 3 },
+    });
+  });
+
+  test("process.env is no finding in src/main.ts, nor outside src/", () => {
+    const text = "const env = { ...process.env };";
+    const files = ["src/main.ts", "test/fixture.ts", "scripts/install-pi.ts"].map((filename) => ({ filename, text }));
+    expect(processEnvFindings(files)).toEqual([]);
   });
 });

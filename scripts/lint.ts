@@ -1,6 +1,6 @@
 /**
- * Lint with a shrink-only baseline: runs type-aware oxlint (`.oxlintrc.json`) and compares the findings, counted per
- * file and rule, with `lint-baseline.json`. CODING_STANDARDS.md says what the rules are for; the Effect correctness
+ * Lint with a shrink-only baseline: runs type-aware oxlint (`.oxlintrc.json`), adds its own check for `process.env`
+ * in `src/` (see `processEnvFindings`), and compares the findings, counted per file and rule, with `lint-baseline.json`. CODING_STANDARDS.md says what the rules are for; the Effect correctness
  * rules run in `pnpm typecheck` instead.
  *
  * Usage: node scripts/lint.ts [--update]. Fails when a file has more findings of a rule than its baseline allows,
@@ -43,6 +43,20 @@ export const countFindings = (diagnostics: ReadonlyArray<Diagnostic>): Counts =>
   }
   return counts;
 };
+
+/** `process.env` however it is reached: `process.env`, `process?.env` or `process["env"]`, spread or not. */
+const PROCESS_ENV = /\bprocess\s*(?:\??\.\s*env\b|\[\s*["'`]env["'`]\s*\])/g;
+
+/**
+ * The finding oxlint's `effecttsgo(process-env)` misses, such as a spread `...process.env`: one per `process.env` in
+ * `src/` outside `src/main.ts`, its owner. `files` are paths from the repo root, with their text.
+ */
+export const processEnvFindings = (files: ReadonlyArray<{ readonly filename: string; readonly text: string }>): Diagnostic[] =>
+  files.flatMap(({ filename, text }) =>
+    !filename.startsWith("src/") || filename === "src/main.ts"
+      ? []
+      : [...text.matchAll(PROCESS_ENV)].map(() => ({ filename, code: "lint(process-env-outside-main)" })),
+  );
 
 /** One line per file and rule whose count differs from `baseline`: `rose` above it, or `fell` below it. */
 export const compare = (current: Counts, baseline: Counts): { rose: string[]; fell: string[] } => {
@@ -89,17 +103,30 @@ const runOxlint = Effect.gen(function* () {
   );
   const report = yield* parseJson(output, "oxlint's report");
   if (!isDiagnostics(report)) return yield* new LintError({ message: `oxlint did not print its JSON report:\n${output}` });
-  return countFindings(report.diagnostics);
+  return report.diagnostics;
 });
+
+/** The `.ts` files of `src/`, as paths from the repo root `root`, with their text. */
+const readSrc = (root: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const names = yield* fs.readDirectory(path.join(root, "src"), { recursive: true });
+    return yield* Effect.forEach(
+      names.filter((name) => name.endsWith(".ts")).sort(),
+      (name) => Effect.map(fs.readFileString(path.join(root, "src", name)), (text) => ({ filename: path.join("src", name), text })),
+    );
+  });
 
 const main = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const args = yield* (yield* Stdio.Stdio).args;
-  const baselinePath = path.resolve(import.meta.dirname, "..", "lint-baseline.json");
+  const root = path.resolve(import.meta.dirname, "..");
+  const baselinePath = path.join(root, "lint-baseline.json");
   const baseline = yield* parseJson(yield* fs.readFileString(baselinePath), baselinePath);
   if (!isCounts(baseline)) return yield* new LintError({ message: `${baselinePath} is not a map of file to rule to count.` });
-  const current = yield* runOxlint;
+  const current = countFindings([...(yield* runOxlint), ...processEnvFindings(yield* readSrc(root))]);
   const { rose, fell } = compare(current, baseline);
   if (args.includes("--update")) {
     yield* fs.writeFileString(baselinePath, `${JSON.stringify(shrink(baseline, current), null, 2)}\n`);
