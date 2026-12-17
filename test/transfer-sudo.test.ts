@@ -282,18 +282,23 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(uploadsLeft()).toBe("");
     });
 
-    describe("when stat fails", () => {
+    describe("when stat does not give the owner, group and mode", () => {
       /**
        * While /run/sst-stat-fails names a path, one per line, `stat -c` fails for it, giving a reason on stderr as GNU
-       * stat does. Other forms run the real stat. Wrapped in place, as in "stopped half way".
+       * stat does. While /run/sst-stat-prints exists, `stat -c` exits 0 for the path on its first line, printing the rest
+       * of the file. Other forms run the real stat. Wrapped in place, as in "stopped half way".
        */
       const STAT_FAILS = "/run/sst-stat-fails";
+      const STAT_PRINTS = "/run/sst-stat-prints";
       beforeAll(() => {
         const wrapper = [
           "#!/bin/sh",
           "for a; do last=$a; done",
           `if [ "$1" = -c ] && [ -f ${STAT_FAILS} ] && grep -qxF -- "$last" ${STAT_FAILS}; then`,
           `  echo "stat: cannot stat '$last': Permission denied" >&2; exit 1`,
+          "fi",
+          `if [ "$1" = -c ] && [ -f ${STAT_PRINTS} ] && [ "$(head -n 1 ${STAT_PRINTS})" = "$last" ]; then`,
+          `  tail -n +2 ${STAT_PRINTS}; exit 0`,
           "fi",
           'exec /usr/bin/stat.real "$@"',
         ];
@@ -303,7 +308,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         sshd.exec("mv /usr/bin/stat.real /usr/bin/stat");
       });
       afterEach(() => {
-        sshd.exec(`rm -f ${STAT_FAILS}`);
+        sshd.exec(`rm -f ${STAT_FAILS} ${STAT_PRINTS}`);
       });
 
       test("a new file whose owner, group and mode cannot be read is removed, and the call fails with the reason stat gave, naming none", async () => {
@@ -326,6 +331,43 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
             `Cannot read the owner, group and mode of ${target}; removed the new file.`,
         );
         expect(sshd.exec(`ls -A ${remote}`)).toBe("");
+        expect(uploadsLeft()).toBe("");
+      });
+
+      const printed: ReadonlyArray<readonly [string, string]> = [
+        ["nothing", ""],
+        ["a mode that is not octal digits", "pwuser daemon rw-r--r--\n"],
+      ];
+
+      test.each(printed)("a new file is removed, and the call fails, when stat succeeds but prints %s", async (_, output) => {
+        const { f } = await connected();
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        const target = join(remote, "app.conf");
+        sshd.exec(`printf '%s\\n%s' ${shQuote(target)} ${shQuote(output)} > ${STAT_PRINTS}`);
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toBe(
+          `ssh_put_sudo to example-host-5:${target} failed: Cannot read the owner, group and mode of ${target}; removed the new file.`,
+        );
+        expect(sshd.exec(`ls -A ${remote}`)).toBe("");
+        expect(uploadsLeft()).toBe("");
+      });
+
+      test.each(printed)("an existing file is not written, and the call fails, when stat succeeds but prints %s", async (_, output) => {
+        const { f } = await connected();
+        const target = join(remote, "app.conf");
+        sshd.exec(`printf 'old\\n' > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        sshd.exec(`printf '%s\\n%s' ${shQuote(target)} ${shQuote(output)} > ${STAT_PRINTS}`);
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} failed: Cannot read the owner, group and mode of ${target}.`);
+        expect(remoteFile(target).contents).toBe("old\n");
+        expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
         expect(uploadsLeft()).toBe("");
       });
     });
