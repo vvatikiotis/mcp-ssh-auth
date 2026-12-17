@@ -95,31 +95,31 @@ export const remoteArgs = (handle: ConnectionHandle, command: string): string[] 
   command,
 ];
 
-/** `ssh -O exit`: tells the master to close. */
-export const exitArgs = (handle: ConnectionHandle): string[] => [...configArgs(handle), "-O", "exit", ...tail(handle)];
-
 /**
- * `ssh -O check`: asks the master whether it is running. `ControlMaster=no` keeps a `ControlMaster yes` or `ask` in
- * `~/.ssh/config` from making ssh skip the control socket and log in to the Host, and `NO_FALLBACK_LOGIN` stops any
- * login should one still be tried. `LogLevel=ERROR` keeps a `LogLevel QUIET` there from hiding ssh's line.
+ * What every `ssh -O` command needs. `ControlMaster=no` keeps a `ControlMaster yes` or `ask` in `~/.ssh/config` from
+ * making ssh skip the control socket and log in to the Host, and `NO_FALLBACK_LOGIN` stops any login should one still
+ * be tried. `LogLevel=ERROR` keeps a `LogLevel QUIET` there from hiding ssh's line.
  */
-export const checkArgs = (handle: ConnectionHandle): string[] => [
+const controlCommand = (handle: ConnectionHandle, command: string) => [
   ...configArgs(handle),
   ...options("ControlMaster=no", "LogLevel=ERROR"),
   ...NO_FALLBACK_LOGIN,
   "-O",
-  "check",
-  ...tail(handle),
+  command,
 ];
+
+/** `ssh -O exit`: tells the master to close. */
+export const exitArgs = (handle: ConnectionHandle): string[] => [...controlCommand(handle, "exit"), ...tail(handle)];
+
+/** `ssh -O check`: asks the master whether it is running. */
+export const checkArgs = (handle: ConnectionHandle): string[] => [...controlCommand(handle, "check"), ...tail(handle)];
 
 /**
  * `ssh -O forward`: the master adds a forward from the local Unix socket `socket` to `remoteHost:remotePort` as seen
  * from the Host. No new login. Nothing here may clear the forward, so no `ClearAllForwardings`.
  */
 export const forwardArgs = (handle: ConnectionHandle, socket: string, remoteHost: string, remotePort: number): string[] => [
-  ...configArgs(handle),
-  "-O",
-  "forward",
+  ...controlCommand(handle, "forward"),
   "-L",
   `${socket}:${remoteHost}:${remotePort}`,
   ...tail(handle),
