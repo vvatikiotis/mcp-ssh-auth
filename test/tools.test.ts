@@ -292,6 +292,26 @@ describe("ssh_hosts", () => {
       await elapse(clock, 10_000);
       expect(await hosts).toEqual(failedWith("Match exec: waiting for the VPN"));
     });
+
+    test("debug output past 1 MiB gives Node's message, which holds no output of ssh", async () => {
+      fixture = await startWith(await sshGPrintingVersionAndDebugThen("yes 'debug3: kex names ok' | head -c 1100000 >&2"), testClock());
+      expect(await hostsOf(fixture)).toEqual(failedWith("stderr maxBuffer length exceeded"));
+    });
+  });
+
+  test("an ssh -G that does not start gives Node's message, which holds no output of ssh", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-ssh-g-"));
+    fakeSshGFolders.push(folder);
+    const missingSsh = join(folder, "ssh");
+    fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: false }\n", sshGBin: missingSsh });
+    expect(await hostsOf(fixture)).toEqual([
+      {
+        host: "example-host-2",
+        sudo_allowed: false,
+        connection_open: false,
+        problem: `ssh -G cannot resolve 'example-host-2': spawn ${missingSsh} ENOENT ('ssh -G example-host-2' shows the same error; Operator-Guide.md, "Error messages").`,
+      },
+    ]);
   });
 
   test("an alias with no explicit User is reported in its entry; other entries still return", async () => {
