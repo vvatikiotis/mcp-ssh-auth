@@ -645,7 +645,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         sshd.exec(`rm -f ${SLOW}`);
 
         expect(textOf(result)).toBe(
-          `The Connection to 'example-host-5' vanished during the upload to a temporary folder, before ${target} was written: ${target} was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection. ${copyLeft(folder)}`,
+          `The Connection to 'example-host-5' vanished during the upload to a temporary folder, before ${target} was written: ${target} was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection.\n${copyLeft(folder)}`,
         );
         expect(remoteFile(target).contents).toBe("old\n");
       });
@@ -702,24 +702,33 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         }
 
         expect(textOf(result)).toBe(
-          `Cannot tell whether the Connection to 'example-host-5' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: Control socket connect(${socket}): Permission denied. The upload to a temporary folder may or may not have run; ${target} was not changed. ${copyLeft(folder)}`,
+          `Cannot tell whether the Connection to 'example-host-5' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: Control socket connect(${socket}): Permission denied. The upload to a temporary folder may or may not have run; ${target} was not changed.\n${copyLeft(folder)}`,
         );
       });
 
-      test("during the write through sudo, the error keeps its text and names the copy left", async () => {
+      test("during the write through sudo, the error says what the file may be, names both backups, and names root's copy, then the upload's, each on its own line", async () => {
         const { f } = await connected();
         const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
         await writeFile(join(f.workDir, "app.conf"), "new\n");
         // The SHA-256 check of the written file hangs: the upload step has ended by then.
         slow(`sha256sum ${target}`);
 
         const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
         await eventually(() => expect(sshd.exec(`cat ${target} 2>/dev/null || true`)).toBe("new\n"));
+        const folder = uploadFolder();
+        const id = folder.replace(/^ssh-secrets-mcp-up-/, "");
         await killMaster(f);
         const result = await call;
 
+        const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
         expect(textOf(result)).toBe(
-          `The Connection to 'example-host-5' vanished during the transfer, and ssh did not log in again. Call ssh_connect to open a new Connection. ${copyLeft(uploadFolder())}`,
+          `The Connection to 'example-host-5' vanished while ${target} was being written, and ssh did not log in again. ` +
+            `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
+            `If it existed before, its old content is in the backup /var/backups/ssh-secrets-mcp/${stamp}${target} ` +
+            `or /var/backups/ssh-secrets-mcp/${stamp}-temporary-${id}${target}. Call ssh_connect to open a new Connection.\n` +
+            `A copy of the file may be left on the Host, in a folder only root can read. Remove it with ssh_run_sudo: rm -rf -- /tmp/ssh-secrets-mcp-put-${id}\n` +
+            copyLeft(folder),
         );
       });
 

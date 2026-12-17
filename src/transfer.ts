@@ -250,11 +250,38 @@ trap - EXIT
 `;
 
 /**
- * What `ssh_put_sudo` adds when removing the Login user's upload folder `upload` (a shell word) did not work: the
- * Connection vanished, or `rm` failed or timed out.
+ * The sentence on a copy of the file that may be left on the Host in `folder` (a shell word): the Login user's (the
+ * work folder of `ssh_put`, the upload folder of `ssh_put_sudo`), or root's (the work folder of `ssh_put_sudo`).
  */
-const copyLeft = (upload: string) =>
-  `A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- ${upload}`;
+const copyLeft = (folder: string, owner: "login-user" | "root") =>
+  owner === "root"
+    ? `A copy of the file may be left on the Host, in a folder only root can read. Remove it with ssh_run_sudo: rm -rf -- ${folder}`
+    : `A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- ${folder}`;
+
+/**
+ * What `ssh_put`, and the write step of `ssh_put_sudo`, say when the Connection vanished, or may have, during the
+ * write: `outcome`, what the file may be and where its old content is; `vanished`, the whole error; `copy`, the
+ * sentence on the work folder. Every path is built here, never taken from the Host's output.
+ */
+const writeVanished = (o: {
+  readonly host: string;
+  readonly path: string;
+  readonly hash: string;
+  readonly root: string;
+  readonly stamp: string;
+  readonly id: string;
+  readonly work: string;
+  readonly throughSudo: boolean;
+}) => {
+  const outcome =
+    `${o.path} may be unchanged, fully written (SHA-256 ${o.hash}), or partly written. ` +
+    `If it existed before, its old content is in the backup ${o.root}/${o.stamp}${o.path} or ${o.root}/${o.stamp}-temporary-${o.id}${o.path}.`;
+  return {
+    outcome,
+    vanished: `The Connection to '${o.host}' vanished while ${o.path} was being written, and ssh did not log in again. ${outcome} Call ssh_connect to open a new Connection.`,
+    copy: copyLeft(o.work, o.throughSudo ? "root" : "login-user"),
+  };
+};
 
 /**
  * After a timeout or abort: stop the `ssh_put` script if it still runs, then `undo` unless it was done. Prints what it
@@ -554,9 +581,10 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     readonly undone: string | undefined;
     readonly printed: PutOutput;
     readonly note: BackupNote | undefined;
+    readonly vanish: ReturnType<typeof writeVanished>;
   }) =>
     Effect.gen(function* () {
-      const { tool, host, where, handle, password, hash, result, undone, printed, note } = o;
+      const { tool, host, where, handle, password, hash, result, undone, printed, note, vanish } = o;
       if (
         password !== undefined &&
         (mustWithhold(result.out, password, result.outTruncated) || (undone !== undefined && mustWithhold(undone, password, false)))
@@ -566,7 +594,10 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       if (result.timedOut) {
         return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone}`, cause: undefined });
       }
-      if (yield* connections.vanished(host, handle, result, COMMAND_OUTCOME_UNKNOWN)) return yield* vanishedError(host);
+      const gone = yield* connections
+        .vanished(host, handle, result, vanish.outcome)
+        .pipe(Effect.mapError((e) => new ToolError({ message: `${e.message}\n${vanish.copy}`, cause: e.cause })));
+      if (gone) return yield* new ToolError({ message: `${vanish.vanished}\n${vanish.copy}`, cause: undefined });
       if (result.code !== 0) {
         return yield* new ToolError({
           message: `${tool} to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`}`,
@@ -601,8 +632,20 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       const { handle } = connection;
       const hash = sha256(data);
       const id = yield* randomText(8, "hex");
-      const work = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-${id}`;
+      // Through sudo, `env -i` clears TMPDIR: root's script would use /tmp anyway.
+      const work = sudo ? `/tmp/ssh-secrets-mcp-put-${id}` : `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-${id}`;
       const where = `${host}:${remotePath}`;
+      const stamp = timestamp(connection.openedAt);
+      const vanish = writeVanished({
+        host,
+        path: remotePath,
+        hash,
+        root: (sudo ? SUDO_BACKUPS : USER_BACKUPS).shown,
+        stamp,
+        id,
+        work,
+        throughSudo: sudo !== undefined,
+      });
       const deadline = (yield* Clock.currentTimeMillis) + options.timeoutMs;
       const newFileArgs = [mode !== undefined ? "mode" : "", sudo?.owner !== undefined ? "owner" : ""]
         .filter((name) => name !== "")
@@ -618,7 +661,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             newFileArgs,
             mode: newMode,
             sudo: owner !== undefined && upload !== undefined ? { owner, upload } : undefined,
-            stamp: timestamp(connection.openedAt),
+            stamp,
             recorded: recorded !== undefined,
             id,
             work,
@@ -642,7 +685,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           const printed = parsePutOutput(result.out);
           const note = backupNote(printed, recorded);
           const first = note === undefined ? undefined : firstBackupOf(note);
-          const report = yield* checkPutResult({ tool, host, where, handle, password, hash, result, undone, printed, note }).pipe(
+          const report = yield* checkPutResult({ tool, host, where, handle, password, hash, result, undone, printed, note, vanish }).pipe(
             Effect.onExit((exit) =>
               first === undefined || (first._tag === "Created" && exit._tag === "Failure") ? Effect.void : record(first),
             ),
@@ -695,10 +738,10 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           );
           const finished = written.pipe(Effect.flatMap((w) => finish(w, upload)));
           if (removed) return yield* finished;
-          const left = copyLeft(folder);
+          const left = copyLeft(folder, "login-user");
           return yield* finished.pipe(
             Effect.map(({ text }) => ({ text: `${text}\n${left}` })),
-            Effect.mapError((e) => new ToolError({ message: `${e.message} ${left}`, cause: e.cause })),
+            Effect.mapError((e) => new ToolError({ message: `${e.message}\n${left}`, cause: e.cause })),
           );
         });
 

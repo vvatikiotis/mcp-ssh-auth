@@ -1047,6 +1047,71 @@ describe("ssh_put keeps one backup folder for each Connection", () => {
     noScriptLeft();
   }, 40_000);
 
+  /** The private work folder of the only ssh_put on the Host, and the random part of its name. */
+  const workFolder = async () => {
+    const [work] = await readdir(hostTmp);
+    return { work: join(hostTmp, work ?? ""), id: work?.replace(/^ssh-secrets-mcp-put-/, "") ?? "" };
+  };
+
+  /** What the error of an ssh_put of "new\n" to `target` says the file may be, and where its old content is. */
+  const writeOutcome = (target: string, id: string) =>
+    `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
+    `If it existed before, its old content is in the backup ~/.ssh-secrets-mcp-backups/${FIRST_FOLDER}${target} ` +
+    `or ~/.ssh-secrets-mcp-backups/${FIRST_FOLDER}-temporary-${id}${target}.`;
+
+  /** The sentence on the copy that ssh_put `id` may leave on the Host. */
+  const copyLeft = (id: string) =>
+    `A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "\${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-${id}`;
+
+  test("when the Connection vanishes during the write, the error says what the file may be, names both backups, and names the copy on its own line", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    await slow("sha256sum", target);
+
+    const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+    await eventually(async () => expect(await readFile(target, "utf8")).toBe("new\n"));
+    const { id } = await workFolder();
+    await killMaster(f);
+    const result = await call;
+    await wakeSlowed();
+    await eventually(async () => noScriptLeft());
+
+    expect(textOf(result)).toBe(
+      `The Connection to 'example-host-4' vanished while ${target} was being written, and ssh did not log in again. ${writeOutcome(target, id)} ` +
+        `Call ssh_connect to open a new Connection.\n${copyLeft(id)}`,
+    );
+  });
+
+  // The test changes the mode of the control socket, which root ignores.
+  test.skipIf(runsAsRoot)("when the MCP server cannot tell whether the Connection vanished during the write, the error says what the file may be", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    await slow("sha256sum", target);
+    const socket = join(f.socketDir, (await f.sockets())[0] ?? "");
+
+    const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+    await eventually(async () => expect(await readFile(target, "utf8")).toBe("new\n"));
+    const { work, id } = await workFolder();
+    // ssh -O check is refused the socket, and the write's ssh exits with 255 when its process group on the Host is killed.
+    await chmod(socket, 0o000);
+    let result;
+    try {
+      process.kill(-Number((await readFile(join(work, "pid"), "utf8")).trim()), "SIGKILL");
+      result = await call;
+    } finally {
+      await chmod(socket, 0o600);
+    }
+
+    expect(textOf(result)).toBe(
+      `Cannot tell whether the Connection to 'example-host-4' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: ` +
+        `Control socket connect(${socket}): Permission denied. ${writeOutcome(target, id)}\n${copyLeft(id)}`,
+    );
+  });
+
   test("a second upload of a file the Connection created keeps no backup", async () => {
     const f = await connected();
     const target = join(remote, "app.conf");
