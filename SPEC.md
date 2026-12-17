@@ -314,6 +314,8 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
   An existing file is named in the same words: "Backup of the old file: <path>. The file kept its owner <user>, group <group>, mode <mode>."
   - **Given** `ssh_put` or `ssh_put_sudo` has written a new file **When** the owner, group and mode of that file cannot be read on the Host **Then** the new file is removed and the call fails: "Cannot read the owner, group and mode of <path>; removed the new file."
   - The result never names an owner, group or mode that was not read from the file: no default, and no value taken from the call's arguments.
+  - **Given** the owner, group and mode of the remote file, existing or new, cannot be read **Then** the error gives the reason that `stat` gave on the Host, and no other `stat` output.
+    Example: "ssh_put to example-host-2:/srv/app.conf failed: stat: cannot stat '/srv/app.conf': Permission denied" followed by "Cannot read the owner, group and mode of /srv/app.conf; removed the new file."
 - An existing file keeps its owner, group and mode. **Given** `mode` or `owner` is passed for an existing file **Then** the call fails without writing, naming the file's current owner, group and mode.
 - `ssh_get` and `ssh_get_sudo`: refuse an existing local file unless `overwrite: true`; a failed download leaves the local file unchanged. With `overwrite: true` the download replaces the local file with a new one and never writes into the old one, so other hard links to the old file keep their content. A downloaded file gets mode `0600`, also when it replaces one.
   - **Given** no local file existed when the call began, `overwrite` is not set, and one was created at that path before the download was written **Then** the call fails, leaving that file as it is: "The local file <path> was created during the download; it was not replaced. Set overwrite: true to replace it."
@@ -530,11 +532,7 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-### Transferring files: the reason the owner, group and mode cannot be read
-
-- **Given** `ssh_put` or `ssh_put_sudo` cannot read the owner, group and mode of the remote file, existing or new **Then** the error gives the reason that `stat` gave on the Host, and no other `stat` output.
-  Example: "ssh_put to example-host-2:/srv/app.conf failed: stat: cannot stat '/srv/app.conf': Permission denied" followed by "Cannot read the owner, group and mode of /srv/app.conf; removed the new file."
-  - This replaces the current behavior on a Host with GNU `stat`, where the reason is dropped and the error shows instead a `stat` line about a file named "%Su %Sg %Lp" (see "Transferring files").
+None.
 
 ### Coverage gaps
 
