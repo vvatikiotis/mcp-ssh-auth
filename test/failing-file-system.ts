@@ -10,7 +10,7 @@ import { Effect, FileSystem, Layer, PlatformError } from "effect";
 export type FailingMethod = "access" | "lstat" | "readDirectoryEntries" | "remove";
 
 /** The error codes a test can give, with the `PlatformError` reason Node's `FileSystem` gives each. */
-const REASONS = { EACCES: "PermissionDenied", EPERM: "PermissionDenied", EBUSY: "Busy", ELOOP: "BadResource" } as const;
+const REASONS = { EACCES: "PermissionDenied", EPERM: "PermissionDenied", EBUSY: "Busy", ENOENT: "NotFound" } as const;
 export type FailingCode = keyof typeof REASONS;
 
 /** The `PlatformError` Node's `FileSystem` fails with when the system call `syscall` on `path` fails with `code`. */

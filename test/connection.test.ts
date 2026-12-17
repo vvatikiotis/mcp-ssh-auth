@@ -579,25 +579,29 @@ describe("a control socket that exists but cannot be checked", () => {
   test("a call on the Connection fails, naming the socket and the code; the Connection stays recorded and usable once the check passes", async () => {
     let failing = "";
     const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "access" && p === failing ? "EACCES" : undefined)) });
-    await connect(f);
-    const socket = await controlSocket(f);
-    failing = socket;
-    const expected = `Cannot tell whether the Connection to 'example-host-4' is still open: its control socket ${socket} cannot be checked: EACCES. Nothing was done on 'example-host-4'. ${fix(f)}`;
+    try {
+      await connect(f);
+      const socket = await controlSocket(f);
+      failing = socket;
+      const expected = `Cannot tell whether the Connection to 'example-host-4' is still open: its control socket ${socket} cannot be checked: EACCES. Nothing was done on 'example-host-4'. ${fix(f)}`;
 
-    const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" });
-    expect(ran.isError).toBe(true);
-    expect(textOf(ran)).toBe(expected);
-    // ssh_connect opens no second master, and ssh_close does not drop the Connection while it may be open.
-    expect(textOf(await connect(f))).toBe(expected);
-    const closed = await f.callTool("ssh_close", { host: "example-host-4" });
-    expect(closed.isError).toBe(true);
-    expect(textOf(closed)).toBe(expected);
-    expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
-    expect(masterAnswers(socket)).toBe(true);
-    expect(await f.sockets()).toHaveLength(1);
+      const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" });
+      expect(ran.isError).toBe(true);
+      expect(textOf(ran)).toBe(expected);
+      // ssh_connect opens no second master, and ssh_close does not drop the Connection while it may be open.
+      expect(textOf(await connect(f))).toBe(expected);
+      const closed = await f.callTool("ssh_close", { host: "example-host-4" });
+      expect(closed.isError).toBe(true);
+      expect(textOf(closed)).toBe(expected);
+      expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
+      expect(masterAnswers(socket)).toBe(true);
+      expect(await f.sockets()).toHaveLength(1);
 
-    failing = "";
-    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
+      failing = "";
+      expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
+    } finally {
+      spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
+    }
   });
 
   test("ssh exiting with 255 while the socket cannot be checked fails the call, not as a vanished Connection", async () => {
@@ -607,44 +611,56 @@ describe("a control socket that exists but cannot be checked", () => {
     const f = await start({
       fileSystem: failingFileSystem((method, p) => (method === "access" && p === socket && marker !== "" && existsSync(marker) ? "EACCES" : undefined)),
     });
-    await connect(f);
-    socket = await controlSocket(f);
-    marker = join(f.dir, "ran");
-    const ran = await f.callTool("ssh_run", { host: "example-host-4", command: `touch ${marker}; exit 255` });
-    expect(ran.isError).toBe(true);
-    expect(textOf(ran)).toBe(
-      `Cannot tell whether the Connection to 'example-host-4' vanished: ssh exited with 255, and its control socket ${socket} cannot be checked: EACCES. The command may or may not have run. ${fix(f)}`,
-    );
-    expect(masterAnswers(socket)).toBe(true);
+    try {
+      await connect(f);
+      socket = await controlSocket(f);
+      marker = join(f.dir, "ran");
+      const ran = await f.callTool("ssh_run", { host: "example-host-4", command: `touch ${marker}; exit 255` });
+      expect(ran.isError).toBe(true);
+      expect(textOf(ran)).toBe(
+        `Cannot tell whether the Connection to 'example-host-4' vanished: ssh exited with 255, and its control socket ${socket} cannot be checked: EACCES. The command may or may not have run. ${fix(f)}`,
+      );
+      expect(masterAnswers(socket)).toBe(true);
 
-    await rm(marker);
-    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
+      await rm(marker);
+      expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
+    } finally {
+      spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
+    }
   });
 
   test("a new master whose socket cannot be checked is not recorded, is told to exit, and the clean-up writes one line", async () => {
     const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "access" && basename(p).startsWith("ctl-") ? "EACCES" : undefined)) });
-    const connected = await connect(f);
-    expect(connected.isError).toBe(true);
-    const socket = /control socket (\S+) of the new Connection/.exec(textOf(connected))?.[1] ?? "";
-    expect(dirname(socket)).toBe(f.socketDir);
-    expect(textOf(connected)).toBe(
-      `Login to 'example-host-4' as '${sshd.user}' succeeded, but the control socket ${socket} of the new Connection cannot be checked: EACCES. Not connected: the MCP server told the new master to exit. ${fix(f)}`,
-    );
-    expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
-    noMasterRuns(f);
-    await expectNoConnection(f);
+    try {
+      const connected = await connect(f);
+      expect(connected.isError).toBe(true);
+      const socket = /control socket (\S+) of the new Connection/.exec(textOf(connected))?.[1] ?? "";
+      expect(dirname(socket)).toBe(f.socketDir);
+      expect(textOf(connected)).toBe(
+        `Login to 'example-host-4' as '${sshd.user}' succeeded, but the control socket ${socket} of the new Connection cannot be checked: EACCES. Not connected: the MCP server told the new master to exit. ${fix(f)}`,
+      );
+      expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
+      noMasterRuns(f);
+      await expectNoConnection(f);
+    } finally {
+      spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
+    }
   });
 
   test("when the MCP server exits, a master whose socket cannot be checked is still told to exit, and one line is written", async () => {
     let failing = "";
     const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "access" && p === failing ? "EACCES" : undefined)) });
-    await connect(f);
-    const socket = await controlSocket(f);
-    failing = socket;
-    fixture = undefined;
-    await f.close();
-    expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
-    noMasterRuns(f);
+    try {
+      await connect(f);
+      const socket = await controlSocket(f);
+      failing = socket;
+      fixture = undefined;
+      await f.close();
+      expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
+      noMasterRuns(f);
+    } finally {
+      spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
+    }
   });
 });
 

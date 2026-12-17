@@ -6,11 +6,11 @@
 import { spawnSync } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { basename, dirname, join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { sudoCommand } from "../src/shell.ts";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
-import { failingFileSystem } from "./failing-file-system.ts";
+import { type FailingCode, failingFileSystem } from "./failing-file-system.ts";
 import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startPassStore, type TestPassStore } from "./pass-store.ts";
 
@@ -298,23 +298,47 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       await expectClosed(f);
     });
 
-    test("a Connection whose control socket cannot be checked is still closed, and the clean-up writes one line", async () => {
-      let checkFails = false;
-      const fileSystem = failingFileSystem((method, p) => (checkFails && method === "access" && basename(p).startsWith("ctl-") ? "EACCES" : undefined));
+    /**
+     * A fixture whose check of the control socket fails with `code` once the sudo password was read: the fake pass
+     * then writes its runs file. Checks before that, such as whether the Connection is open, pass.
+     */
+    const startFailingAfterRead = async (code: FailingCode) => {
+      let runs = "";
+      const readDone = () => runs !== "" && spawnSync("/usr/bin/test", ["-e", runs]).status === 0;
+      const fileSystem = failingFileSystem((method, p) => (method === "access" && basename(p).startsWith("ctl-") && readDone() ? code : undefined));
       const { f, pass } = await start({ fileSystem });
       await connect(f);
       const socket = join(f.socketDir, (await f.sockets())[0] ?? "");
-      const readsBefore = (await pass.runs()).length;
-      // The socket can be checked until the sudo password is read, after the check that the Connection is open; the
-      // command then runs for a second before the leak is found.
-      const leaked = sudo(f, `echo ${PWUSER_PASSWORD}; sleep 1`);
-      await vi.waitFor(async () => expect((await pass.runs()).length).toBeGreaterThan(readsBefore), { timeout: 5_000, interval: 20 });
-      checkFails = true;
-      expect(textOf(await leaked)).toBe(EXPOSED);
-      expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
-      expect(spawnSync("pgrep", ["-f", f.controlDir], { encoding: "utf8" }).stdout).toBe("");
-      checkFails = false;
-      await expectClosed(f);
+      runs = join(dirname(pass.path), "runs");
+      await rm(runs, { force: true });
+      return { f, socket };
+    };
+
+    const noMasterRuns = (f: Fixture) => expect(spawnSync("pgrep", ["-f", f.controlDir], { encoding: "utf8" }).stdout).toBe("");
+
+    test("a Connection whose control socket cannot be checked is still closed, and the clean-up writes one line", async () => {
+      const { f, socket } = await startFailingAfterRead("EACCES");
+      try {
+        expect(textOf(await sudo(f, `echo ${PWUSER_PASSWORD}`))).toBe(EXPOSED);
+        expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
+        noMasterRuns(f);
+        await expectClosed(f);
+      } finally {
+        spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
+      }
+    });
+
+    test.each([
+      ["cannot be checked", "EACCES"],
+      ["is missing", "ENOENT"],
+    ] as const)("a leak in a command that exits with 255 is withheld and closes the Connection, also when its control socket %s", async (_, code) => {
+      const { f } = await startFailingAfterRead(code);
+      try {
+        expect(textOf(await sudo(f, `echo ${PWUSER_PASSWORD}; exit 255`))).toBe(EXPOSED);
+        await expectClosed(f);
+      } finally {
+        spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
+      }
     });
 
     test("error text containing the sudo password is withheld too", async () => {
