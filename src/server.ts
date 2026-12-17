@@ -1,4 +1,3 @@
-import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -35,8 +34,10 @@ export interface McpServerOptions {
   readonly controlDir: string;
   /** How long a Connection stays open with no use, as ssh's `ControlPersist` value. Default 30 minutes. */
   readonly idleTimeout?: string;
-  /** The Operator's home folder: HOME for `pass`, and where `~/.gnupg` is. Default: the OS user's. */
-  readonly home?: string;
+  /** The Operator's home folder: HOME for `pass`, where `~/.gnupg` is, and where ssh expands `~` in `~/.ssh/config`. */
+  readonly home: string;
+  /** The local username, which ssh falls back to when no `User` is set. */
+  readonly localUser: string;
   /** The folders searched for `pass` and `gpg`. Default: SEARCH_FOLDERS. */
   readonly searchFolders?: ReadonlyArray<string>;
   /** How long reading a `pass` entry may take, in milliseconds. Default 60 s. */
@@ -395,15 +396,15 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
         const controlDir = yield* Effect.fromResult(controlDirResult);
         const ssh = {
           ...(options.sshConfigFile === undefined ? {} : { file: options.sshConfigFile }),
-          scannedFile: options.sshConfigFile ?? join(userInfo().homedir, ".ssh", "config"),
-          localUser: userInfo().username,
+          scannedFile: options.sshConfigFile ?? join(options.home, ".ssh", "config"),
+          localUser: options.localUser,
+          home: options.home,
           ...(options.sshGBin === undefined ? {} : { sshGBin: options.sshGBin }),
           env: options.env,
         };
         const passStore = config.passStore ?? options.passStore;
-        const home = options.home ?? userInfo().homedir;
         const credentials: CredentialsOptions = {
-          home,
+          home: options.home,
           passStore,
           ...(config.passPath === undefined ? {} : { passPath: config.passPath }),
           ...(config.gpgPath === undefined ? {} : { gpgPath: config.gpgPath }),
@@ -427,7 +428,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
           env: options.env,
           localPaths: {
             workingDir: options.workingDir ?? process.cwd(),
-            home,
+            home: options.home,
             forbidden: [
               passStore,
               controlDir.path,

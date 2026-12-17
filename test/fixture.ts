@@ -1,4 +1,5 @@
 import { chmod, mkdtemp, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -22,7 +23,12 @@ export interface FixtureOptions {
   readonly beforeStart?: (paths: { readonly controlDir: string; readonly configDir: string }) => Promise<void>;
   /** ssh's `ControlPersist` value for Connections, instead of 30 minutes. */
   readonly idleTimeout?: string;
-  /** Contents of `~/.gnupg/gpg-agent.conf` in the fixture's own home folder; unset: no such file. */
+  /**
+   * The Operator's home folder, instead of a folder `home` in the fixture's folder; HOME in the MCP server's
+   * environment is set to it too, as the MCP server only runs with the two the same.
+   */
+  readonly home?: string;
+  /** Contents of `~/.gnupg/gpg-agent.conf` in the fixture's home folder; unset: no such file. */
   readonly gpgAgentConf?: string;
   /** The folders searched for `pass` and `gpg`, instead of the real ones. */
   readonly searchFolders?: ReadonlyArray<string>;
@@ -46,7 +52,7 @@ export interface FixtureOptions {
 
 export interface Fixture {
   readonly dir: string;
-  /** The home folder the MCP server uses (HOME for pass, and ~/.gnupg). */
+  /** The home folder the MCP server uses (HOME for pass, ~/.gnupg, and `~` in the ssh config file). */
   readonly home: string;
   readonly configFile: string;
   /** The `pass` store the MCP server uses when the config file sets no `pass_store`. Mode restored on `close`. */
@@ -85,7 +91,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     await writeFile(file, "not really encrypted", { mode: 0o000 });
   }
 
-  const home = join(dir, "home");
+  const home = options.home ?? join(dir, "home");
   await mkdir(join(home, ".gnupg"), { recursive: true, mode: 0o700 });
   if (options.gpgAgentConf !== undefined) await writeFile(join(home, ".gnupg", "gpg-agent.conf"), options.gpgAgentConf);
 
@@ -100,6 +106,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     passStore,
     controlDir,
     home,
+    localUser: userInfo().username,
     ...(options.idleTimeout === undefined ? {} : { idleTimeout: options.idleTimeout }),
     ...(options.searchFolders === undefined ? {} : { searchFolders: options.searchFolders }),
     ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
@@ -110,7 +117,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
     ...(options.secureRandom === undefined ? {} : { secureRandom: options.secureRandom }),
     ...(options.clock === undefined ? {} : { clock: options.clock }),
-    env: process.env,
+    env: options.home === undefined ? process.env : { ...process.env, HOME: options.home },
     warn: (line) => warnings.push(line),
   });
   // The control socket folder is new, so the only subfolder in it is this MCP server's (none if it is unusable).

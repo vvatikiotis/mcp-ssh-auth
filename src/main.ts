@@ -1,5 +1,5 @@
 /** Entry point: a harness starts this process and talks MCP to it over stdio. */
-import { homedir, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { controlDirPath } from "./control-dir.ts";
 import { homeFolderProblem } from "./home-folder.ts";
@@ -22,13 +22,16 @@ if (uid === undefined) {
   );
 } else {
   const env = process.env;
-  const problem = homeFolderProblem(env.HOME, userInfo().homedir);
+  const account = userInfo();
+  const problem = homeFolderProblem(env.HOME, account.homedir);
   if (problem !== undefined) {
     refuseToStart(problem);
   } else {
     await serveStdio({
-      configFile: join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"),
-      passStore: join(homedir(), ".password-store"),
+      configFile: join(account.homedir, ".config", "ssh-secrets-mcp", "config.yaml"),
+      passStore: join(account.homedir, ".password-store"),
+      home: account.homedir,
+      localUser: account.username,
       controlDir: controlDirPath(uid),
       env,
       warn: (line) => process.stderr.write(`${line}\n`),

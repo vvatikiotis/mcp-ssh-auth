@@ -1,19 +1,8 @@
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type Fixture, runsAsRoot, startFixture, textOf } from "./fixture.ts";
-
-/** The account's home folder (from the passwd entry) as `userInfo` reports it: the real one unless a test sets it. */
-const account = vi.hoisted(() => ({ homedir: undefined as string | undefined }));
-vi.mock("node:os", async (importOriginal) => {
-  const os = await importOriginal<typeof import("node:os")>();
-  const userInfo = () => {
-    const info = os.userInfo();
-    return account.homedir === undefined ? info : { ...info, homedir: account.homedir };
-  };
-  return { ...os, userInfo, default: { ...os, userInfo } };
-});
 
 let fixture: Fixture | undefined;
 afterEach(async () => {
@@ -379,21 +368,17 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     }
   };
   const exampleHost2 = "Host example-host-2\n  HostName 192.0.2.10\n";
-  /** Runs `body` with both HOME and the account's home folder set to `home`, as the MCP server only runs with them. */
-  const withAccountHome = async (home: string, body: () => Promise<void>) => {
-    const saved = process.env.HOME;
-    account.homedir = home;
-    process.env.HOME = home;
-    try {
-      await body();
-    } finally {
-      process.env.HOME = saved;
-      account.homedir = undefined;
-    }
-  };
-  /** example-host-2 has a pass entry, so its login method is key-only only when its own Host block sets IdentityFile. */
-  const listExampleHost2 = async (sshConfig: string) => {
-    fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: false }\n", sshConfig, passEntries: [`example-host-2/${me}`] });
+  /**
+   * example-host-2 has a pass entry, so its login method is key-only only when its own Host block sets IdentityFile.
+   * `home`: the Operator's home folder, instead of the fixture's.
+   */
+  const listExampleHost2 = async (sshConfig: string, home?: string) => {
+    fixture = await startFixture({
+      config: "hosts:\n  example-host-2: { sudo: false }\n",
+      sshConfig,
+      passEntries: [`example-host-2/${me}`],
+      ...(home === undefined ? {} : { home }),
+    });
     const [entry] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
     return entry;
   };
@@ -435,10 +420,8 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
 
   test("the key-only login_note writes a file under the home folder as ~/", async () => {
     await files({ "conf.d/key.conf": `${exampleHost2}  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\n` });
-    await withAccountHome(inc, async () => {
-      const entry = await listExampleHost2(`Include ${inc}/conf.d/key.conf\n`);
-      expect(entry).toMatchObject({ login_note: keyOnlyNote("block in ~/conf.d/key.conf sets") });
-    });
+    const entry = await listExampleHost2(`Include ${inc}/conf.d/key.conf\n`, inc);
+    expect(entry).toMatchObject({ login_note: keyOnlyNote("block in ~/conf.d/key.conf sets") });
   });
 
   test("the key-only login_note names every file whose block for the alias sets IdentityFile", async () => {
@@ -546,12 +529,14 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     const cannotTell = (f: Fixture, path: string, line: number) =>
       `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh did not report ${path}, which exists (Include at ${join(f.dir, "ssh_config")} line ${line}). ` +
       "Run 'ssh -vvv -G example-host-2' and look for an 'Including file' line for it; if there is none, ssh's debug output has changed: report it.";
-    const start = async (sshConfig: string) => {
+    /** `home`: the Operator's home folder, instead of the fixture's. */
+    const start = async (sshConfig: string, home?: string) => {
       fixture = await startFixture({
         config: "hosts:\n  example-host-2: { sudo: false }\n",
         sshConfig,
         passEntries: [`example-host-2/${me}`],
         sshGBin: await silentSsh(),
+        ...(home === undefined ? {} : { home }),
       });
       return fixture;
     };
@@ -586,11 +571,9 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     test("a relative Include path is checked in ~/.ssh", async () => {
       const home = join(inc, "home");
       await files({ "home/.ssh/key.conf": "IdentityFile ~/.ssh/id_example-host-2\n" });
-      await withAccountHome(home, async () => {
-        const f = await start(exampleHost2Including("key.conf"));
-        const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
-        expect(entry?.problem).toBe(cannotTell(f, join(home, ".ssh/key.conf"), 4));
-      });
+      const f = await start(exampleHost2Including("key.conf"), home);
+      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
+      expect(entry?.problem).toBe(cannotTell(f, join(home, ".ssh/key.conf"), 4));
     });
 
     test("an Include of a glob matching a file ssh did not report is checked too", async () => {
