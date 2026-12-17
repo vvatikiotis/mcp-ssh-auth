@@ -200,12 +200,18 @@ echo "sha256 $s"
 
 /**
  * Through sudo, stdin carries the password, so `ssh_put_sudo` first uploads the file as the Login user, into a new
- * private folder `upload`. Prints the folder's absolute path: the script run through sudo has no TMPDIR.
+ * private folder `upload`. Prints the folder's absolute path: the script run through sudo has no TMPDIR. Removes the
+ * folder itself when the upload does not match `sha256`, or when it cannot print that path.
  */
-const uploadScript = (upload: string) => `u=${upload}
+const uploadScript = (upload: string, sha256: string) => `u=${upload}; want=${sha256}
+trap '' PIPE
 (umask 077; mkdir -- "$u") || { echo "Cannot create the private temporary folder $u on the Host." >&2; exit 2; }
-cat > "$u/data" || { rm -rf -- "$u"; echo "The upload to $u failed." >&2; exit 2; }
-echo "upload $u"
+trap 'rm -rf -- "$u"' EXIT
+trap 'exit 2' HUP INT TERM
+cat > "$u/data" || { echo "The upload to $u failed." >&2; exit 2; }
+[ "$(sha256sum < "$u/data" | cut -d' ' -f1)" = "$want" ] || { echo "The upload to $u arrived incomplete or changed (SHA-256 mismatch)." >&2; exit 2; }
+echo "upload $u" || exit 2
+trap - EXIT
 `;
 
 /**
@@ -630,7 +636,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       /** Through sudo, the first step: upload the file as the Login user into `folder` (a shell word); returns its absolute path. */
       const uploadAsLoginUser = (folder: string) =>
         Effect.gen(function* () {
-          const up = yield* runScript(handle, uploadScript(folder), { input: data, timeoutMs: options.timeoutMs });
+          const up = yield* runScript(handle, uploadScript(folder, hash), { input: data, timeoutMs: options.timeoutMs });
           if (up.timedOut) {
             return yield* new ToolError({
               message: `${tool} to ${where} timed out after ${seconds}. ${remotePath} was not changed.`,
