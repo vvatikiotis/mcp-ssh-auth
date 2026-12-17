@@ -288,7 +288,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - **Given** the `pass` store cannot be read (see "Reading Credentials") **Then** they fail, naming the `pass` store and the error code, without running; never with "no pass entry".
 - **Then** the command runs as `exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sudo -S -k -p '' -- /bin/sh -c 'exec </dev/null; <command>'`, with the password on stdin. The command itself cannot read the password, also under `NOPASSWD`.
 - **Given** the output of `ssh_run_sudo`, the output of `ssh_put_sudo`, or sudo's error output in `ssh_get_sudo` contains the sudo password used in that call **Then** the output is withheld (see "Withheld output"), the Connection is closed, and the error starts with a marker in capitals, so the Operator, who has just approved the call, sees it in the tool result. The MCP server alerts the Operator only there: no notification from the harness, no system notification.
-  Example: "SUDO PASSWORD EXPOSED: the output of sudo on 'example-host-2' contained the sudo password used in this call, so something on the Host may have captured it. Output withheld, and the Connection to 'example-host-2' was closed. The Operator checks the Login user's shell files and sudo setup on 'example-host-2' before approving sudo there again (Operator-Guide.md, "Sudo password exposed")."
+  Example: "SUDO PASSWORD EXPOSED: the output of sudo on 'example-host-2' contained the sudo password used in this call, so something on the Host may have captured it. Output withheld, and the Connection to 'example-host-2' was closed. The Operator checks the Login user's shell files on 'example-host-2' before approving sudo there again (Operator-Guide.md, "Sudo password exposed")."
 - **Given** the file `ssh_get_sudo` downloads contains the sudo password used in that call, and sudo's error output does not **Then** nothing is written locally, the Connection stays open, and the call fails: the file only holds the password, and nothing shows that the Host captured it. **Given** both contain it **Then** the rule above applies.
   Example: "Output withheld: example-host-2:/etc/app/secret.conf contains the sudo password used in this call. The local file was not changed; the Connection to 'example-host-2' stays open."
 - Known limit: a Misled agent that changed the Login user's shell files with `ssh_run` can make approving sudo reveal the password. `NOPASSWD`, or a password used only on that Host, is the real fix.
@@ -534,10 +534,7 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-### Running commands with sudo: the SUDO PASSWORD EXPOSED error names the shell files only
-
-- **Given** the SUDO PASSWORD EXPOSED error (see "Running commands with sudo") **Then** its last sentence reads "The Operator checks the Login user's shell files on '<host>' before approving sudo there again (Operator-Guide.md, "Sudo password exposed")."
-  - This replaces "shell files and sudo setup" in that sentence: the section of `Operator-Guide.md` it points to does not cover the sudo setup.
+None.
 
 ### Coverage gaps
 
