@@ -1,4 +1,4 @@
-# One MCP server for all harnesses, not one extension per harness
+# The same MCP server in every harness, not one extension per harness
 
 The MCP server's tools are built once, in the MCP server, and pi and Claude Code both start it; each harness starts its own copy (ADR 0002). They are not built as one extension for each harness, as ssh-pass is for pi. Claude Code adds tools only through MCP servers: a plugin adds tools only by bundling an MCP server, and hooks cannot add tools. A pi extension works in pi only, and the other Operators use Claude Code only. The two jobs that need the harness are already done in the harness: approvals (the pi approval extension, the Claude Code `allow` and `ask` rules), and keeping the harness's tools away from Credentials, private SSH keys and the MCP server's sockets (the Claude Code sandbox and deny rules, the guardrails rules in pi).
 
