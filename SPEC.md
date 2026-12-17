@@ -65,7 +65,7 @@ See ADR 0002.
   Example: "/Users/example-user/.config/ssh-secrets-mcp/config.yaml: hosts.example-host.sudo: missing. Fix the file and restart the MCP server."
 - **Given** the file has a key the MCP server does not know, at the top level or in a Host entry (for example a typo such as `pass_stor`) **Then** that is a bad file, as above; it is never ignored.
 - **Given** an Allowlist alias that does not match `^[A-Za-z0-9_][A-Za-z0-9._-]*$` (it starts with `-`, or holds a wildcard, `@` or a space) **Then** the `hosts:` section is bad.
-- **Given** the `hosts:` section is good but an API profile is bad (an unknown `auth.type`, a missing or wrong field, a `host` not in the Allowlist, a `ca_file` on an `http` base URL, or a `ca_file` outside `~/.config/ssh-secrets-mcp/`, missing, unreadable or not a valid PEM certificate) **Then** the SSH tools and the other API profiles work as usual, and every call on that profile fails with an error naming the profile, the field and the problem.
+- **Given** the `hosts:` section is good but an API profile is bad (an unknown `auth.type`, a missing or wrong field, a `host` not in the Allowlist, a `ca_file` on an `http` base URL, or a `ca_file` that is empty, written in none of the forms in "Calling a REST API", outside `~/.config/ssh-secrets-mcp/`, missing, unreadable or not a valid PEM certificate) **Then** the SSH tools and the other API profiles work as usual, and every call on that profile fails with an error naming the profile, the field and the problem.
   Example: "API profile 'example-host-2-app' is not usable: /Users/example-user/.config/ssh-secrets-mcp/config.yaml: api.example-host-2-app.auth.name: 'Authorization' is not allowed for type header. Fix the file and restart the MCP server."
 - **Given** the `hosts:` section is good but the `api:` section is not a mapping (for example a list) **Then** the SSH tools work as usual, and every API call fails with one error naming the file and the field.
   Example: "/Users/example-user/.config/ssh-secrets-mcp/config.yaml: api: must be a mapping. Fix the file and restart the MCP server."
@@ -260,6 +260,15 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - For `https`, the certificate is always verified against the host name in `base_url`, with the system's trusted CAs plus, if set, the profile's optional `ca_file` (a CA certificate for internal or self-signed certificates, inside `~/.config/ssh-secrets-mcp/`; **Given** it is elsewhere **Then** the profile is bad, see "Config file"). There is no option to turn verification off. **Given** verification fails **Then** the call fails, naming the reason (for example "certificate has expired" or "name does not match"), and no Credential is sent.
   - **Given** it fails because no CA the MCP server trusts signed the certificate (OpenSSL's `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, `UNABLE_TO_GET_ISSUER_CERT`, `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, `SELF_SIGNED_CERT_IN_CHAIN` or `DEPTH_ZERO_SELF_SIGNED_CERT`) **Then** the error also says what the Operator changes. It never passes on the hint that recent Node versions add, to run Node with `--use-system-ca`: the MCP server already trusts the system's CAs, so that changes nothing. Other reasons, such as an expired certificate or a wrong name, get no advice: trusting a CA does not fix them. The token request of a `client_credentials` profile fails the same way, with the same advice.
     Example: "The request to API profile 'example-host-2-app' (https://localhost:8443, as seen from 'example-host-2') failed: unable to verify the first certificate. Trust the CA in the system store, or set ca_file in the profile."
+- `ca_file` is written in one of three forms. Each must name a file inside `~/.config/ssh-secrets-mcp/`, links resolved; **Given** it names one elsewhere **Then** the profile is bad.
+  - An absolute path.
+  - A path starting with `~/`, where `~` is the home folder whose `.config/ssh-secrets-mcp/` the config file was read from.
+  - A relative path, resolved against `~/.config/ssh-secrets-mcp/`; a bare file name names a file in that folder.
+  Example: `ca_file: ca.pem`, `ca_file: ~/.config/ssh-secrets-mcp/ca.pem` and `ca_file: /Users/example-user/.config/ssh-secrets-mcp/ca.pem` all name `/Users/example-user/.config/ssh-secrets-mcp/ca.pem`; `ca_file: certs/ca.pem` names the file in its `certs` folder.
+  - **Given** `ca_file` starts with `~` in any other form (`~other/ca.pem`, a quoted `"~"`) **Then** the profile is bad, and the error names the three forms.
+    Example: "API profile 'example-host-2-app' is not usable: /Users/example-user/.config/ssh-secrets-mcp/config.yaml: api.example-host-2-app.ca_file: '~other/ca.pem' starts with ~ but not ~/; write ca_file as an absolute path, a path starting with ~/, or a path relative to /Users/example-user/.config/ssh-secrets-mcp. Fix the file and restart the MCP server."
+  - **Given** `ca_file` has no value (`ca_file:`, or an unquoted `ca_file: ~`, which YAML reads as no value) **Then** the profile is bad, also on an `http` base URL, and the error says it is empty and names the three forms.
+    Example: "…: api.example-host-2-app.ca_file: is empty (YAML reads a bare ~ as empty); write it as an absolute path, a path starting with ~/, or a path relative to /Users/example-user/.config/ssh-secrets-mcp. Fix the file and restart the MCP server."
 - Known limit: on the Host, a plain-HTTP request crosses the loopback interface, where root can read it. The agent gets root only through the sudo tools or a Connection opened with `ssh_connect_root`, which all ask.
 - Supported authentication (version 1), one `auth.type` per way of sending the Credential:
   - `bearer`: the entry holds the Credential, sent as `Authorization: Bearer <Credential>`.
@@ -381,19 +390,7 @@ The setup of both harnesses relies on claims about the harnesses (the Claude Cod
 
 ## Approved, not implemented
 
-The Operator approved these on 2026-12-17, after a scan of the repository for places where the code and this spec disagree.
-
-### How a `ca_file` path is written
-
-Adds to the `ca_file` rules in "Config file" and "Calling a REST API"; the rule that the file is inside `~/.config/ssh-secrets-mcp/` stays.
-
-- `ca_file` is written in one of three forms. Each must name a file inside `~/.config/ssh-secrets-mcp/`, links resolved; **Given** it names one elsewhere **Then** the profile is bad, as today.
-  - An absolute path.
-  - A path starting with `~/`, where `~` is the home folder whose `.config/ssh-secrets-mcp/` the config file was read from.
-  - A relative path, resolved against `~/.config/ssh-secrets-mcp/`; a bare file name names a file in that folder.
-  Example: `ca_file: ca.pem`, `ca_file: ~/.config/ssh-secrets-mcp/ca.pem` and `ca_file: /Users/example-user/.config/ssh-secrets-mcp/ca.pem` all name `/Users/example-user/.config/ssh-secrets-mcp/ca.pem`; `ca_file: certs/ca.pem` names the file in its `certs` folder.
-- **Given** `ca_file` starts with `~` in any other form (`~`, `~other/ca.pem`) **Then** the profile is bad, and the error names the three accepted forms.
-- Today a path starting with `~/` is read as relative, under a folder named `~` in the config folder, and fails as missing.
+None.
 
 ### Coverage gaps
 
