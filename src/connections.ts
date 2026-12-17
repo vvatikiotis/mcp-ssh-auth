@@ -40,7 +40,7 @@ import { mustWithhold } from "./withheld.ts";
  */
 const CONNECT_CAP_S = CONNECT_TIMEOUT_S + 1;
 const CONNECT_CAP_MS = CONNECT_CAP_S * 1000;
-/** `ssh -O exit`, `-O check` and `-O forward` talk to a local socket only; they should return at once. */
+/** `ssh -O exit` talks to a local socket only; it should return at once. */
 const CONTROL_TIMEOUT_MS = 10_000;
 
 export interface ConnectionsOptions {
@@ -826,7 +826,6 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       return gone;
     });
 
-  /** After exit 255, with the control socket there: ask the master with `ssh -O check` whether it is gone. */
   const masterGone = (host: string, handle: ConnectionHandle) =>
     Effect.gen(function* () {
       const socket = handle.controlPath;
@@ -837,7 +836,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (!check.timedOut && check.code === 255 && goneLines.includes(line)) return true;
       const why = check.timedOut
         ? `timed out after ${CONTROL_TIMEOUT_MS / 1000} s`
-        : line || (check.code === null ? "ssh was stopped by a signal" : `ssh exited with ${check.code}`);
+        : line.replace(/\.$/, "") || (check.code === null ? "ssh was stopped by a signal" : `ssh exited with ${check.code}`);
       return yield* new ToolError({
         message: `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: ${why}. The command may or may not have run.`,
         cause: undefined,

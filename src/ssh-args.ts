@@ -98,8 +98,18 @@ export const remoteArgs = (handle: ConnectionHandle, command: string): string[] 
 /** `ssh -O exit`: tells the master to close. */
 export const exitArgs = (handle: ConnectionHandle): string[] => [...configArgs(handle), "-O", "exit", ...tail(handle)];
 
-/** `ssh -O check`: asks the master whether it is running. */
-export const checkArgs = (handle: ConnectionHandle): string[] => [...configArgs(handle), "-O", "check", ...tail(handle)];
+/**
+ * `ssh -O check`: asks the master whether it is running. `ControlMaster=no`, or a `ControlMaster yes` or `ask` from
+ * `~/.ssh/config` makes ssh skip the socket and log in; `LogLevel=ERROR`, or a `LogLevel QUIET` there hides ssh's line.
+ */
+export const checkArgs = (handle: ConnectionHandle): string[] => [
+  ...configArgs(handle),
+  ...options("ControlMaster=no", "LogLevel=ERROR"),
+  ...NO_FALLBACK_LOGIN,
+  "-O",
+  "check",
+  ...tail(handle),
+];
 
 /**
  * `ssh -O forward`: the master adds a forward from the local Unix socket `socket` to `remoteHost:remotePort` as seen

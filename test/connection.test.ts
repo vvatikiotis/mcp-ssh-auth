@@ -544,6 +544,21 @@ describe("vanished Connection", () => {
     expect(textOf(await connect(f))).toMatch(/^Connected to 'example-host-4'/);
   });
 
+  test.each(["ControlMaster yes", "ControlMaster ask", "LogLevel QUIET"])(
+    "with '%s' in the Host's block, a Connection that vanished still fails the call as vanished, and nothing logs in",
+    async (line) => {
+      const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { extra: `  ${line}` }) });
+      await connect(f);
+      killMaster(await controlSocket(f));
+      const before = await authCount();
+      const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" });
+      expect(textOf(ran)).toBe(
+        "The Connection to 'example-host-4' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.",
+      );
+      expect(await authCount()).toEqual(before);
+    },
+  );
+
   test("a vanished Connection whose control socket cannot be removed fails the call as usual, and writes one line to stderr", async () => {
     let socket = "";
     const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "remove" && p === socket ? "EACCES" : undefined)) });

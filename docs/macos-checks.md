@@ -243,7 +243,7 @@ Use `remote_path: "/etc/hostname"` for `ssh_get` and `ssh_get_sudo`, and any abs
 
 ### M6. macOS's own ssh
 
-`SPEC.md`, "Listing Hosts" and "Connecting". The MCP server runs `/usr/bin/ssh`.
+`SPEC.md`, "Tools and default approvals", "Listing Hosts" and "Connecting". The MCP server runs `/usr/bin/ssh`.
 
 - [ ] M6a. `ssh -G` fields. `ssh_hosts` shows, for each Host, the same Login user, `address` (`hostname:port`) and `via` as `/usr/bin/ssh -G <alias> | grep -E '^(user|hostname|port|proxyjump|proxycommand) '`. `via` is `test-key` for `test-jump`, the ProxyCommand for `test-pc`, and absent for the others.
 - [ ] M6b. Password prompts. Note the prompt that `/usr/bin/ssh -o PubkeyAuthentication=no test-pw` prints, and the one for `test-jump`. Then `ssh_connect` succeeds for `test-pw` and for `test-jump` (`via: "test-key"`), with the password from `pass`. A failure saying no password was offered means the askpass helper did not recognise macOS's prompt: record the prompt.
