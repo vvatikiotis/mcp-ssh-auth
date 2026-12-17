@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { connectExampleHost4, fakePass, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
-import { type Fixture, type FixtureOptions, textOf } from "./fixture.ts";
+import { elapse, type Fixture, type FixtureOptions, testClock, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 const CREDENTIAL = "Bearer-Test-Credential-42";
@@ -209,9 +209,13 @@ describe("path checks, responses and Withheld output as api_get", () => {
 
 describe("timeout and abort", () => {
   test("a request with no answer in time fails, says the API may still have applied the change, and the API sees it cancelled", async () => {
-    const { f } = await start({ fixture: { apiTimeoutMs: 1_000 } });
+    const clock = testClock();
+    const { f } = await start({ fixture: { apiTimeoutMs: 1_000, clock } });
     api.respond = () => {};
-    const result = await f.callTool("api_write", { profile: "app", method: "POST", path: "/slow", body: "{}" });
+    const call = f.callTool("api_write", { profile: "app", method: "POST", path: "/slow", body: "{}" });
+    await expect.poll(() => api.seen.length).toBe(1);
+    await elapse(clock, 1_000);
+    const result = await call;
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
       `The request to API profile 'app' (http://localhost:${api.port}, as seen from 'example-host-4') timed out after 1 s. ` +

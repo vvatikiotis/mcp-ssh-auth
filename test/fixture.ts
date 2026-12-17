@@ -3,8 +3,10 @@ import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { FileSystem, Layer } from "effect";
+import { type Clock, Effect, type FileSystem, type Layer } from "effect";
 import type { SecureRandom } from "effect/crypto";
+import { TestClock } from "effect/testing";
+import { expect } from "vitest";
 import { ALIVE_SOCKET } from "../src/control-dir.ts";
 import { GPG_FOLDER } from "../src/credentials.ts";
 import { startMcpServer } from "../src/server.ts";
@@ -38,6 +40,8 @@ export interface FixtureOptions {
   readonly fileSystem?: Layer.Layer<FileSystem.FileSystem>;
   /** The source of the random names and tags the MCP server makes, instead of Node's secure one. */
   readonly secureRandom?: Layer.Layer<SecureRandom.SecureRandom>;
+  /** The clock the MCP server's time limits and expiries read, instead of Effect's own. */
+  readonly clock?: Clock.Clock;
 }
 
 export interface Fixture {
@@ -105,6 +109,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     ...(options.sshGBin === undefined ? {} : { sshGBin: options.sshGBin }),
     ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
     ...(options.secureRandom === undefined ? {} : { secureRandom: options.secureRandom }),
+    ...(options.clock === undefined ? {} : { clock: options.clock }),
     env: process.env,
     warn: (line) => warnings.push(line),
   });
@@ -144,3 +149,21 @@ export const runsAsRoot = process.getuid?.() === 0;
 /** The text of a tool result. */
 export const textOf = (result: CallToolResult): string =>
   result.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+
+/**
+ * A fake clock at time 0, which moves only when a test adjusts it. Its warning when a test waits on it without
+ * adjusting it is off.
+ */
+export const testClock = (): TestClock.TestClock => Effect.runSync(Effect.scoped(TestClock.make()));
+
+/** Whether a fiber waits on `clock` until `ms` from now: a time limit or retry of `ms` that has started. */
+export const isWaiting = (clock: TestClock.TestClock, ms: number): boolean => {
+  const { timestamp, sleeps } = clock.stateUnsafe();
+  return sleeps.some(([at]) => at === timestamp + ms);
+};
+
+/** Once a fiber waits on `clock` until `ms` from now, move `clock` on by `ms`. */
+export const elapse = async (clock: TestClock.TestClock, ms: number) => {
+  await expect.poll(() => isWaiting(clock, ms)).toBe(true);
+  await Effect.runPromise(clock.adjust(ms));
+};

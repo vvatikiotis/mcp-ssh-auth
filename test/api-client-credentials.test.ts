@@ -5,9 +5,10 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Effect } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { answerOk, connectExampleHost4, fakePass, type Respond, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
-import { type Fixture, type FixtureOptions, textOf } from "./fixture.ts";
+import { elapse, type Fixture, type FixtureOptions, testClock, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 const SECRET = "Client-Secret-77";
@@ -120,9 +121,10 @@ describe("the Access token", () => {
       issued++;
       res.end(JSON.stringify({ access_token: `Access-Token-${issued}`, token_type: "bearer", expires_in: 1 }));
     };
-    const { f } = await start();
+    const clock = testClock();
+    const { f } = await start({ fixture: { clock } });
     await f.callTool("api_get", { profile: "kc", path: "/a" });
-    await new Promise((r) => setTimeout(r, 1_200));
+    await Effect.runPromise(clock.adjust(1_000));
     expect(textOf(await f.callTool("api_get", { profile: "kc", path: "/b" }))).toBe("HTTP 200 OK\nok");
     expect(server.seen.map((r) => `${r.url} ${r.headers.authorization?.split(" ")[0]}`)).toEqual([
       `${TOKEN_PATH} Basic`,
@@ -210,8 +212,12 @@ describe("a failed token request", () => {
 
   test("the 15 s timeout applies to the token request too", async () => {
     server.token = () => {};
-    const { f } = await start({ fixture: { apiTimeoutMs: 1_000 } });
-    const result = await f.callTool("api_get", { profile: "kc", path: "/a" });
+    const clock = testClock();
+    const { f } = await start({ fixture: { apiTimeoutMs: 1_000, clock } });
+    const call = f.callTool("api_get", { profile: "kc", path: "/a" });
+    await expect.poll(() => tokenRequests().length).toBe(1);
+    await elapse(clock, 1_000);
+    const result = await call;
     expect(textOf(result)).toBe(
       `The token request to API profile 'kc' (http://localhost:${server.port}, as seen from 'example-host-4') timed out after 1 s.`,
     );
