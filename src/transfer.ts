@@ -26,7 +26,7 @@ import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
 import { cleanUp, codeOf, errorCode, isMissing, nodeError } from "./files.ts";
 import { randomText } from "./random-text.ts";
 import { runProcess, type RunResult } from "./run-process.ts";
-import { shQuote, sudoCommand } from "./shell.ts";
+import { shQuote, sudoCommand, sudoThen } from "./shell.ts";
 import { mustWithhold } from "./withheld.ts";
 import { remoteArgs, type ConnectionHandle } from "./ssh-args.ts";
 import { SSH_BIN } from "./ssh-config.ts";
@@ -518,6 +518,13 @@ const getSuccessText = (o: {
     `Size: ${o.data.length} bytes. SHA-256: ${sha256(o.data)}.`,
   ].join("\n");
 
+interface RunOptions {
+  readonly password?: Redacted.Redacted<string> | undefined;
+  readonly input?: Uint8Array;
+  readonly timeoutMs: number;
+  readonly stdoutLimit?: number;
+}
+
 export const makeTransfers = (options: TransfersOptions): Transfers => {
   const { connections } = options;
   const seconds = `${options.timeoutMs / 1000} s`;
@@ -543,12 +550,12 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
    * Run a script on the Host as the Login user, with `input` on stdin; or, given the sudo password, through sudo,
    * with the password on stdin.
    */
-  const runScript = (
-    handle: ConnectionHandle,
-    script: string,
-    o: { readonly password?: Redacted.Redacted<string> | undefined; readonly input?: Uint8Array; readonly timeoutMs: number; readonly stdoutLimit?: number },
-  ) =>
-    runProcess(SSH_BIN, remoteArgs(handle, o.password === undefined ? shCommand(script) : sudoCommand(shCommand(script))), {
+  const runScript = (handle: ConnectionHandle, script: string, o: RunOptions) =>
+    runCommand(handle, o.password === undefined ? shCommand(script) : sudoCommand(shCommand(script)), o);
+
+  /** Run a command built by `shCommand`, `sudoCommand` or `sudoThen` on the Host, as `runScript` does. */
+  const runCommand = (handle: ConnectionHandle, command: string, o: RunOptions) =>
+    runProcess(SSH_BIN, remoteArgs(handle, command), {
       env: sshEnv(options.env),
       timeoutMs: o.timeoutMs,
       warn: options.warn,
@@ -651,7 +658,13 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         .filter((name) => name !== "")
         .join(" and ");
 
-      /** Back up, write and check the file; on timeout, undo. `upload`: through sudo, the Login user's upload folder. */
+      /** Through sudo, the Login user's upload folder (a shell word). */
+      const folder = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-${id}`;
+
+      /**
+       * Back up, write and check the file; on timeout, undo. `upload`: through sudo, the path of the Login user's
+       * upload folder; the Login user's `/bin/sh` removes that folder when sudo ends.
+       */
       const write = (upload: string | undefined, recorded: FirstBackup | undefined) =>
         Effect.gen(function* () {
           const script = putScript({
@@ -667,7 +680,8 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             work,
           });
           // As the Login user the file goes on stdin; through sudo the password does, and the script reads `upload`.
-          const result = yield* runScript(handle, script, {
+          const command = password === undefined ? shCommand(script) : sudoThen(shCommand(script), `rm -rf -- ${folder}`);
+          const result = yield* runCommand(handle, command, {
             password,
             ...(password === undefined ? { input: data } : {}),
             timeoutMs: Math.max(1, deadline - (yield* Clock.currentTimeMillis)),
@@ -728,7 +742,6 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
        */
       const uploadThenWrite = (upload: Upload) =>
         Effect.gen(function* () {
-          const folder = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-${id}`;
           const { written, removed } = yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
               const written = yield* Effect.exit(restore(uploadAsLoginUser(folder).pipe(Effect.flatMap((uploaded) => write(uploaded, upload.recorded)))));
