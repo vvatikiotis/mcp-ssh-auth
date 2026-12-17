@@ -200,12 +200,16 @@ See ADR 0002.
     - The sudo tools: an Allowlist entry with `sudo: false`.
     - `api_*`: the `api:` section, the API profile (not in the config file, bad, or blocked after a leak) and the path, `deny_paths` included (see "Calling a REST API").
     Example: with no Connection open to example-host-2, `ssh_get` to a `local_path` that exists, without `overwrite`, fails with "The local file /Users/example-user/app.conf exists. Set overwrite: true to replace it. Nothing was downloaded."
+- The MCP server's `ssh -O` commands (`ssh -O check` on a Connection that may have vanished, below; `ssh -O exit` when it closes a master, see "Process and lifetime"; `ssh -O forward` when it adds an API forward, see "Calling a REST API") reach only the control socket; they never connect to the Host, whatever `ControlMaster` `~/.ssh/config` sets. They run with `ControlMaster=no`, and with the options that stop any login should one still be tried. They run with `LogLevel=ERROR`, whatever `~/.ssh/config` sets, so ssh always prints its line.
+  - **Given** `ControlMaster yes` or `ControlMaster ask` in the Host's block of `~/.ssh/config` **When** `ssh_close` closes the Connection **Then** the master exits, and ssh makes no new connection to the Host.
+  - **Given** `ControlMaster yes` or `ControlMaster ask` in the Host's block **When** the first `api_get` call of a profile opens its forward **Then** the forward is added to the master, and ssh makes no new connection to the Host.
+  - **Given** `LogLevel QUIET` in the Host's block **When** `ssh -O forward` fails **Then** the call's error still gives ssh's line.
 - **Given** the Connection vanished during or before a call **Then** the call fails; ssh does not log in again by any method.
   - **Given** ssh exits with 255 after a call on a Connection, and its control socket exists but cannot be checked **Then** the call fails, saying the command may or may not have run, and the MCP server still counts the Connection as open: it never counts as vanished, because exit 255 can also be the remote command's own status.
     Example: "Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 cannot be checked: EACCES. The command may or may not have run." followed by the sentence on what the Operator checks (see "A file or folder that exists but cannot be read").
   - **Given** ssh exits with 255 after a call on a Connection, and its control socket is gone **Then** the Connection vanished.
   - **Given** ssh exits with 255 after a call on a Connection, and its control socket exists and can be checked **Then** the MCP server asks the master with `ssh -O check` on that control socket. It ignores any `Control socket connect` line in the call's output: the remote command's own error output reaches the same stream, so a command could print that line and exit with 255.
-    - `ssh -O check` reaches only the control socket; it never connects to the Host, whatever `ControlMaster` `~/.ssh/config` sets. It runs with `LogLevel=ERROR`, whatever `~/.ssh/config` sets, so ssh always prints its line.
+    - `ssh -O check` reaches only the control socket, and ssh always prints its line, as for every `ssh -O` command above.
     - ssh's line is its error output without empty lines and without the notice OpenSSH prints when its input is not a terminal. An extra line counts as any other answer.
     - **Given** `ssh -O check` exits with 0 **Then** the Connection is open, and the agent gets only the command's own result: its output, then `[exit 255]`. Nothing is added.
       Example: `ssh_run` on example-host-2 with the command `echo 'Control socket connect(/tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56): Connection refused' >&2; exit 255` returns that line, then `[exit 255]`, as an error result, and `ssh_hosts` still reports the Connection open.
@@ -397,7 +401,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - **Given** `profile` is not in the config file **Then** the call fails without sending anything.
 - Without an open Connection to the profile's Host, the rule in "Tools and default approvals" applies.
 - **Then** the MCP server sends the HTTP request itself, from its own process on the local machine, through an SSH forward on the Host's Connection (ADR 0003). No curl and no other process runs on the Host for the call; no Credential or Access token ever reaches the Host.
-- The forward is added to the existing master Connection (`ssh -O forward`): no new login and no new approval. Its local end is a Unix socket in the MCP server's subfolder of the control socket folder, never a TCP port. Its remote end is the address and port in the profile's `base_url`, as seen from the Host.
+- The forward is added to the existing master Connection (`ssh -O forward`): no new login, whatever `ControlMaster` `~/.ssh/config` sets (see "Tools and default approvals"), and no new approval. Its local end is a Unix socket in the MCP server's subfolder of the control socket folder, never a TCP port. Its remote end is the address and port in the profile's `base_url`, as seen from the Host.
 - **When** the first API call of a profile needs the forward **Then** the MCP server opens it. It closes with the Connection.
 - **Given** the profile's forward is open and its socket exists but cannot be checked **Then** the call fails before the Credential is read, nothing is sent, and no second forward is added. The error names the forward socket and the error code.
   Example: "The forward socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/fwd-Qr78St90Uv12Wx34 on the Connection to 'example-host-2' cannot be checked: EACCES. Nothing was sent." followed by the sentence on what the Operator checks (see "A file or folder that exists but cannot be read").
@@ -611,15 +615,7 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-### `ssh -O exit` and `ssh -O forward` never connect to the Host
-
-Today only `ssh -O check` (see "Tools and default approvals") runs with the options below. `ssh -O exit`, which closes a master (see "Process and lifetime"), and `ssh -O forward`, which adds an API forward (see "Calling a REST API"), run without them: with `ControlMaster yes` or `ControlMaster ask` in `~/.ssh/config`, ssh skips the control socket and connects to the Host. This breaks "ssh does not log in again by any method" in "Tools and default approvals". No implemented scenario is replaced; these rules extend them.
-
-- `ssh -O exit` and `ssh -O forward` reach only the control socket; they never connect to the Host, whatever `ControlMaster` `~/.ssh/config` sets. Like `ssh -O check`, they run with `ControlMaster=no`, and with the options that stop any login should one still be tried.
-- They run with `LogLevel=ERROR`, whatever `~/.ssh/config` sets, so ssh always prints its line.
-- **Given** `ControlMaster yes` or `ControlMaster ask` in the Host's block of `~/.ssh/config` **When** `ssh_close` closes the Connection **Then** the master exits, and ssh makes no new connection to the Host.
-- **Given** `ControlMaster yes` or `ControlMaster ask` in the Host's block **When** the first `api_get` call of a profile opens its forward **Then** the forward is added to the master, and ssh makes no new connection to the Host.
-- **Given** `LogLevel QUIET` in the Host's block **When** `ssh -O forward` fails **Then** the call's error still gives ssh's line.
+None.
 
 ### Coverage gaps
 
