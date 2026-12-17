@@ -10,7 +10,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { Effect, type FileSystem, Layer, Result, Schema } from "effect";
+import { Clock, Effect, type FileSystem, Layer, Result, Schema } from "effect";
 import type { SecureRandom } from "effect/crypto";
 import packageJson from "../package.json" with { type: "json" };
 import { API_TIMEOUT_MS, type Api, makeApi, WRITE_METHODS } from "./api.ts";
@@ -53,6 +53,8 @@ export interface McpServerOptions {
   readonly fileSystem?: Layer.Layer<FileSystem.FileSystem>;
   /** The source of every random name and tag. Default: Node's secure one (`NodeCrypto.layerSecureRandom`). Tests only. */
   readonly secureRandom?: Layer.Layer<SecureRandom.SecureRandom>;
+  /** The clock every time limit and expiry of the MCP server's Effects reads. Default: Effect's own. Tests only. */
+  readonly clock?: Clock.Clock;
   /** The MCP server's environment, which every ssh it starts inherits, with `PATH` set to SAFE_PATH. */
   readonly env: NodeJS.ProcessEnv;
   /** Writes one line to the MCP server's stderr, such as a clean-up that failed. */
@@ -377,7 +379,11 @@ const errorResult = (message: string): CallToolResult => ({
  */
 export async function startMcpServer(options: McpServerOptions): Promise<McpServerHandle> {
   const fileSystem = options.fileSystem ?? NodeFileSystem.layer;
-  const services = Layer.merge(fileSystem, options.secureRandom ?? NodeCrypto.layerSecureRandom);
+  const services = Layer.mergeAll(
+    fileSystem,
+    options.secureRandom ?? NodeCrypto.layerSecureRandom,
+    options.clock === undefined ? Layer.empty : Layer.succeed(Clock.Clock, options.clock),
+  );
   const askpass = await Effect.runPromise(readAskpass.pipe(Effect.provide(fileSystem)));
   const controlDirResult = await Effect.runPromise(
     Effect.result(makeControlDir(options.controlDir, { env: options.env, warn: options.warn })).pipe(Effect.provide(services)),

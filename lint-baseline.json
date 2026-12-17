@@ -36,7 +36,6 @@
     "effecttsgo(node-builtin-import)": 2
   },
   "test/api-client-credentials.test.ts": {
-    "effecttsgo(global-timers)": 1,
     "effecttsgo(node-builtin-import)": 1
   },
   "test/api-get.test.ts": {
@@ -78,7 +77,7 @@
   },
   "test/control-dir.test.ts": {
     "effecttsgo(global-date)": 2,
-    "effecttsgo(node-builtin-import)": 2
+    "effecttsgo(node-builtin-import)": 1
   },
   "test/credentials.test.ts": {
     "effecttsgo(node-builtin-import)": 1
