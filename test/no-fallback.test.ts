@@ -49,7 +49,7 @@ describe.each([
       runProcess(
         SSH_BIN,
         remoteArgs({ configFile: config, controlPath: join(dir, "no-such-socket"), loginUser: sshd.user, alias: "example-host-4" }, "echo ran"),
-        { env: sshEnv(), timeoutMs: 15_000 },
+        { env: sshEnv(process.env), timeoutMs: 15_000 },
       ),
     );
     expect(result.code).toBe(255);

@@ -138,7 +138,7 @@ export interface Connections {
   readonly closeAll: () => Effect.Effect<void>;
 }
 
-export const sshEnv = (): NodeJS.ProcessEnv => ({ ...process.env, PATH: SAFE_PATH });
+export const sshEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, PATH: SAFE_PATH });
 
 /**
  * ssh's own diagnostics on an open Connection, one per line; drops the notice OpenSSH 10 prints when stdin is not a
@@ -381,7 +381,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   const exitMaster = (handle: ConnectionHandle) =>
     Effect.gen(function* () {
       if (existsSync(handle.controlPath)) {
-        yield* runProcess(SSH_BIN, exitArgs(handle), { env: sshEnv(), timeoutMs: CONTROL_TIMEOUT_MS });
+        yield* runProcess(SSH_BIN, exitArgs(handle), { env: sshEnv(options.ssh.env), timeoutMs: CONTROL_TIMEOUT_MS });
       }
       yield* Effect.promise(() => rm(handle.controlPath, { force: true }));
     });
@@ -442,7 +442,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           : yield* Effect.acquireRelease(Effect.promise(writeAskpassCopy), ({ dir }) =>
               Effect.promise(() => rm(dir, { recursive: true, force: true })),
             );
-      const env = askpass && entry !== undefined ? { ...sshEnv(), ...(yield* askpassEnv(askpass, tag, resolved, entry)) } : sshEnv();
+      const env = askpass && entry !== undefined ? { ...sshEnv(options.ssh.env), ...(yield* askpassEnv(askpass, tag, resolved, entry)) } : sshEnv(options.ssh.env);
       const clock = yield* Effect.acquireRelease(
         Effect.sync(() => makeLoginClock(capMs, options.readTimeoutMs)),
         (c) => Effect.sync(c.stop),
@@ -511,7 +511,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    */
   const loginUserId = (host: string, handle: ConnectionHandle, timeoutMs: number, stop: AbortSignal) =>
     Effect.gen(function* () {
-      const result = yield* runProcess(SSH_BIN, remoteArgs(handle, "id -u"), { env: sshEnv(), timeoutMs, kill: stop });
+      const result = yield* runProcess(SSH_BIN, remoteArgs(handle, "id -u"), { env: sshEnv(options.ssh.env), timeoutMs, kill: stop });
       if (stop.aborted) return yield* stoppedError(host);
       const last = result.out.trimEnd().split("\n").at(-1)?.trim() ?? "";
       if (result.code === 0 && !result.timedOut && /^\d+$/.test(last)) return Number(last);
@@ -670,7 +670,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           if (existing !== undefined && existsSync(existing)) return existing;
           const socket = options.controlDir.forwardSocketPath();
           const result = yield* runProcess(SSH_BIN, forwardArgs(connection.handle, socket, remote.host, remote.port), {
-            env: sshEnv(),
+            env: sshEnv(options.ssh.env),
             timeoutMs: CONTROL_TIMEOUT_MS,
           });
           if (yield* vanished(host, connection.handle, result)) return yield* vanishedError(host);
@@ -715,7 +715,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     Effect.gen(function* () {
       const handle = yield* requireOpen(host);
       const result = yield* runProcess(SSH_BIN, remoteArgs(handle, command), {
-        env: sshEnv(),
+        env: sshEnv(options.ssh.env),
         timeoutMs,
       });
       if (yield* vanished(host, handle, result)) return yield* vanishedError(host);
@@ -774,7 +774,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     Effect.gen(function* () {
       const { handle, password } = yield* sudo({ entry, host });
       const result = yield* runProcess(SSH_BIN, remoteArgs(handle, sudoCommand(command)), {
-        env: sshEnv(),
+        env: sshEnv(options.ssh.env),
         timeoutMs,
         input: Buffer.from(`${Redacted.value(password)}\n`),
       });

@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 const make = async (path: string) => {
-  const dir = await Effect.runPromise(makeControlDir(path));
+  const dir = await Effect.runPromise(makeControlDir(path, process.env));
   made.push(dir);
   return dir;
 };
@@ -51,7 +51,7 @@ describe("control socket folder", () => {
     const path = join(base, "control");
     await mkdir(join(base, "elsewhere"));
     await symlink(join(base, "elsewhere"), path);
-    const error = await Effect.runPromise(Effect.flip(makeControlDir(path)));
+    const error = await Effect.runPromise(Effect.flip(makeControlDir(path, process.env)));
     expect(error.message).toBe(
       `Control socket folder ${path} is a symlink, not a folder; not using it. The Operator checks it with 'ls -ld ${path}', removes it, and restarts the MCP server, which then creates it.`,
     );
@@ -59,7 +59,7 @@ describe("control socket folder", () => {
 
   test("a folder that cannot be created fails, keeping the underlying error as cause", async () => {
     await writeFile(join(base, "file"), "");
-    const error = await Effect.runPromise(Effect.flip(makeControlDir(join(base, "file", "control"))));
+    const error = await Effect.runPromise(Effect.flip(makeControlDir(join(base, "file", "control"), process.env)));
     expect(error.cause).toMatchObject({ code: "ENOTDIR" });
   });
 

@@ -45,6 +45,8 @@ export interface McpServerOptions {
   readonly apiTimeoutMs?: number;
   /** The program run as `ssh -G`. Default: SSH_BIN. Tests only. */
   readonly sshGBin?: string;
+  /** The MCP server's environment, which every ssh it starts inherits, with `PATH` set to SAFE_PATH. */
+  readonly env: NodeJS.ProcessEnv;
 }
 
 const DEFAULT_IDLE_TIMEOUT = "30m";
@@ -363,7 +365,7 @@ const errorResult = (message: string): CallToolResult => ({
  * tool call fails with that error; a config file problem is reported first.
  */
 export async function startMcpServer(options: McpServerOptions): Promise<McpServerHandle> {
-  const controlDirResult = await Effect.runPromise(Effect.result(makeControlDir(options.controlDir)));
+  const controlDirResult = await Effect.runPromise(Effect.result(makeControlDir(options.controlDir, options.env)));
   const started = await Effect.runPromise(
     Effect.result(
       Effect.gen(function* () {
@@ -374,6 +376,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
           scannedFile: options.sshConfigFile ?? join(userInfo().homedir, ".ssh", "config"),
           localUser: userInfo().username,
           ...(options.sshGBin === undefined ? {} : { sshGBin: options.sshGBin }),
+          env: options.env,
         };
         const passStore = config.passStore ?? options.passStore;
         const home = options.home ?? userInfo().homedir;
@@ -396,6 +399,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
         const hosts: HostsOptions = { ssh, passStore, isConnectionOpen: connections.isOpen };
         const transfers = makeTransfers({
           connections,
+          env: options.env,
           localPaths: {
             workingDir: options.workingDir ?? process.cwd(),
             home,

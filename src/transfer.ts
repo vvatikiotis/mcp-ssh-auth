@@ -37,6 +37,8 @@ const SUDO_BACKUPS = { word: "/var/backups/ssh-secrets-mcp", shown: "/var/backup
 
 export interface TransfersOptions {
   readonly connections: Connections;
+  /** The MCP server's environment, which every ssh it starts inherits, with `PATH` set to SAFE_PATH. */
+  readonly env: NodeJS.ProcessEnv;
   readonly localPaths: LocalPathRules;
   readonly timeoutMs: number;
 }
@@ -334,7 +336,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     o: { readonly password?: Redacted.Redacted<string> | undefined; readonly input?: Uint8Array; readonly timeoutMs: number; readonly stdoutLimit?: number },
   ) =>
     runProcess(SSH_BIN, remoteArgs(handle, o.password === undefined ? shCommand(script) : sudoCommand(shCommand(script))), {
-      env: sshEnv(),
+      env: sshEnv(options.env),
       timeoutMs: o.timeoutMs,
       ...(o.password !== undefined ? { input: Buffer.from(`${Redacted.value(o.password)}\n`) } : o.input ? { input: o.input } : {}),
       ...(o.stdoutLimit === undefined ? {} : { stdoutLimit: o.stdoutLimit }),

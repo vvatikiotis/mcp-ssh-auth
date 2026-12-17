@@ -95,7 +95,7 @@ const hasEnded = async (subfolder: string) => {
 };
 
 /** Close the Connections of an ended process (each master ends its forwards with it), then remove its subfolder. */
-const cleanUp = (subfolder: string) =>
+const cleanUp = (subfolder: string, env: NodeJS.ProcessEnv) =>
   Effect.gen(function* () {
     const entries = yield* Effect.promise(() => readdir(subfolder, { withFileTypes: true }).catch(() => []));
     yield* Effect.forEach(
@@ -104,7 +104,7 @@ const cleanUp = (subfolder: string) =>
         runProcess(
           SSH_BIN,
           ["-F", "/dev/null", "-o", `ControlPath=${join(subfolder, e.name)}`, "-O", "exit", "--", "ssh-secrets-mcp"],
-          { env: { ...process.env, PATH: SAFE_PATH }, timeoutMs: EXIT_TIMEOUT_MS },
+          { env: { ...env, PATH: SAFE_PATH }, timeoutMs: EXIT_TIMEOUT_MS },
         ),
       { concurrency: "unbounded", discard: true },
     );
@@ -126,7 +126,7 @@ const removeHalfBuilt = async (folder: string) => {
  * Clean up the subfolder of every other process that has ended, and every half-built one left by a process that
  * ended before renaming it into place.
  */
-const cleanUpEnded = (path: string, own: string) =>
+const cleanUpEnded = (path: string, own: string, env: NodeJS.ProcessEnv) =>
   Effect.gen(function* () {
     const entries = yield* Effect.promise(() => readdir(path, { withFileTypes: true }));
     yield* Effect.forEach(
@@ -136,7 +136,7 @@ const cleanUpEnded = (path: string, own: string) =>
         return e.name.startsWith(BUILDING_PREFIX)
           ? Effect.promise(() => removeHalfBuilt(folder))
           : Effect.promise(() => hasEnded(folder)).pipe(
-              Effect.flatMap((ended) => (ended ? cleanUp(folder) : Effect.void)),
+              Effect.flatMap((ended) => (ended ? cleanUp(folder, env) : Effect.void)),
             );
       },
       { concurrency: "unbounded", discard: true },
@@ -166,9 +166,10 @@ const closeServer = (server: Server) => new Promise<void>((resolve) => server.cl
 /**
  * Create the control socket folder with mode 0700, or take over an existing folder of this user and set it to 0700.
  * Then make this process's own subfolder, and clean up the subfolders of processes that ended without doing so,
- * including half-built ones left by processes that ended before renaming them into place.
+ * including half-built ones left by processes that ended before renaming them into place. `env` is the MCP server's
+ * environment, which the `ssh -O exit` of that clean-up inherits, with `PATH` set to SAFE_PATH.
  */
-export const makeControlDir = (path: string): Effect.Effect<ControlDir, ControlDirError> =>
+export const makeControlDir = (path: string, env: NodeJS.ProcessEnv): Effect.Effect<ControlDir, ControlDirError> =>
   Effect.gen(function* () {
     const { subfolder, alive } = yield* Effect.tryPromise({
       try: async () => {
@@ -198,7 +199,7 @@ export const makeControlDir = (path: string): Effect.Effect<ControlDir, ControlD
               cause: e,
             }),
     });
-    yield* cleanUpEnded(path, subfolder).pipe(Effect.catchCause(() => Effect.void));
+    yield* cleanUpEnded(path, subfolder, env).pipe(Effect.catchCause(() => Effect.void));
     return {
       path,
       subfolder,

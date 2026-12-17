@@ -21,7 +21,8 @@ if (uid === undefined) {
     `ssh-secrets-mcp cannot run on ${process.platform}: the operating system gives it no user id, which it needs for the control socket folder. Version 1 runs on macOS only.`,
   );
 } else {
-  const problem = homeFolderProblem(process.env.HOME, userInfo().homedir);
+  const env = process.env;
+  const problem = homeFolderProblem(env.HOME, userInfo().homedir);
   if (problem !== undefined) {
     refuseToStart(problem);
   } else {
@@ -29,6 +30,7 @@ if (uid === undefined) {
       configFile: join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"),
       passStore: join(homedir(), ".password-store"),
       controlDir: controlDirPath(uid),
+      env,
     });
   }
 }

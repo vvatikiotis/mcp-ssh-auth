@@ -94,6 +94,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
     ...(options.apiTimeoutMs === undefined ? {} : { apiTimeoutMs: options.apiTimeoutMs }),
     ...(options.sshGBin === undefined ? {} : { sshGBin: options.sshGBin }),
+    env: process.env,
   });
   // The control socket folder is new, so the only subfolder in it is this MCP server's (none if it is unusable).
   const subfolders = await readdir(controlDir).catch(() => []);
