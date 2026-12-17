@@ -9,7 +9,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { Effect, type FileSystem, Result, Schema } from "effect";
+import { Effect, type FileSystem, type Layer, Result, Schema } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { API_TIMEOUT_MS, type Api, makeApi, WRITE_METHODS } from "./api.ts";
 import { type Config, loadConfig } from "./config.ts";
@@ -46,6 +46,8 @@ export interface McpServerOptions {
   readonly apiTimeoutMs?: number;
   /** The program run as `ssh -G`. Default: SSH_BIN. Tests only. */
   readonly sshGBin?: string;
+  /** The file system every file operation goes through. Default: Node's (`NodeFileSystem.layer`). Tests only. */
+  readonly fileSystem?: Layer.Layer<FileSystem.FileSystem>;
   /** The MCP server's environment, which every ssh it starts inherits, with `PATH` set to SAFE_PATH. */
   readonly env: NodeJS.ProcessEnv;
   /** Writes one line to the MCP server's stderr, such as a clean-up that failed. */
@@ -368,8 +370,9 @@ const errorResult = (message: string): CallToolResult => ({
  * tool call fails with that error; a config file problem is reported first.
  */
 export async function startMcpServer(options: McpServerOptions): Promise<McpServerHandle> {
+  const fileSystem = options.fileSystem ?? NodeFileSystem.layer;
   const controlDirResult = await Effect.runPromise(
-    Effect.result(makeControlDir(options.controlDir, { env: options.env, warn: options.warn })).pipe(Effect.provide(NodeFileSystem.layer)),
+    Effect.result(makeControlDir(options.controlDir, { env: options.env, warn: options.warn })).pipe(Effect.provide(fileSystem)),
   );
   const started = await Effect.runPromise(
     Effect.result(
@@ -444,7 +447,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
     const result = await Effect.runPromise(
       tool.run(started.success, request.params.arguments).pipe(
         Effect.catchTag("ToolError", (e) => Effect.succeed<ToolResult>({ text: e.message, isError: true })),
-        Effect.provide(NodeFileSystem.layer),
+        Effect.provide(fileSystem),
       ),
       { signal: extra.signal },
     );
@@ -456,7 +459,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
     close: async () => {
       await server.close();
       if (Result.isSuccess(started)) {
-        await Effect.runPromise(started.success.connections.closeAll().pipe(Effect.provide(NodeFileSystem.layer)));
+        await Effect.runPromise(started.success.connections.closeAll().pipe(Effect.provide(fileSystem)));
       }
       if (Result.isSuccess(controlDirResult)) await Effect.runPromise(controlDirResult.success.remove());
     },

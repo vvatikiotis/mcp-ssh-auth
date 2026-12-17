@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { chmod, copyFile, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { failingFileSystem } from "./failing-file-system.ts";
 import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
@@ -569,6 +570,21 @@ describe("ssh_get", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(`The local file ${join(locked, "a")} cannot be checked: EACCES. Nothing was downloaded.`);
     expect(await readdir(locked)).toEqual([]);
+  });
+
+  test("a partial download that cannot be removed leaves the call's result as it is, and writes one line to stderr", async () => {
+    // Without overwrite, the partial download is linked into place, then removed: only the removal fails.
+    const f = await connected({ fileSystem: failingFileSystem((method, p) => (method === "remove" && p.endsWith(".part") ? "EPERM" : undefined)) });
+    const source = join(remote, "app.log");
+    await writeFile(source, "line one\n");
+    const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "app.log" });
+    expect(textOf(result)).toBe(
+      `Downloaded example-host-4:${source} as ${sshd.user} to ${join(f.workDir, "app.log")}.\n` +
+        `Size: 9 bytes. SHA-256: ${sha256("line one\n")}.`,
+    );
+    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("line one\n");
+    const part = `${f.workDir}/.app.log.ssh-secrets-mcp-[0-9a-f]{12}.part`.replaceAll(".", "\\.");
+    expect(f.warnings).toEqual([expect.stringMatching(new RegExp(`^ssh-secrets-mcp: could not remove ${part}: EPERM$`))]);
   });
 
   test("does not create a missing local folder", async () => {
