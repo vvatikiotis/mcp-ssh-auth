@@ -6,8 +6,10 @@ import { TailBuffer } from "./tail-buffer.ts";
 
 /** Combined stdout and stderr keep only their last 1 MB, so a long run cannot exhaust memory. */
 export const KEPT_OUTPUT_BYTES = 1_048_576;
-/** After SIGTERM to the process group, SIGKILL follows this long after. */
+/** After SIGTERM to the process group, SIGKILL follows this long after, unless the group is gone by then. */
 const KILL_GRACE_MS = 3_000;
+/** During the kill grace, check this often whether the process group is gone. */
+const GROUP_CHECK_MS = 100;
 /** After the child exits, wait this long for its pipes to close before giving up on them. */
 const PIPE_GRACE_MS = 500;
 
@@ -55,6 +57,16 @@ const killGroup = (child: ChildProcess, signal: NodeJS.Signals, warn: (line: str
   }
 };
 
+const groupGone = (child: ChildProcess): boolean => {
+  if (child.pid === undefined) return true;
+  try {
+    process.kill(-child.pid, 0);
+    return false;
+  } catch (e) {
+    return errorCode(e) === "ESRCH";
+  }
+};
+
 /**
  * Run a program and collect its output. The child leads its own process group, so a timeout or an
  * interruption (the tool call was aborted) also ends its children. The Effect ends when the child exits,
@@ -80,10 +92,20 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
     let settled = false;
     let graceTimer: NodeJS.Timeout | undefined;
     let killTimer: NodeJS.Timeout | undefined;
+    const killAfterGrace = (left: number) => {
+      killTimer = setTimeout(
+        () => {
+          if (groupGone(child)) return;
+          if (left <= GROUP_CHECK_MS) killGroup(child, "SIGKILL", options.warn);
+          else killAfterGrace(left - GROUP_CHECK_MS);
+        },
+        Math.min(left, GROUP_CHECK_MS),
+      );
+      killTimer.unref();
+    };
     const terminate = () => {
       killGroup(child, "SIGTERM", options.warn);
-      killTimer = setTimeout(() => killGroup(child, "SIGKILL", options.warn), KILL_GRACE_MS);
-      killTimer.unref();
+      if (killTimer === undefined) killAfterGrace(KILL_GRACE_MS);
     };
     const timer =
       options.timeoutMs === undefined

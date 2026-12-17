@@ -29,3 +29,45 @@ test("a process group that refuses SIGTERM writes one line to stderr; SIGKILL st
   expect(result).toMatchObject({ code: null, timedOut: true });
   expect(warnings).toEqual([`ssh-secrets-mcp: could not send SIGTERM to process group ${refused}: EPERM`]);
 });
+
+/** Records each signal sent to a process group, and what kill(2) answered: "sent" or its error code. */
+const recordGroupSignals = () => {
+  const kill = process.kill.bind(process);
+  const sent: Array<{ readonly signal: string | number | undefined; readonly outcome: string }> = [];
+  vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid >= 0 || signal === 0) return kill(pid, signal);
+    try {
+      const done = kill(pid, signal);
+      sent.push({ signal, outcome: "sent" });
+      return done;
+    } catch (e) {
+      sent.push({ signal, outcome: e instanceof Error && "code" in e ? String(e.code) : "unknown" });
+      throw e;
+    }
+  });
+  return sent;
+};
+
+test("a process group that ends on SIGTERM gets no SIGKILL after the kill grace", async () => {
+  const sent = recordGroupSignals();
+  const result = await Effect.runPromise(
+    runProcess("/bin/sleep", ["30"], { env: process.env, timeoutMs: 100, warn: () => {} }),
+  );
+  expect(result).toMatchObject({ code: null, timedOut: true });
+  await Effect.runPromise(Effect.sleep("3500 millis"));
+  expect(sent.map((s) => s.signal)).toEqual(["SIGTERM"]);
+});
+
+test("a process group that outlives its leader gets SIGKILL after the kill grace", async () => {
+  const sent = recordGroupSignals();
+  // The leader ends on SIGTERM; the sleep it started, in the same process group, ignores SIGTERM.
+  const result = await Effect.runPromise(
+    runProcess("/bin/sh", ["-c", `sh -c 'trap "" TERM; exec sleep 30' & wait`], {
+      env: process.env,
+      timeoutMs: 300,
+      warn: () => {},
+    }),
+  );
+  expect(result).toMatchObject({ timedOut: true });
+  await vi.waitFor(() => expect(sent).toContainEqual({ signal: "SIGKILL", outcome: "sent" }), { timeout: 5_000 });
+});
