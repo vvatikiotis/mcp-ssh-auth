@@ -8,9 +8,10 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, copyFile, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Effect } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { failingFileSystem } from "./failing-file-system.ts";
-import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
+import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, testClock, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 let sshd: TestSshd;
@@ -27,6 +28,12 @@ let remote: string;
  * with the file on its stdin (`sha256sum /path`).
  */
 const slowFlag = () => join(fakeBin, "slow");
+
+/**
+ * While this file exists, a fake program fails once, deleting the file, when a line names it with the file its stdout
+ * goes to (`cat >/path`).
+ */
+const failFlag = () => join(fakeBin, "fail");
 
 /** While this file exists, the fake `stat` fails for each path it names, one per line. */
 const statFailsFlag = () => join(fakeBin, "stat-fails");
@@ -58,6 +65,10 @@ beforeAll(async () => {
         // The file on its stdin: /proc on Linux, lsof on macOS, which has no /proc.
         "  in=$(readlink /proc/$$/fd/0 2>/dev/null || /usr/sbin/lsof -a -p $$ -d 0 -Fn 2>/dev/null | sed -n 's/^n//p')",
         `  if grep -qxF "${name}" ${slowFlag()} || grep -qxF "${name} $in" ${slowFlag()}; then sleep 10; fi`,
+        "fi",
+        `if [ -f ${failFlag()} ]; then`,
+        "  out=$(readlink /proc/$$/fd/1 2>/dev/null || /usr/sbin/lsof -a -p $$ -d 1 -Fn 2>/dev/null | sed -n 's/^n//p')",
+        `  if grep -qxF "${name} >$out" ${failFlag()}; then rm -f ${failFlag()}; exit 1; fi`,
         "fi",
         `exec ${real} "$@"`,
         "",
@@ -97,6 +108,7 @@ afterEach(async () => {
   await fixture?.close();
   fixture = undefined;
   await rm(slowFlag(), { force: true });
+  await rm(failFlag(), { force: true });
   await rm(statFailsFlag(), { force: true });
   await rm(statPrintsFlag(), { force: true });
   await rm(join(hostHome, ".ssh-secrets-mcp-backups"), { recursive: true, force: true });
@@ -202,7 +214,7 @@ describe("ssh_put", () => {
   });
 });
 
-/** The only backup the Host has: its path below `~/.ssh-secrets-mcp-backups/<timestamp>/`, and that timestamp. */
+/** The only backup folder the Host has: `~/.ssh-secrets-mcp-backups/<the time the Connection opened>/`, and that time. */
 const onlyBackup = async () => {
   const root = join(hostHome, ".ssh-secrets-mcp-backups");
   const stamps = await readdir(root);
@@ -867,6 +879,118 @@ describe("ssh_put stopped half way", () => {
       expect(await readdir(hostTmp)).toEqual([]);
     });
     noScriptLeft();
+  });
+});
+
+/** ssh_put's backup folders on the Host. */
+const backupRoot = () => join(hostHome, ".ssh-secrets-mcp-backups");
+/** The backup folder of a Connection that a test clock opened at 0, and of one it opened 1 s later. */
+const FIRST_FOLDER = "1970-01-01T00-00-00-000Z";
+const SECOND_FOLDER = "1970-01-01T00-00-01-000Z";
+
+/** Upload `contents` to `target` with ssh_put. */
+const put = async (f: Fixture, target: string, contents: string) => {
+  await writeFile(join(f.workDir, "app.conf"), contents);
+  return f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+};
+
+describe("ssh_put keeps one backup folder for each Connection", () => {
+  test("two uploads of a file keep it as it was before the first, in the folder named after the time the Connection opened", async () => {
+    const clock = testClock();
+    const f = await connected({ clock });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await chmod(target, 0o640);
+    await Effect.runPromise(clock.adjust(60_000));
+
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+    const result = await put(f, target, "second\n");
+
+    const backup = join(backupRoot(), FIRST_FOLDER, target);
+    expect(textOf(result)).toBe(
+      `Uploaded ${join(f.workDir, "app.conf")} to example-host-4:${target} as ${sshd.user}.\n` +
+        `Size: 7 bytes. SHA-256: ${sha256("second\n")} (checked on the Host).\n` +
+        `The backup from before this Connection first changed the file stays in ${backup}. The file kept its owner ${sshd.user}, group ${group}, mode 0640.`,
+    );
+    expect(await readFile(target, "utf8")).toBe("second\n");
+    expect(await readdir(backupRoot())).toEqual([FIRST_FOLDER]);
+    expect(await readFile(backup, "utf8")).toBe("old\n");
+  });
+
+  test("a later upload whose write fails restores the file as it was before that upload, and leaves the first backup unchanged", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+    await writeFile(failFlag(), `cat >${target}\n`);
+
+    const result = await put(f, target, "second\n");
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(
+      new RegExp(
+        `^ssh_put to example-host-4:${target} failed: Writing ${target} failed; restored the old file from the temporary backup ` +
+          `${join(backupRoot(), FIRST_FOLDER)}-temporary-[0-9a-f]{16}${target}, then deleted it\\.$`,
+      ),
+    );
+    expect(await readFile(target, "utf8")).toBe("first\n");
+    expect(await readdir(backupRoot())).toEqual([FIRST_FOLDER]);
+    expect(await readFile(join(backupRoot(), FIRST_FOLDER, target), "utf8")).toBe("old\n");
+  });
+
+  test("a later upload that times out restores the file as it was before that upload, and leaves the first backup unchanged", async () => {
+    const f = await connected({ ...fast, clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+    await slow("sha256sum", target);
+
+    const result = await put(f, target, "second\n");
+
+    expect(textOf(result)).toMatch(
+      new RegExp(
+        `^ssh_put to example-host-4:${target} timed out after 1\\.5 s\\. Restored ${target} from the temporary backup ` +
+          `${join(backupRoot(), FIRST_FOLDER)}-temporary-[0-9a-f]{16}${target}, then deleted it\\.$`,
+      ),
+    );
+    expect(await readFile(target, "utf8")).toBe("first\n");
+    expect(await readdir(backupRoot())).toEqual([FIRST_FOLDER]);
+    expect(await readFile(join(backupRoot(), FIRST_FOLDER, target), "utf8")).toBe("old\n");
+    expect(await readdir(hostTmp)).toEqual([]);
+    noScriptLeft();
+  });
+
+  test("a second upload of a file the Connection created keeps no backup", async () => {
+    const f = await connected();
+    const target = join(remote, "app.conf");
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+
+    const result = await put(f, target, "second\n");
+
+    expect(textOf(result)).toMatch(
+      new RegExp(`\\nNo backup: this Connection created the file\\. The file kept its owner ${sshd.user}, group ${group}, mode 0644\\.$`),
+    );
+    expect(await readFile(target, "utf8")).toBe("second\n");
+    expect(await readdir(backupRoot())).toEqual([]);
+  });
+
+  test("a new Connection backs up into a new folder, named after the time it opened", async () => {
+    const clock = testClock();
+    const f = await connected({ clock });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+    await f.callTool("ssh_close", { host: "example-host-4" });
+    await Effect.runPromise(clock.adjust(1000));
+    expect(textOf(await f.callTool("ssh_connect", { host: "example-host-4", address: sshd.address }))).toMatch(/^Connected/);
+
+    const result = await put(f, target, "second\n");
+
+    const backup = join(backupRoot(), SECOND_FOLDER, target);
+    expect(textOf(result)).toMatch(new RegExp(`\\nBackup of the old file: ${backup}\\. `));
+    expect((await readdir(backupRoot())).sort()).toEqual([FIRST_FOLDER, SECOND_FOLDER]);
+    expect(await readFile(join(backupRoot(), FIRST_FOLDER, target), "utf8")).toBe("old\n");
+    expect(await readFile(backup, "utf8")).toBe("first\n");
   });
 });
 

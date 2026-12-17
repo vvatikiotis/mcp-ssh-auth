@@ -266,8 +266,9 @@ const tools: ReadonlyArray<ToolSpec> = [
       name: "ssh_put",
       description:
         "Upload one local file to an absolute path on a Host with an open Connection, as the Login user. An existing " +
-        "remote file is backed up to ~/.ssh-secrets-mcp-backups/<timestamp>/… on the Host and overwritten in place, " +
-        "keeping its owner, group and mode; a new file gets mode (default 0644). The SHA-256 is checked on the Host, and " +
+        "remote file is backed up to ~/.ssh-secrets-mcp-backups/<time the Connection opened>/… on the Host and " +
+        "overwritten in place, keeping its owner, group and mode; only its first backup on a Connection is kept. A new " +
+        "file gets mode (default 0644). The SHA-256 is checked on the Host, and " +
         `a failed write is undone. The remote folder must exist. ${TRANSFER_RULES}`,
     },
     PutArgs,
@@ -297,8 +298,9 @@ const tools: ReadonlyArray<ToolSpec> = [
       description:
         "Upload one local file to an absolute path on a Host with an open Connection, through sudo (as root), when its " +
         "Allowlist entry allows sudo: for files the Login user cannot write. The MCP server gives sudo the Login user's " +
-        "password. An existing remote file is backed up to /var/backups/ssh-secrets-mcp/<timestamp>/… on the Host and " +
-        "overwritten in place, keeping its owner, group and mode; a new file gets mode (default 0644) and owner (default " +
+        "password. An existing remote file is backed up to /var/backups/ssh-secrets-mcp/<time the Connection opened>/… " +
+        "on the Host and overwritten in place, keeping its owner, group and mode; only its first backup on a Connection " +
+        "is kept. A new file gets mode (default 0644) and owner (default " +
         "root:root). The SHA-256 is checked on the Host, and a failed write is undone. The remote folder must exist. " +
         `Output that contains the sudo password is withheld and the Connection closed. ${TRANSFER_RULES}`,
     },
