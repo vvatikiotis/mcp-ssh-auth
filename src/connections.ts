@@ -59,17 +59,53 @@ export interface ConnectionsOptions {
   readonly askpass: Uint8Array;
 }
 
+/** What `ssh_put` and `ssh_put_sudo` recorded of a remote file on one Connection. */
+export type FirstBackup =
+  /** The backup that holds the file as it was before this Connection first changed it. */
+  | { readonly _tag: "Kept"; readonly path: string }
+  /** An upload on this Connection created the file, and succeeded. */
+  | { readonly _tag: "Created" };
+
+/** One upload of a remote file, holding the Connection's lock on that file. */
+export interface Upload {
+  /** What this Connection recorded of the file: unset if no upload on it backed the file up or created it yet. */
+  readonly recorded: FirstBackup | undefined;
+  /** Records the file's first backup, or that this Connection created it. A file's first record stays. */
+  readonly record: (first: FirstBackup) => Effect.Effect<void>;
+}
+
 /** What a transfer tool needs of an open Connection. */
 export interface OpenConnection {
   readonly handle: ConnectionHandle;
   /** When the Connection opened, read once by `ssh_connect`: `ssh_put` and `ssh_put_sudo` back up into a folder named after it. */
   readonly openedAt: DateTime.Utc;
   /**
-   * The remote files `ssh_put` and `ssh_put_sudo` backed up or created on this Connection, by remote path: the path
-   * of the first backup, or `undefined` for a file this Connection created.
+   * Runs `use`, one upload of `remotePath` by `ssh_put` or `ssh_put_sudo`, once no other upload of that path on this
+   * Connection runs: both tools wait on the same lock, which `use` holds until it ends.
    */
-  readonly firstBackups: Map<string, string | undefined>;
+  readonly upload: <A, E, R>(remotePath: string, use: (upload: Upload) => Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }
+
+const makeUpload = (): OpenConnection["upload"] => {
+  const records = new Map<string, FirstBackup>();
+  const locks = new Map<string, Semaphore.Semaphore>();
+  return (remotePath, use) =>
+    Effect.suspend(() => {
+      const lock = locks.get(remotePath) ?? Semaphore.makeUnsafe(1);
+      locks.set(remotePath, lock);
+      return lock.withPermit(
+        Effect.suspend(() =>
+          use({
+            recorded: records.get(remotePath),
+            record: (first) =>
+              Effect.sync(() => {
+                if (!records.has(remotePath)) records.set(remotePath, first);
+              }),
+          }),
+        ),
+      );
+    });
+};
 
 /** One Connection this MCP server opened. */
 interface Connection extends OpenConnection {
@@ -107,7 +143,8 @@ export interface RunSudoRequest extends HostRequest {
 }
 
 /** What a `_sudo` tool runs with: the open Connection, and the Login user's sudo password. */
-export interface SudoAccess extends OpenConnection {
+export interface SudoAccess {
+  readonly connection: OpenConnection;
   readonly password: Redacted.Redacted<string>;
 }
 
@@ -629,7 +666,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           Effect.flatMap(({ how }) => Effect.map(DateTime.now, (openedAt) => ({ how, openedAt }))),
           Effect.onExit((exit) => (exit._tag === "Success" ? Effect.void : exitMaster(handle))),
         );
-        open.set(host, { handle, openedAt, firstBackups: new Map(), route, forwards: new Map(), forwardLock: Semaphore.makeUnsafe(1) });
+        open.set(host, { handle, openedAt, upload: makeUpload(), route, forwards: new Map(), forwardLock: Semaphore.makeUnsafe(1) });
         return { text: `Connected to '${host}' as ${loginUser} (${routeText(route)}; login: ${how}).` };
       }).pipe(
         Effect.ensuring(
@@ -802,7 +839,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       }
       const connection = yield* requireOpen(host);
       const password = yield* sudoPassword(host, connection.handle.loginUser);
-      return { handle: connection.handle, openedAt: connection.openedAt, firstBackups: connection.firstBackups, password };
+      return { connection, password };
     });
 
   const withhold: Connections["withhold"] = (host) =>
@@ -819,7 +856,10 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
 
   const runSudo: Connections["runSudo"] = ({ entry, host, command, timeoutMs }) =>
     Effect.gen(function* () {
-      const { handle, password } = yield* sudo({ entry, host });
+      const {
+        connection: { handle },
+        password,
+      } = yield* sudo({ entry, host });
       const result = yield* runProcess(SSH_BIN, remoteArgs(handle, sudoCommand(command)), {
         env: sshEnv(options.ssh.env),
         timeoutMs,

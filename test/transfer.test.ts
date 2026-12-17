@@ -30,10 +30,13 @@ let remote: string;
 const slowFlag = () => join(fakeBin, "slow");
 
 /**
- * While this file exists, a fake program fails once, deleting the file, when a line names it with the file its stdout
- * goes to (`cat >/path`).
+ * While this file exists, a fake program fails once for each line that names it with the file its stdout goes to
+ * (`cat >/path`), deleting that line.
  */
 const failFlag = () => join(fakeBin, "fail");
+
+/** While this file exists, the fake `rm` fails for every path that starts with the file's first line. */
+const rmFailsFlag = () => join(fakeBin, "rm-fails");
 
 /** While this file exists, the fake `stat` fails for each path it names, one per line. */
 const statFailsFlag = () => join(fakeBin, "stat-fails");
@@ -68,7 +71,10 @@ beforeAll(async () => {
         "fi",
         `if [ -f ${failFlag()} ]; then`,
         "  out=$(readlink /proc/$$/fd/1 2>/dev/null || /usr/sbin/lsof -a -p $$ -d 1 -Fn 2>/dev/null | sed -n 's/^n//p')",
-        `  if grep -qxF "${name} >$out" ${failFlag()}; then rm -f ${failFlag()}; exit 1; fi`,
+        `  if grep -qxF "${name} >$out" ${failFlag()}; then`,
+        `    awk -v l="${name} >$out" '!done && $0 == l { done = 1; next } { print }' ${failFlag()} > ${failFlag()}.left`,
+        `    mv ${failFlag()}.left ${failFlag()}; exit 1`,
+        "  fi",
         "fi",
         `exec ${real} "$@"`,
         "",
@@ -76,6 +82,21 @@ beforeAll(async () => {
       { mode: 0o755 },
     );
   }
+  // rm fails for the paths the flag file names, giving a reason on stderr as a real rm does.
+  const realRm = execFileSync("/bin/sh", ["-c", "command -v rm"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).trim();
+  await writeFile(
+    join(fakeBin, "rm"),
+    [
+      "#!/bin/sh",
+      `if [ -f ${rmFailsFlag()} ]; then`,
+      `  IFS= read -r prefix < ${rmFailsFlag()}`,
+      `  for a; do case $a in "$prefix"*) echo "rm: cannot remove '$a': Permission denied" >&2; exit 1;; esac; done`,
+      "fi",
+      `exec ${realRm} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
   // stat fails for a path the flag file names, giving a reason on stderr as a real stat does. Only in the form this
   // machine's stat accepts (-c for GNU, -f for BSD): the other form runs the real stat, as it would on a real Host.
   const realStat = execFileSync("/bin/sh", ["-c", "command -v stat"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).trim();
@@ -109,6 +130,7 @@ afterEach(async () => {
   fixture = undefined;
   await rm(slowFlag(), { force: true });
   await rm(failFlag(), { force: true });
+  await rm(rmFailsFlag(), { force: true });
   await rm(statFailsFlag(), { force: true });
   await rm(statPrintsFlag(), { force: true });
   await rm(join(hostHome, ".ssh-secrets-mcp-backups"), { recursive: true, force: true });
@@ -809,8 +831,19 @@ const eventually = async (check: () => Promise<void>) => {
 
 const fast = { transferTimeoutMs: 1500 };
 
+/** The fake programs running on the Host, one per line. */
+const slowedPrograms = () => spawnSync("pgrep", ["-f", "-a", fakeBin], { encoding: "utf8" }).stdout.trim();
+
 /** No stopped ssh_put script is still running on the Host: the slowed fake program would still be waiting. */
-const noScriptLeft = () => expect(spawnSync("pgrep", ["-f", "-a", fakeBin], { encoding: "utf8" }).stdout.trim()).toBe("");
+const noScriptLeft = () => expect(slowedPrograms()).toBe("");
+
+/** Stop slowing the fake programs, and end the waits that have started. */
+const wakeSlowed = async () => {
+  await rm(slowFlag(), { force: true });
+  for (const pid of spawnSync("pgrep", ["-f", fakeBin], { encoding: "utf8" }).stdout.split("\n").filter((line) => line !== "")) {
+    spawnSync("pkill", ["-P", pid, "sleep"]);
+  }
+};
 
 describe("ssh_put stopped half way", () => {
   test("on timeout, restores the backup of an existing file, in place", async () => {
@@ -882,17 +915,16 @@ describe("ssh_put stopped half way", () => {
   });
 });
 
-/** ssh_put's backup folders on the Host. */
 const backupRoot = () => join(hostHome, ".ssh-secrets-mcp-backups");
-/** The backup folder of a Connection that a test clock opened at 0, and of one it opened 1 s later. */
 const FIRST_FOLDER = "1970-01-01T00-00-00-000Z";
 const SECOND_FOLDER = "1970-01-01T00-00-01-000Z";
 
-/** Upload `contents` to `target` with ssh_put. */
 const put = async (f: Fixture, target: string, contents: string) => {
   await writeFile(join(f.workDir, "app.conf"), contents);
   return f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
 };
+
+const temporaryFolder = `${FIRST_FOLDER}-temporary-[0-9a-f]{16}`;
 
 describe("ssh_put keeps one backup folder for each Connection", () => {
   test("two uploads of a file keep it as it was before the first, in the folder named after the time the Connection opened", async () => {
@@ -972,6 +1004,170 @@ describe("ssh_put keeps one backup folder for each Connection", () => {
     );
     expect(await readFile(target, "utf8")).toBe("second\n");
     expect(await readdir(backupRoot())).toEqual([]);
+  });
+
+  test("two uploads of a file at once run one after the other, and only the first keeps a backup", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await writeFile(join(f.workDir, "a.conf"), "a\n");
+    await writeFile(join(f.workDir, "b.conf"), "b\n");
+    await slow("cat");
+
+    const calls = ["a.conf", "b.conf"].map((local) =>
+      f.callTool("ssh_put", { host: "example-host-4", local_path: local, remote_path: target }),
+    );
+    // The first upload waits in the slowed cat; run at once, the second would wait there too.
+    await eventually(async () => expect(slowedPrograms()).not.toBe(""));
+    await Effect.runPromise(Effect.sleep("500 millis"));
+    await wakeSlowed();
+    const texts = (await Promise.all(calls)).map(textOf);
+
+    const backup = join(backupRoot(), FIRST_FOLDER, target);
+    const made = texts.filter((text) => text.includes(`\nBackup of the old file: ${backup}. `));
+    const named = texts.filter((text) => text.includes(`\nThe backup from before this Connection first changed the file stays in ${backup}. `));
+    expect([made.length, named.length]).toEqual([1, 1]);
+    const [second] = named;
+    expect(await readFile(target, "utf8")).toBe(second?.startsWith(`Uploaded ${join(f.workDir, "a.conf")} `) ? "a\n" : "b\n");
+    expect(await readFile(backup, "utf8")).toBe("old\n");
+    expect(await readdir(backupRoot())).toEqual([FIRST_FOLDER]);
+  });
+
+  test("a backup made by a first upload that then failed stays the first backup", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await writeFile(failFlag(), `cat >${target}\n`);
+    const backup = join(backupRoot(), FIRST_FOLDER, target);
+    expect(textOf(await put(f, target, "first\n"))).toBe(
+      `ssh_put to example-host-4:${target} failed: Writing ${target} failed; restored the old file from the backup ${backup}.`,
+    );
+
+    const result = await put(f, target, "second\n");
+
+    expect(textOf(result)).toMatch(new RegExp(`\\nThe backup from before this Connection first changed the file stays in ${backup}\\. `));
+    expect(await readFile(backup, "utf8")).toBe("old\n");
+    expect(await readdir(backupRoot())).toEqual([FIRST_FOLDER]);
+  });
+
+  test("a file whose first upload created it, then failed and removed it, does not count as created by the Connection", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(failFlag(), `cat >${target}\n`);
+    expect(textOf(await put(f, target, "first\n"))).toBe(`ssh_put to example-host-4:${target} failed: Writing ${target} failed; removed the new file.`);
+    await writeFile(target, "written by someone else\n");
+
+    const result = await put(f, target, "second\n");
+
+    const backup = join(backupRoot(), FIRST_FOLDER, target);
+    expect(textOf(result)).toMatch(new RegExp(`\\nBackup of the old file: ${backup}\\. `));
+    expect(await readFile(backup, "utf8")).toBe("written by someone else\n");
+  });
+
+  test("a first upload that ended before its backup leaves the first backup to the next upload", async () => {
+    const f = await connected({ ...fast, clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await slow("cat");
+    expect(textOf(await put(f, target, "first\n"))).toBe(`ssh_put to example-host-4:${target} timed out after 1.5 s. ${target} was not changed.`);
+    await rm(slowFlag());
+
+    const result = await put(f, target, "second\n");
+
+    const backup = join(backupRoot(), FIRST_FOLDER, target);
+    expect(textOf(result)).toMatch(new RegExp(`\\nBackup of the old file: ${backup}\\. `));
+    expect(await readFile(backup, "utf8")).toBe("old\n");
+  });
+
+  test("something other than a regular file in place of the first backup fails the call without writing", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    const backup = join(backupRoot(), FIRST_FOLDER, target);
+    await mkdir(dirname(backup), { recursive: true });
+    await symlink(join(hostDir, "missing"), backup);
+
+    const result = await put(f, target, "new\n");
+
+    expect(textOf(result)).toBe(
+      `ssh_put to example-host-4:${target} failed: The backup to ${backup} failed: it exists and is not a regular file; ${target} was not changed.`,
+    );
+    expect(await readFile(target, "utf8")).toBe("old\n");
+  });
+
+  test("a later upload that is aborted restores the file as it was before that upload, and leaves the first backup unchanged", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+    await writeFile(join(f.workDir, "app.conf"), "second\n");
+    await slow("sha256sum", target);
+
+    const abort = new AbortController();
+    const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target }, abort.signal);
+    await eventually(async () => expect(await readFile(target, "utf8")).toBe("second\n"));
+    abort.abort();
+    await expect(call).rejects.toThrow();
+
+    await eventually(async () => {
+      expect(await readFile(target, "utf8")).toBe("first\n");
+      expect(await readdir(hostTmp)).toEqual([]);
+      expect(await readdir(backupRoot())).toEqual([FIRST_FOLDER]);
+    });
+    expect(await readFile(join(backupRoot(), FIRST_FOLDER, target), "utf8")).toBe("old\n");
+    noScriptLeft();
+  });
+
+  test("a later upload whose write fails and whose restoring fails keeps the temporary backup, and names it", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+    await writeFile(failFlag(), `cat >${target}\ncat >${target}\n`);
+
+    const result = await put(f, target, "second\n");
+
+    const kept = new RegExp(
+      `^ssh_put to example-host-4:${target} failed: Writing ${target} failed; RESTORING FAILED: ${target} may be damaged\\. ` +
+        `The old file is in (${join(backupRoot(), temporaryFolder)}${target})\\.$`,
+    ).exec(textOf(result))?.[1];
+    expect(kept).toBeDefined();
+    expect(await readFile(kept ?? "", "utf8")).toBe("first\n");
+    expect(await readFile(join(backupRoot(), FIRST_FOLDER, target), "utf8")).toBe("old\n");
+  });
+
+  test("a temporary backup that cannot be deleted is named in the result", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+    await writeFile(rmFailsFlag(), `${join(backupRoot(), FIRST_FOLDER)}-temporary-\n`);
+
+    const result = await put(f, target, "second\n");
+
+    const left = new RegExp(`\\nThe temporary backup (${join(backupRoot(), temporaryFolder)}) could not be deleted\\.$`).exec(textOf(result))?.[1];
+    expect(left).toBeDefined();
+    expect(await readFile(join(left ?? "", target), "utf8")).toBe("first\n");
+    expect(await readFile(target, "utf8")).toBe("second\n");
+  });
+
+  test("a temporary backup that cannot be deleted after restoring is named in the error", async () => {
+    const f = await connected({ clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+    await writeFile(rmFailsFlag(), `${join(backupRoot(), FIRST_FOLDER)}-temporary-\n`);
+    await writeFile(failFlag(), `cat >${target}\n`);
+
+    const result = await put(f, target, "second\n");
+
+    expect(textOf(result)).toMatch(
+      new RegExp(
+        `\\nWriting ${target} failed; restored the old file from the temporary backup ` +
+          `${join(backupRoot(), temporaryFolder)}${target}; deleting it failed\\.$`,
+      ),
+    );
+    expect(await readFile(target, "utf8")).toBe("first\n");
   });
 
   test("a new Connection backs up into a new folder, named after the time it opened", async () => {
