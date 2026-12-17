@@ -205,14 +205,14 @@ See ADR 0002.
     Example: "Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 cannot be checked: EACCES. The command may or may not have run." followed by the sentence on what the Operator checks (see "A file or folder that exists but cannot be read").
   - **Given** ssh exits with 255 after a call on a Connection, and its control socket is gone **Then** the Connection vanished.
   - **Given** ssh exits with 255 after a call on a Connection, and its control socket exists and can be checked **Then** the MCP server asks the master with `ssh -O check` on that control socket. It ignores any `Control socket connect` line in the call's output: the remote command's own error output reaches the same stream, so a command could print that line and exit with 255.
-    - `ssh -O check` runs with `LogLevel=ERROR`, whatever `~/.ssh/config` sets, so ssh always prints its line.
+    - `ssh -O check` reaches only the control socket; it never connects to the Host, whatever `ControlMaster` `~/.ssh/config` sets. It runs with `LogLevel=ERROR`, whatever `~/.ssh/config` sets, so ssh always prints its line.
     - ssh's line is its error output without empty lines and without the notice OpenSSH prints when its input is not a terminal. An extra line counts as any other answer.
     - **Given** `ssh -O check` exits with 0 **Then** the Connection is open, and the agent gets only the command's own result: its output, then `[exit 255]`. Nothing is added.
       Example: `ssh_run` on example-host-2 with the command `echo 'Control socket connect(/tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56): Connection refused' >&2; exit 255` returns that line, then `[exit 255]`, as an error result, and `ssh_hosts` still reports the Connection open.
     - **Given** `ssh -O check` exits with 255, and ssh's line is exactly `Control socket connect(<control socket path>): Connection refused` or `Control socket connect(<control socket path>): No such file or directory` **Then** the Connection vanished: the MCP server forgets it and removes its stale control socket and its forward sockets, and the call fails with the vanished error of its tool.
     - **Given** `ssh -O check` gives any other answer, or none within 10 s **Then** the call fails, saying the command may or may not have run, and the MCP server still counts the Connection as open. The error has no sentence on what to do next.
       Example: "Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and ssh -O check on its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 failed: timed out after 10 s. The command may or may not have run."
-      In place of `timed out after 10 s`, the error gives ssh's line when `ssh -O check` answered.
+      In place of `timed out after 10 s`, the error gives ssh's line, without a closing period, when `ssh -O check` answered, or `ssh exited with <n>` (`ssh was stopped by a signal` when it has no exit code) when it printed no line.
 
 ### Listing Hosts
 
