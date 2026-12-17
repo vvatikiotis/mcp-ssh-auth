@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { compare, countFindings, processEnvFindings, riseDetails, shrink } from "../scripts/lint.ts";
+import { compare, countFindings, dropAllowedImports, processEnvFindings, riseDetails, shrink } from "../scripts/lint.ts";
 
 const rule = "typescript(no-non-null-assertion)";
 
@@ -75,5 +75,25 @@ describe("lint baseline", () => {
     expect(riseDetails(current, baseline, own)).toEqual([
       "Run `pnpm exec effect-tsgo oxlint --type-aware <file>` to see each oxlint finding.",
     ]);
+  });
+
+  test("a node-builtin-import finding is dropped for a Node module kept on purpose, and kept for any other", () => {
+    const text = 'import { join } from "node:path";\nimport { readFile } from "node:fs/promises";\n';
+    const finding = (offset: number, length: number) => ({
+      filename: "src/a.ts",
+      code: "effecttsgo(node-builtin-import)",
+      labels: [{ span: { offset, length } }],
+    });
+    expect(dropAllowedImports([finding(21, 11), finding(59, 18)], { "src/a.ts": text })).toEqual([finding(59, 18)]);
+  });
+
+  test("the module of a node-builtin-import finding is read at oxlint's byte offset, after a non-ASCII comment", () => {
+    const text = '// Lint … the kept modules\nimport { join } from "node:path";\n';
+    const finding = {
+      filename: "src/a.ts",
+      code: "effecttsgo(node-builtin-import)",
+      labels: [{ span: { offset: 50, length: 11 } }],
+    };
+    expect(dropAllowedImports([finding], { "src/a.ts": text })).toEqual([]);
   });
 });

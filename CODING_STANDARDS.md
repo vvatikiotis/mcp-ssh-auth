@@ -10,6 +10,7 @@ The rules to hold while writing and reviewing code in `src/`, `scripts/`, `harne
 - Each rule below names the check that enforces it: `tsc` rules in camelCase as `tsconfig.json` lists them, oxlint rules in kebab-case, the checks of `scripts/lint.ts` as `lint(…)`.
 - The pre-commit hook (`scripts/git-hooks/pre-commit`, installed by `pnpm install`) runs both when a commit touches a `.ts` file, `.oxlintrc.json`, `lint-baseline.json`, `tsconfig.json` or `package.json`. They check the working tree, not only what is staged.
 - Older oxlint findings are counted per file and rule in `lint-baseline.json`, which only shrinks. A new finding fails `pnpm lint`; fix it, never add it to the baseline. A file you touch should leave review with fewer. When a fix lowers a count, `pnpm lint` fails until you run `pnpm lint --update` in the same commit.
+- Lint serves the code, not the other way round. Choose the code that is clearest for an agent to read and change. When a lint rule fights that code, change the rule in `.oxlintrc.json` or, for a rule with no options there, in `scripts/lint.ts`, and in this file, in the same PR, with the **Operator**'s approval. Never choose a worse design to lower a count.
 - Never silence a rule with a disable comment.
 
 ## Credentials stay out of every result
@@ -23,7 +24,7 @@ The threat model in `SPEC.md` is the reason this code exists. Its rules come bef
 
 ## Effect and configuration
 
-Wherever possible, use Effect's primitives, such as `FileSystem` and `Path`, instead of Node's promise APIs, for dependency injection and typed errors (`node-builtin-import`). Effect does not leak into the MCP server's tools: an agent sees text, never an Effect type.
+Use Effect's services, such as `FileSystem` and `Clock`, instead of Node's APIs where they give typed errors or let a test supply a fake (`node-builtin-import`). Path math uses `node:path`: on Node, Effect's `Path` is the same code and adds neither. The Node APIs kept on purpose are listed, with their reasons, in `scripts/lint.ts`. Effect does not leak into the MCP server's tools: an agent sees text, never an Effect type.
 
 Read every setting a run needs at its start, in its entry point (see "Global APIs have one owner"), not at the moment of use, and pass it in. A missing or bad setting then stops the MCP server before it serves a call, and the error names the setting.
 
