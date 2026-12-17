@@ -149,8 +149,7 @@
   },
   "test/tools.test.ts": {
     "effecttsgo(node-builtin-import)": 1,
-    "effecttsgo(process-env)": 1,
-    "typescript(consistent-type-assertions)": 18,
+    "typescript(consistent-type-assertions)": 17,
     "typescript(no-non-null-assertion)": 6,
     "typescript(no-unsafe-assignment)": 3
   },

@@ -157,6 +157,7 @@ describe("an MCP server process that cannot close everything on exit", () => {
       passStore: join(dir, "password-store"),
       controlDir: join(dir, "control"),
       home: dir,
+      localUser: userInfo().username,
     };
     const { proc } = await spawnServer([closeFailsServer, JSON.stringify(options)], process.env);
     let stderr = "";
@@ -290,6 +291,7 @@ describe("Connections of an MCP server process that was killed", () => {
       // Short: socket paths must fit the Unix socket limit.
       controlDir: await mkdtemp("/tmp/sst-ctl."),
       home: dir,
+      localUser: userInfo().username,
       idleTimeout: "2m",
     };
   });

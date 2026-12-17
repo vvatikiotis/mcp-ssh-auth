@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { userInfo } from "node:os";
 import { resolve } from "node:path";
 import { Data, Effect, FileSystem, type PlatformError } from "effect";
 import { codeOf, errorCode, isMissing, nodeError, readText } from "./files.ts";
@@ -18,6 +17,8 @@ export interface SshConfigOptions {
   readonly scannedFile: string;
   /** The local username, which ssh falls back to when no `User` is set. */
   readonly localUser: string;
+  /** The Operator's home folder: where `~` and a relative `Include` path expand, and what a file under it is written as (`~/…`). */
+  readonly home: string;
   /** The program run as `ssh -G`. Default: SSH_BIN. Tests only. */
   readonly sshGBin?: string;
   /** The MCP server's environment, which every ssh it starts inherits, with `PATH` set to SAFE_PATH. */
@@ -356,6 +357,7 @@ const asWritten = (file: string, home: string): string => {
  * (`scannedFileRead`): then the scan cannot know what ssh read.
  */
 const blockSets = (
+  home: string,
   scannedFile: string,
   scannedFileRead: boolean,
   inclusions: ReadonlyArray<Inclusion>,
@@ -364,7 +366,6 @@ const blockSets = (
   includeWildcard: boolean,
 ): Effect.Effect<ReadonlyArray<string>, SshResolveError, FileSystem.FileSystem> => {
   const setting = new RegExp(`^${keyword}(?:\\s*=\\s*|\\s+)\\S`, "i");
-  const home = userInfo().homedir;
   let next = 0;
   const found = new Set<string>();
   /** Whether the block a `Host`/`Match` header starts applies to the alias. */
@@ -514,7 +515,7 @@ export const resolveHost = (alias: string, options: SshConfigOptions): Effect.Ef
     const inclusions = inclusionsOf(stderr);
     const scannedFileRead = readsFile(stderr, options.scannedFile);
     const scannedFileSets = (keyword: string, includeWildcard: boolean) =>
-      blockSets(options.scannedFile, scannedFileRead, inclusions, alias, keyword, includeWildcard);
+      blockSets(options.home, options.scannedFile, scannedFileRead, inclusions, alias, keyword, includeWildcard);
     const loginUser = valueOf(out, "user") ?? "";
     const proxyJump = valueOf(out, "proxyjump");
     const via = proxyJump ?? valueOf(out, "proxycommand");
