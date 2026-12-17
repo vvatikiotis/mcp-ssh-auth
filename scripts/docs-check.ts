@@ -37,6 +37,8 @@ export const bannedPhrases: ReadonlyArray<BannedPhrase> = [
   { phrase: "agent's tools", instead: `"the harness's tools" or "the MCP server's tools"`, pattern: /\bagent['’]s tools\b/gi },
   { phrase: "harness tools", instead: `"the harness's tools"` },
   { phrase: "MCP tools", instead: `"the MCP server's tools"` },
+  { phrase: "agent app", instead: `"Harness"` },
+  { phrase: "host app", instead: `"Harness"` },
   {
     phrase: "server",
     instead: `"MCP server"`,
