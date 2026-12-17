@@ -35,9 +35,11 @@ Verified on 2026-12-16 on Linux (Ubuntu, OpenSSH 10.2), branch `chore/consistenc
 See ADR 0002.
 
 - **Given** a harness starts the MCP server **Then** it runs as a local process on the Operator's machine and talks to the harness over stdio. It opens no network port.
+- **Given** the operating system gives the MCP server no user id (as on Windows) **When** a harness starts the MCP server **Then** it does not start: it writes one error to stderr naming the operating system, and exits with a non-zero status, before it checks the home folder, reads the config file or opens a Connection. It needs the user id for the control socket folder. **Given** the home folder path also holds a character the rule below refuses (`C:\Users\example-user` holds a backslash) **Then** only this error is written.
+  Example: "ssh-secrets-mcp cannot run on win32: the operating system gives it no user id, which it needs for the control socket folder. Version 1 runs on macOS only."
 - **Given** the path of `$HOME`, or of the home folder of the Operator's account, holds `*`, `?`, `[`, a backslash, or a character outside ASCII **When** a harness starts the MCP server **Then** it does not start: it writes one error to stderr naming the folder and the character, and exits with a non-zero status, before it reads the config file or opens a Connection. The harness shows the MCP server as failed; its log holds the error. ssh expands `~`, and the paths relative to `~/.ssh`, under one of these folders (see "Config file"), and a glob reads such characters differently from platform to platform.
   Example: `HOME=/Users/josé`: "ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é', a character outside ASCII, which ssh may expand differently from platform to platform. Use an account whose home folder path holds none of *, ?, [, a backslash or a character outside ASCII, and leave HOME set to it (Operator-Guide.md, "Home folder")."
-- This is the only problem on the Operator's machine that stops the MCP server from starting. Every other one (a bad config file, an unusable control socket folder) lets it start and fails each tool call.
+- These are the only two problems on the Operator's machine that stop the MCP server from starting. Every other one (a bad config file, an unusable control socket folder) lets it start and fails each tool call.
 - **Given** the JSON Schema made from a tool's arguments has a property that is not a schema object, or a `required` that is not a list of names (a bug in the MCP server; no tool has one) **When** a harness starts the MCP server **Then** it does not start either: it exits with a non-zero status and an error on stderr that shows that JSON Schema. It never lists the tool with arguments it has not checked.
 - Each harness starts its own MCP server process. **Given** two harnesses (or two windows) use the MCP server **Then** each process has its own **Connections** and its own approvals; while both run, neither can use or close the other's Connections.
 - **When** the harness exits and the MCP server process ends **Then** all its Connections close. Nothing keeps running in the background.
@@ -390,17 +392,7 @@ The setup of both harnesses relies on claims about the harnesses (the Claude Cod
 
 ## Approved, not implemented
 
-The Operator approved these on 2026-12-17, after a scan of the repository for places where the code and this spec disagree.
-
-### Starting on a system that gives no user id
-
-Changes the rule in "Process and lifetime" that the home folder is the only problem on the Operator's machine that stops the MCP server from starting.
-
-- **Given** the operating system gives the MCP server no user id (as on Windows) **When** a harness starts the MCP server **Then** it does not start: it writes one error to stderr naming the operating system, and exits with a non-zero status, before it checks the home folder, reads the config file or opens a Connection. It needs the user id for the control socket folder.
-  Example: "ssh-secrets-mcp cannot run on win32: the operating system gives it no user id, which it needs for the control socket folder. Version 1 runs on macOS only."
-- **Given** the operating system gives no user id and the home folder path also holds a character the home folder rule refuses (`C:\Users\example-user` holds a backslash) **Then** only this error is written.
-- "Process and lifetime" then names two problems on the Operator's machine that stop the MCP server from starting: no user id, and the home folder.
-- Today the MCP server checks the home folder first, so on Windows it reports the backslash; with a home folder it accepts, it stops with an uncaught error and a stack trace on stderr.
+None.
 
 ### Coverage gaps
 
