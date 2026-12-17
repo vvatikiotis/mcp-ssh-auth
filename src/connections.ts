@@ -40,7 +40,7 @@ import { mustWithhold } from "./withheld.ts";
  */
 const CONNECT_CAP_S = CONNECT_TIMEOUT_S + 1;
 const CONNECT_CAP_MS = CONNECT_CAP_S * 1000;
-/** `ssh -O exit` talks to a local socket only; it should return at once. */
+/** `ssh -O exit`, `-O check` and `-O forward` talk to a local socket only; they should return at once. */
 const CONTROL_TIMEOUT_MS = 10_000;
 
 export interface ConnectionsOptions {
