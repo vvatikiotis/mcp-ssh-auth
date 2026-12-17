@@ -796,7 +796,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       return yield* new ToolError({
         message:
           `SUDO PASSWORD EXPOSED: the output of sudo on '${host}' contained the sudo password used in this call, so something on the Host may have captured it. ` +
-          `Output withheld, and the Connection to '${host}' was closed. The Operator checks the Login user's shell files and sudo setup on '${host}' ` +
+          `Output withheld, and the Connection to '${host}' was closed. The Operator checks the Login user's shell files on '${host}' ` +
           `before approving sudo there again (Operator-Guide.md, "Sudo password exposed").`,
         cause: undefined,
       });
