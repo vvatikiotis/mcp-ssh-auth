@@ -399,12 +399,13 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 
 ### A file or folder that exists but cannot be read
 
-- **Given** a file or folder that the MCP server reads, or resolves (links followed), is missing **Then** that keeps the meaning this spec gives it.
+- **Given** a file or folder that the MCP server reads, or resolves (links followed), is missing (it does not exist, or a part of its path is not a folder) **Then** that keeps the meaning this spec gives it.
   - **Given** it exists but cannot be read or resolved (for example its permissions refuse it, or a link loops) **Then** the call, or the check, fails, naming the path and the error code ("no error code" when the error has none).
   - It never acts as if the file were missing or empty, and never falls back to a default.
   - This is the rule the `pass` store already follows (see "Reading Credentials"), made the rule for every file; the cases below follow from it.
 - `Include` (see "Config file"):
   - **Given** `~/.ssh/config` or a file it includes exists but cannot be read, or a plain `Include` path cannot be checked **Then** the check fails for that Host, naming the file and the error code.
+  - **Given** `~/.ssh/config` or a file it includes is a folder **Then** it is read as empty, as ssh reads it; an `Include` that names a folder fails the check (see "Config file").
   - **Given** the folder an accepted glob is matched in cannot be read **Then** the glob matches no files and the check does not fail for it: ssh does the same (OpenSSH 10.2 reports that the glob "matched no files" and goes on), so it reads nothing there either.
 - `~/.gnupg/gpg-agent.conf` (see "Reading Credentials"): **Given** it exists but cannot be read **Then** reading an entry fails at once, naming the file and the error code; the MCP server never assumes gpg-agent's default pinentry instead. **Given** it is missing **Then** gpg-agent's default pinentry is checked. **Given** the pinentry to check exists but cannot be resolved **Then** reading an entry fails the same way.
 - Finding `pass` and `gpg` (see "Reading Credentials"): **Given** a candidate in a search folder, or `pass_path` or `gpg_path`, exists but cannot be checked **Then** the call, or the config file check, fails, naming the path and the error code; the search does not go on to the next folder.

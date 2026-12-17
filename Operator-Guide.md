@@ -110,6 +110,8 @@ Each message names the Host. Those about an `Include` line end with the file and
 | `Cannot tell which files ~/.ssh/config includes for '<alias>': the Include argument '<arg>' holds <reason>` | One of the refused forms above | Rewrite the `Include` as the table above says |
 | `… the Include argument '<arg>' names the folder …` or `… matches the folder …` | The `Include` reaches a folder | Name files instead |
 | `… ssh may match the Include argument '<arg>' differently against <folder>, which holds a name outside ASCII` | A name outside ASCII in a folder that a glob is matched in | Rename or move every file there whose name is outside ASCII, even one the glob does not match |
+| `… <file> cannot be read: <code>` | `~/.ssh/config`, or a file it includes, exists but this OS user cannot read it | Make it readable by this OS user: `chmod u+r <file>` |
+| `… the Include argument '<arg>' names <path>, which cannot be checked` (or `matches`) | A path the `Include` names, or a folder above it, cannot be checked: its permissions refuse it, or a link loops | Make it, and every folder above it, readable by this OS user |
 | `… ssh did not report <path>, which exists` | ssh's list of included files is missing a file that the `Include` names | Run `ssh -vvv -G <alias>` and look for an `Including file` line for that path. If ssh prints none, its debug output has changed: report it |
 | `… ssh's debug output has changed (it does not say it read <file>)` | This ssh does not print `Reading configuration data` lines, so the MCP server cannot tell what ssh read | Report it, with `ssh -V`. Until the MCP server handles that ssh, Hosts work only without `Include` lines: copy the included blocks into `~/.ssh/config` |
 
