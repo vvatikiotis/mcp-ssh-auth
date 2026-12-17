@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { FileSystem, Layer } from "effect";
 import { ALIVE_SOCKET } from "../src/control-dir.ts";
 import { GPG_FOLDER } from "../src/credentials.ts";
 import { startMcpServer } from "../src/server.ts";
@@ -32,6 +33,8 @@ export interface FixtureOptions {
   readonly apiTimeoutMs?: number;
   /** The program run as `ssh -G`, instead of /usr/bin/ssh. */
   readonly sshGBin?: string;
+  /** The file system every file operation of the MCP server goes through, instead of Node's. */
+  readonly fileSystem?: Layer.Layer<FileSystem.FileSystem>;
 }
 
 export interface Fixture {
@@ -97,6 +100,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
     ...(options.apiTimeoutMs === undefined ? {} : { apiTimeoutMs: options.apiTimeoutMs }),
     ...(options.sshGBin === undefined ? {} : { sshGBin: options.sshGBin }),
+    ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
     env: process.env,
     warn: (line) => warnings.push(line),
   });

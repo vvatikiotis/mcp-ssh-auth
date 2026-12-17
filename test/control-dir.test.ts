@@ -5,9 +5,10 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { Effect } from "effect";
+import { Effect, type FileSystem, type Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ALIVE_SOCKET, BUILDING_PREFIX, type ControlDir, controlDirPath, makeControlDir } from "../src/control-dir.ts";
+import { failingFileSystem } from "./failing-file-system.ts";
 import { runsAsRoot } from "./fixture.ts";
 
 let base: string;
@@ -21,10 +22,17 @@ afterEach(async () => {
   await rm(base, { recursive: true, force: true });
 });
 
-/** Make the control socket folder at `path`; the lines it writes to stderr go to `warnings`. */
-const make = async (path: string, warnings: string[] = []) => {
+/**
+ * Make the control socket folder at `path`, with Node's `FileSystem` or `fileSystem`; the lines it writes to stderr go
+ * to `warnings`.
+ */
+const make = async (
+  path: string,
+  warnings: string[] = [],
+  fileSystem: Layer.Layer<FileSystem.FileSystem> = NodeFileSystem.layer,
+) => {
   const dir = await Effect.runPromise(
-    makeControlDir(path, { env: process.env, warn: (line) => warnings.push(line) }).pipe(Effect.provide(NodeFileSystem.layer)),
+    makeControlDir(path, { env: process.env, warn: (line) => warnings.push(line) }).pipe(Effect.provide(fileSystem)),
   );
   made.push(dir);
   return dir;
@@ -164,6 +172,23 @@ describe("the subfolder of one MCP server process", () => {
     expect(warnings).toEqual([`ssh-secrets-mcp: could not remove ${gone}: EACCES`]);
   });
 
+  test("of a process that ended, which cannot be listed, writes one line to stderr; the process still starts", async () => {
+    const path = join(base, "control");
+    await mkdir(path, { mode: 0o700 });
+    // A process that ended before its alive socket existed. Locking the folder would hide that it ended (its alive
+    // socket could not be checked either), so only the listing fails.
+    const gone = join(path, "goneProcessName03");
+    await mkdir(gone, { mode: 0o700 });
+    const warnings: string[] = [];
+    const dir = await make(
+      path,
+      warnings,
+      failingFileSystem((method, p) => (method === "readDirectoryEntries" && p === gone ? "EACCES" : undefined)),
+    );
+    expect((await stat(join(dir.subfolder, ALIVE_SOCKET))).isSocket()).toBe(true);
+    expect(warnings).toEqual([`ssh-secrets-mcp: could not list ${gone}: EACCES`]);
+  });
+
   test("of a busy process, refusing the first check but answering a later one, is left alone", async () => {
     const path = join(base, "control");
     await mkdir(path, { mode: 0o700 });
@@ -251,6 +276,18 @@ describe("a subfolder left half-built", () => {
     } finally {
       await new Promise<void>((resolve) => alive.close(() => resolve()));
     }
+  });
+
+  test("that cannot be checked is left alone, and writes one line to stderr; the process still starts", async () => {
+    const path = join(base, "control");
+    await mkdir(path, { mode: 0o700 });
+    // The control socket folder is this user's, mode 0700: no real permission stops this user's lstat in it.
+    const folder = await halfBuilt(path, "lockedBuilding01", 61_000);
+    const warnings: string[] = [];
+    const dir = await make(path, warnings, failingFileSystem((method, p) => (method === "lstat" && p === folder ? "EACCES" : undefined)));
+    expect((await stat(join(dir.subfolder, ALIVE_SOCKET))).isSocket()).toBe(true);
+    expect((await stat(folder)).isDirectory()).toBe(true);
+    expect(warnings).toEqual([`ssh-secrets-mcp: could not check ${folder}: EACCES`]);
   });
 
   test("last changed 1 minute ago or less, with no alive socket yet, is left alone", async () => {

@@ -4,6 +4,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { failingFileSystem } from "./failing-file-system.ts";
 import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
@@ -521,13 +522,16 @@ describe("Connection lifetime", () => {
 });
 
 describe("vanished Connection", () => {
+  /** Kill the master on `socket` without letting it clean up: its socket file stays behind. */
+  const killMaster = (socket: string) => {
+    const pid = Number(/pid=(\d+)/.exec(spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${socket}`, "x"], { encoding: "utf8" }).stderr)?.[1]);
+    process.kill(pid, "SIGKILL");
+  };
+
   test("a Connection that vanished before the call fails it and never logs in again", async () => {
     const f = await start();
     await connect(f);
-    const socket = await controlSocket(f);
-    // Kill the master without letting it clean up: its socket file stays behind.
-    const pid = Number(/pid=(\d+)/.exec(spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${socket}`, "x"], { encoding: "utf8" }).stderr)?.[1]);
-    process.kill(pid, "SIGKILL");
+    killMaster(await controlSocket(f));
     const logins = await authCount();
     const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" });
     expect(ran.isError).toBe(true);
@@ -538,6 +542,19 @@ describe("vanished Connection", () => {
     expect(await authCount()).toEqual(logins);
     expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
     expect(textOf(await connect(f))).toMatch(/^Connected to 'example-host-4'/);
+  });
+
+  test("a vanished Connection whose control socket cannot be removed fails the call as usual, and writes one line to stderr", async () => {
+    let socket = "";
+    const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "remove" && p === socket ? "EACCES" : undefined)) });
+    await connect(f);
+    socket = await controlSocket(f);
+    killMaster(socket);
+    const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" });
+    expect(textOf(ran)).toBe(
+      "The Connection to 'example-host-4' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.",
+    );
+    expect(f.warnings).toEqual([`ssh-secrets-mcp: could not remove ${socket}: EACCES`]);
   });
 
   test("a Connection that vanishes during a call fails it", async () => {

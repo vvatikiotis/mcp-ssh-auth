@@ -14,9 +14,14 @@ export async function serveStdio(options: McpServerOptions): Promise<void> {
     stopping = true;
     void server
       .close()
-      .catch((e: unknown) => {
-        process.stderr.write(`ssh-secrets-mcp: could not close everything on exit: ${e instanceof Error ? e.message : String(e)}\n`);
-      })
+      .catch(
+        (e: unknown) =>
+          new Promise<void>((resolve) => {
+            process.stderr.write(`ssh-secrets-mcp: could not close everything on exit: ${e instanceof Error ? e.message : String(e)}\n`, () =>
+              resolve(),
+            );
+          }),
+      )
       .then(() => process.exit(0));
   };
   process.stdin.on("end", stop);
