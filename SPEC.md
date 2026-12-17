@@ -305,6 +305,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
   - The MCP server enforces all of this itself: it writes downloaded files from its own process, which the harness's protections (see "Harness setup") do not cover.
 - Size limit 100 MB (104,857,600 bytes; a file of exactly that size is allowed) in both directions.
 - Transfers need a Linux Host with GNU coreutils (`sha256sum`, `readlink -f`, `stat -c`). Known limit: on another Host they fail.
+  Example: a Host whose `stat` takes neither `-c` (GNU) nor `-f` (BSD): `ssh_put` fails before writing, with "ssh_put to example-host-2:/srv/app.conf failed: Cannot read the owner, group and mode of files on the Host: its stat takes neither -c (GNU) nor -f (BSD). /srv/app.conf was not changed."
 - Timeout: 120 s. On timeout, or when the tool call is aborted, `ssh_put` and `ssh_put_sudo` restore the backup or remove a new file, as on a failed write; `ssh_get` and `ssh_get_sudo` leave the local file unchanged.
 - `ssh_put` and `ssh_put_sudo`: upload to a private temporary file on the Host, back up an existing file (owner, group and mode kept; to `/var/backups/ssh-secrets-mcp/<timestamp>/…` with sudo, `~/.ssh-secrets-mcp-backups/<timestamp>/…` without), overwrite it in place (same inode, owner, mode), and check the SHA-256. On a failed write or checksum mismatch they restore the backup, or remove a new file. A missing remote folder is not created.
 - In both directions, a remote symlink is refused, naming the real path.
