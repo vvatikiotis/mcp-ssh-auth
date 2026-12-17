@@ -37,7 +37,7 @@ export interface CredentialsOptions {
 }
 
 /** No Credential can be read, or this one could not be. `message` names the entry, if any, never its contents. */
-export class CredentialError extends Data.TaggedError("CredentialError")<{ readonly message: string; readonly cause?: unknown }> {}
+export class CredentialError extends Data.TaggedError("CredentialError")<{ readonly message: string; readonly cause: unknown }> {}
 
 /** How to run `pass`: by absolute path, with exactly this environment. */
 export interface PassCommand {
@@ -70,6 +70,7 @@ const find = (name: "pass" | "gpg", key: "pass_path" | "gpg_path", configured: s
     }
     return yield* new CredentialError({
       message: `Cannot read Credentials: ${name} was not found in ${folders.join(", ")}. Install it there, or set ${key} in the config file.`,
+      cause: undefined,
     });
   });
 
@@ -111,10 +112,10 @@ const terminalPinentry = (home: string, gpg: string) =>
     const configured = yield* configuredPinentry(conf);
     const program = configured ?? join(dirname(gpg), "pinentry");
     const where = configured === undefined ? "gpg-agent's default" : `set in ${conf}`;
-    const unknown = (problem: string, cause?: unknown) =>
+    const unknown = (problem: string, cause: unknown) =>
       new CredentialError({
         message: `Cannot read Credentials: the pinentry ${program} (${where}) ${problem}, so the MCP server cannot tell whether it needs a terminal. The Operator fixes it, or sets pinentry-program to pinentry-mac in ${conf}.`,
-        ...(cause === undefined ? {} : { cause }),
+        cause,
       });
     if (configured === undefined) {
       const check = yield* Effect.sync(() => checkExecutable(program));
@@ -181,7 +182,7 @@ export const passCommand = (options: CredentialsOptions): Effect.Effect<PassComm
     const pass = yield* find("pass", "pass_path", options.passPath, options.searchFolders);
     const gpg = yield* find("gpg", "gpg_path", options.gpgPath, options.searchFolders);
     const pinentry = yield* terminalPinentry(options.home, gpg);
-    if (pinentry !== undefined) return yield* new CredentialError({ message: pinentry });
+    if (pinentry !== undefined) return yield* new CredentialError({ message: pinentry, cause: undefined });
     yield* linkGpg(options.gpgFolder, gpg).pipe(
       Effect.mapError((e) => {
         const cause = nodeError(e);
@@ -209,7 +210,7 @@ export const readEntry = (
   Effect.gen(function* () {
     const { pass, env } = yield* passCommand(options);
     const result = yield* runProcess(pass, ["show", "--", entry], { env, timeoutMs, stdoutLimit: ENTRY_MAX_BYTES, warn: options.warn });
-    const fail = (message: string) => new CredentialError({ message });
+    const fail = (message: string) => new CredentialError({ message, cause: undefined });
     if (result.timedOut) {
       return yield* fail(
         `Reading pass entry ${entry} timed out after ${timeoutMs / 1000} s. On a retry, the Operator answers the pinentry if it asks for the gpg passphrase.`,

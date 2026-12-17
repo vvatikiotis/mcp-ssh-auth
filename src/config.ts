@@ -8,7 +8,7 @@ import { configProblem, problemOf, problemText } from "./config-problem.ts";
 import { checkExecutable, codeOf, errorCode, isMissing } from "./files.ts";
 
 /** The config file is not usable. Every tool call fails with `message`. */
-export class ConfigError extends Data.TaggedError("ConfigError")<{ readonly message: string; readonly cause?: unknown }> {}
+export class ConfigError extends Data.TaggedError("ConfigError")<{ readonly message: string; readonly cause: unknown }> {}
 
 /** One Allowlist entry. */
 export interface AllowlistEntry {
@@ -138,7 +138,7 @@ export const unknownConfigKey = (parsed: Record<string, unknown>): string | unde
   return undefined;
 };
 
-const fail = (file: string, problem: string, cause?: unknown) => new ConfigError({ message: configProblem(file, problem), cause });
+const fail = (file: string, problem: string, cause: unknown) => new ConfigError({ message: configProblem(file, problem), cause });
 
 /** The first line of a `yaml` error message, without the code frame that follows it. */
 const firstLine = (message: string) => (message.split("\n")[0] ?? "").replace(/:$/, "");
@@ -158,7 +158,7 @@ const parseYaml = (file: string, text: string): Effect.Effect<unknown, ConfigErr
 /** The parsed file as a mapping; an empty file is an empty mapping. */
 const asMapping = (file: string, parsed: unknown): Effect.Effect<Record<string, unknown>, ConfigError> => {
   const raw = parsed ?? {};
-  return isMapping(raw) ? Effect.succeed(raw) : Effect.fail(fail(file, "the file must be a YAML mapping"));
+  return isMapping(raw) ? Effect.succeed(raw) : Effect.fail(fail(file, "the file must be a YAML mapping", undefined));
 };
 
 /** Check the parsed file, except `api:`; the first problem found is reported. */

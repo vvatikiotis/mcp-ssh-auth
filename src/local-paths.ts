@@ -75,13 +75,12 @@ const violation = (path: string, rules: LocalPathRules): Effect.Effect<string | 
  */
 export const resolveLocalPath = (input: string, rules: LocalPathRules): Effect.Effect<string, ToolError> =>
   Effect.gen(function* () {
-    const refuse = (why: string, cause?: unknown) =>
-      new ToolError({ message: `REFUSED: local path '${input}': ${why}.`, ...(cause === undefined ? {} : { cause }) });
+    const refuse = (why: string, cause: unknown) => new ToolError({ message: `REFUSED: local path '${input}': ${why}.`, cause });
     const checked = (path: string) =>
       violation(path, rules).pipe(
         Effect.mapError((e) => refuse(`${e.path}, which file transfers never touch, cannot be resolved: ${codeOf(e.cause)}`, e.cause)),
       );
-    if (input === "") return yield* refuse("it is empty");
+    if (input === "") return yield* refuse("it is empty", undefined);
     const workingDir = yield* realPath(rules.workingDir).pipe(
       Effect.mapError(
         (e) => new ToolError({ message: `The working directory ${rules.workingDir} cannot be resolved: ${codeOf(e.cause)}.`, cause: e.cause }),
@@ -89,7 +88,7 @@ export const resolveLocalPath = (input: string, rules: LocalPathRules): Effect.E
     );
     const written = resolve(rules.workingDir, input);
     const writtenWhy = yield* checked(written);
-    if (writtenWhy !== undefined) return yield* refuse(writtenWhy);
+    if (writtenWhy !== undefined) return yield* refuse(writtenWhy, undefined);
     const folder = yield* realPath(dirname(written)).pipe(
       Effect.mapError(
         (e) =>
@@ -103,9 +102,9 @@ export const resolveLocalPath = (input: string, rules: LocalPathRules): Effect.E
     );
     const resolved = join(folder, basename(written));
     if (!resolved.startsWith(workingDir + sep)) {
-      return yield* refuse(`it resolves to ${resolved}, outside the working directory ${workingDir}`);
+      return yield* refuse(`it resolves to ${resolved}, outside the working directory ${workingDir}`, undefined);
     }
     const resolvedWhy = yield* checked(resolved);
-    if (resolvedWhy !== undefined) return yield* refuse(resolvedWhy);
+    if (resolvedWhy !== undefined) return yield* refuse(resolvedWhy, undefined);
     return resolved;
   });

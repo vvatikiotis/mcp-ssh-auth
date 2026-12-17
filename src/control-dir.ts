@@ -30,7 +30,7 @@ export interface ControlDir {
 }
 
 /** The control socket folder cannot be used. */
-export class ControlDirError extends Data.TaggedError("ControlDirError")<{ readonly message: string; readonly cause?: unknown }> {}
+export class ControlDirError extends Data.TaggedError("ControlDirError")<{ readonly message: string; readonly cause: unknown }> {}
 
 /**
  * 12 random bytes as 16 base64url characters. Short, so a socket path (subfolder, prefix and name) stays within the
@@ -194,6 +194,7 @@ const takeOver = (path: string) =>
             : "not a folder";
       return yield* new ControlDirError({
         message: `Control socket folder ${path} is ${what}; not using it. The Operator checks it with 'ls -ld ${path}', removes it, and restarts the MCP server, which then creates it.`,
+        cause: undefined,
       });
     }
     yield* fs.chmod(path, 0o700);

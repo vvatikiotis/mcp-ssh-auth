@@ -21,7 +21,7 @@ interface Diagnostic {
 }
 
 /** The lint run itself failed: oxlint printed no report, or the baseline file is not one. */
-export class LintError extends Data.TaggedError("LintError")<{ readonly message: string; readonly cause?: unknown }> {}
+export class LintError extends Data.TaggedError("LintError")<{ readonly message: string; readonly cause: unknown }> {}
 
 const isCounts = (value: unknown): value is Counts =>
   typeof value === "object" &&
@@ -102,7 +102,9 @@ const runOxlint = Effect.gen(function* () {
     ChildProcess.make("pnpm", ["exec", "effect-tsgo", "oxlint", "--type-aware", "--format", "json"]),
   );
   const report = yield* parseJson(output, "oxlint's report");
-  if (!isDiagnostics(report)) return yield* new LintError({ message: `oxlint did not print its JSON report:\n${output}` });
+  if (!isDiagnostics(report)) {
+    return yield* new LintError({ message: `oxlint did not print its JSON report:\n${output}`, cause: undefined });
+  }
   return report.diagnostics;
 });
 
@@ -125,7 +127,9 @@ const main = Effect.gen(function* () {
   const root = path.resolve(import.meta.dirname, "..");
   const baselinePath = path.join(root, "lint-baseline.json");
   const baseline = yield* parseJson(yield* fs.readFileString(baselinePath), baselinePath);
-  if (!isCounts(baseline)) return yield* new LintError({ message: `${baselinePath} is not a map of file to rule to count.` });
+  if (!isCounts(baseline)) {
+    return yield* new LintError({ message: `${baselinePath} is not a map of file to rule to count.`, cause: undefined });
+  }
   const current = countFindings([...(yield* runOxlint), ...processEnvFindings(yield* readSrc(root))]);
   const { rose, fell } = compare(current, baseline);
   if (args.includes("--update")) {
@@ -137,7 +141,7 @@ const main = Effect.gen(function* () {
     if (rose.length > 0) yield* Console.error("Run `pnpm exec effect-tsgo oxlint --type-aware <file>` to see each finding.");
   }
   const failed = rose.length > 0 || (fell.length > 0 && !args.includes("--update"));
-  if (failed) return yield* new LintError({ message: "The lint baseline does not match." });
+  if (failed) return yield* new LintError({ message: "The lint baseline does not match.", cause: undefined });
 });
 
 if (import.meta.main) {

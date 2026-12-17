@@ -389,15 +389,16 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     });
 
   const stoppedError = (host: string) =>
-    new ToolError({ message: `Not connected to '${host}': the MCP server is exiting.` });
+    new ToolError({ message: `Not connected to '${host}': the MCP server is exiting.`, cause: undefined });
 
   const notOpen = (host: string) =>
     new ToolError({
       message: `No Connection to '${host}' is open. Call ssh_connect (or ssh_connect_root for a root Login user) first.`,
+      cause: undefined,
     });
 
   const loginFailure = (host: string, loginUser: string, why: string) =>
-    new ToolError({ message: `Login to '${host}' as '${loginUser}' failed: ${why}` });
+    new ToolError({ message: `Login to '${host}' as '${loginUser}' failed: ${why}`, cause: undefined });
 
   /** The environment of a keys-then-password login: ssh runs the askpass helper for every prompt. */
   const askpassEnv = (askpass: { dir: string; file: string }, tag: string, resolved: ResolvedHost, entry: string) =>
@@ -531,6 +532,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         : `it exited with ${result.code ?? "a signal"}${result.code === 0 ? " but printed no user id" : ""} (its output is never shown: it comes from the Host)`;
       return yield* new ToolError({
         message: `Could not check whether the Login user '${handle.loginUser}' of '${host}' is root: 'id -u' failed: ${why}. Closed the new Connection.`,
+        cause: undefined,
       });
     });
 
@@ -545,11 +547,13 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (uid === 0 && !root) {
         return yield* new ToolError({
           message: `'${host}' logs in as '${handle.loginUser}', whose user id is 0 (root). Closed the new Connection: use ssh_connect_root for a root Login user.`,
+          cause: undefined,
         });
       }
       if (uid !== 0 && root) {
         return yield* new ToolError({
           message: `'${host}' logs in as '${handle.loginUser}', whose user id is ${uid}, not root. Closed the new Connection: use ssh_connect for a Login user that is not root.`,
+          cause: undefined,
         });
       }
     });
@@ -559,18 +563,21 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (!entry) {
         return yield* new ToolError({
           message: `'${host}' is not in the Allowlist. ssh_hosts lists the Hosts in it; only the Operator adds one, under hosts: in ${options.configFile}.`,
+          cause: undefined,
         });
       }
       const existing = current(host);
       if (existing) {
         return yield* new ToolError({
           message: `REFUSED: a Connection to '${host}' is already open (Login user ${existing.handle.loginUser}, ${routeText(existing.route)}). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened.`,
+          cause: undefined,
         });
       }
       if (closing) return yield* stoppedError(host);
       if (opening.has(host)) {
         return yield* new ToolError({
           message: `REFUSED: a Connection to '${host}' is being opened by another call. Only one Connection per Host; retry after it completes.`,
+          cause: undefined,
         });
       }
       const stop = new AbortController();
@@ -586,6 +593,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
               Effect.fail(
                 new ToolError({
                   message: `Connecting to '${host}' timed out after ${CONNECT_CAP_S} s, before the login started (in ssh -G, or looking up its pass entry). The Operator checks that 'ssh -G ${host}' answers at once.`,
+                  cause: undefined,
                 }),
               ),
           }),
@@ -631,21 +639,25 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (!resolved.explicitUser) {
         return yield* new ToolError({
           message: `~/.ssh/config sets no User for '${host}'. Not connecting: ssh would fall back to the local username '${loginUser}'. The Operator adds 'User <name>' to its Host block.`,
+          cause: undefined,
         });
       }
       if (loginUser === "root" && !root) {
         return yield* new ToolError({
           message: `'${host}' logs in as root. Not connecting: use ssh_connect_root for a root Login user.`,
+          cause: undefined,
         });
       }
       if (address !== route.address) {
         return yield* new ToolError({
           message: `REFUSED: address '${address}' differs from ~/.ssh/config, where ssh -G gives '${route.address}' for '${host}'. Not connecting. State the address that ssh_hosts reports.`,
+          cause: undefined,
         });
       }
       if (via !== route.via) {
         return yield* new ToolError({
           message: `REFUSED: via ${describe(via)} differs from ~/.ssh/config, where ssh -G gives ${describe(route.via)} (ProxyJump or ProxyCommand) for '${host}'. Not connecting. State the via that ssh_hosts reports, or leave it out when it reports none.`,
+          cause: undefined,
         });
       }
       const keyOnly = resolved.identityFileIn.length > 0;
@@ -658,6 +670,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         if (entries.length > 1) {
           return yield* new ToolError({
             message: `${ambiguous(host, loginUser, entries)} Not connecting: the Operator keeps one of them.`,
+            cause: undefined,
           });
         }
         if (entries.length === 1) [login, entry] = ["keys-then-password", entries[0]];
@@ -691,6 +704,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
             const why = result.timedOut ? "ssh -O forward timed out" : sshReason(result.stderr) || `ssh exited with ${result.code}`;
             return yield* new ToolError({
               message: `Could not add the forward to ${remote.host}:${remote.port} on the Connection to '${host}': ${why.replace(/\.$/, "")}. Nothing was sent.`,
+              cause: undefined,
             });
           }
           connection.forwards.set(key, socket);
@@ -711,6 +725,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   const vanishedError = (host: string) =>
     new ToolError({
       message: `The Connection to '${host}' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.`,
+      cause: undefined,
     });
 
   /** The result of a remote command: its output as the agent sees it, then `[exit N]` or the timeout. */
@@ -748,11 +763,13 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           message:
             `sudo is unavailable on '${host}': no pass entry <…>/${host}/${loginUser} holds the sudo password of '${loginUser}'. Nothing was run. ` +
             `For sudo, the Operator adds it: ${passCommandLine(options.credentials.passStore, "insert", `${host}/${loginUser}`)}.`,
+          cause: undefined,
         });
       }
       if (entries.length > 1) {
         return yield* new ToolError({
           message: `${ambiguous(host, loginUser, entries)} Nothing was run: the Operator keeps one of them.`,
+          cause: undefined,
         });
       }
       return yield* readEntry(options.credentials, only, options.readTimeoutMs).pipe(
@@ -765,6 +782,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (entry && !entry.sudo) {
         return yield* new ToolError({
           message: `sudo is not allowed on '${host}': its Allowlist entry has sudo: false. Nothing was run. Only the Operator changes that, at hosts.${host}.sudo in ${options.configFile}.`,
+          cause: undefined,
         });
       }
       const handle = yield* requireOpen(host);
@@ -780,6 +798,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           `SUDO PASSWORD EXPOSED: the output of sudo on '${host}' contained the sudo password used in this call, so something on the Host may have captured it. ` +
           `Output withheld, and the Connection to '${host}' was closed. The Operator checks the Login user's shell files and sudo setup on '${host}' ` +
           `before approving sudo there again (Operator-Guide.md, "Sudo password exposed").`,
+        cause: undefined,
       });
     });
 
