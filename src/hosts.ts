@@ -7,7 +7,7 @@ export interface HostsOptions {
   readonly ssh: SshConfigOptions;
   readonly passStore: string;
   /** Whether a Connection to the alias is open. */
-  readonly isConnectionOpen: (alias: string) => boolean;
+  readonly isConnectionOpen: (alias: string) => Effect.Effect<boolean, never, FileSystem.FileSystem>;
 }
 
 /**
@@ -54,7 +54,7 @@ const loginWith = (alias: string, loginUser: string, entries: ReadonlyArray<stri
 const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<HostListing, never, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const base = { host: entry.alias };
-    const tail = { sudo_allowed: entry.sudo, connection_open: options.isConnectionOpen(entry.alias) };
+    const tail = { sudo_allowed: entry.sudo, connection_open: yield* options.isConnectionOpen(entry.alias) };
     const resolved = yield* Effect.result(resolveHost(entry.alias, options.ssh));
     if (resolved._tag === "Failure") return { ...base, ...tail, problem: resolved.failure.message };
     const host = resolved.success;

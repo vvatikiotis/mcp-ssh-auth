@@ -7,10 +7,10 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { Effect, FileSystem, Layer, PlatformError } from "effect";
 
 /** The operations a test can make fail. */
-export type FailingMethod = "lstat" | "readDirectoryEntries" | "remove";
+export type FailingMethod = "access" | "lstat" | "readDirectoryEntries" | "remove";
 
 /** The error codes a test can give, with the `PlatformError` reason Node's `FileSystem` gives each. */
-const REASONS = { EACCES: "PermissionDenied", EPERM: "PermissionDenied", EBUSY: "Busy" } as const;
+const REASONS = { EACCES: "PermissionDenied", EPERM: "PermissionDenied", EBUSY: "Busy", ELOOP: "BadResource" } as const;
 export type FailingCode = keyof typeof REASONS;
 
 /** The `PlatformError` Node's `FileSystem` fails with when the system call `syscall` on `path` fails with `code`. */
@@ -41,6 +41,7 @@ export const failingFileSystem = (
       };
       return FileSystem.FileSystem.of({
         ...fs,
+        access: (path, options) => fails("access", "access", path, fs.access(path, options)),
         lstat: (path) => fails("lstat", "lstat", path, fs.lstat(path)),
         readDirectoryEntries: (path) => fails("readDirectoryEntries", "scandir", path, fs.readDirectoryEntries(path)),
         remove: (path, options) => fails("remove", "rm", path, fs.remove(path, options)),

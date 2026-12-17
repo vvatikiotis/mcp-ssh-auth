@@ -3,13 +3,15 @@
  * most tests give the MCP server a fake `pass` (`pass_path`) that prints a chosen entry. Tests that need a wrong or
  * unusual entry log in as `keyuser` with the test key, so the entry is read only for sudo.
  */
+import { spawnSync } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { basename, join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { sudoCommand } from "../src/shell.ts";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
-import { type Fixture, runsAsRoot, startFixture, textOf } from "./fixture.ts";
+import { failingFileSystem } from "./failing-file-system.ts";
+import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startPassStore, type TestPassStore } from "./pass-store.ts";
 
 /** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
@@ -59,6 +61,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     readonly passEntries?: ReadonlyArray<string>;
     readonly readTimeoutMs?: number;
     readonly passSleepS?: number;
+    readonly fileSystem?: FixtureOptions["fileSystem"];
   }
 
   /** example-host-5 logs in as pwuser (password), dkey as keyuser (key-only Host), droot as root (key). */
@@ -71,6 +74,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       passEntries: options.passEntries ?? ["example-user/example-host-5/pwuser"],
       gpgAgentConf: GUI_PINENTRY,
       ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
+      ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
     });
     return { f: fixture, pass };
   };
@@ -291,6 +295,25 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       const result = await sudo(f, `echo before; echo ${PWUSER_PASSWORD}; echo after`);
       expect(result.isError).toBe(true);
       expect(textOf(result)).toBe(EXPOSED);
+      await expectClosed(f);
+    });
+
+    test("a Connection whose control socket cannot be checked is still closed, and the clean-up writes one line", async () => {
+      let checkFails = false;
+      const fileSystem = failingFileSystem((method, p) => (checkFails && method === "access" && basename(p).startsWith("ctl-") ? "EACCES" : undefined));
+      const { f, pass } = await start({ fileSystem });
+      await connect(f);
+      const socket = join(f.socketDir, (await f.sockets())[0] ?? "");
+      const readsBefore = (await pass.runs()).length;
+      // The socket can be checked until the sudo password is read, after the check that the Connection is open; the
+      // command then runs for a second before the leak is found.
+      const leaked = sudo(f, `echo ${PWUSER_PASSWORD}; sleep 1`);
+      await vi.waitFor(async () => expect((await pass.runs()).length).toBeGreaterThan(readsBefore), { timeout: 5_000, interval: 20 });
+      checkFails = true;
+      expect(textOf(await leaked)).toBe(EXPOSED);
+      expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
+      expect(spawnSync("pgrep", ["-f", f.controlDir], { encoding: "utf8" }).stdout).toBe("");
+      checkFails = false;
       await expectClosed(f);
     });
 

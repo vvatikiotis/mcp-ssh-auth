@@ -1,12 +1,12 @@
 import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Clock, DateTime, Deferred, Effect, FileSystem, Redacted, Semaphore } from "effect";
 import type { SecureRandom } from "effect/crypto";
 import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
 import { type CredentialsOptions, passCommand, readEntry } from "./credentials.ts";
-import { cleanUp, codeOrMessage, exists, nodeError } from "./files.ts";
+import { cleanUp, codeOf, codeOrMessage, exists, nodeError } from "./files.ts";
 import { cutForAgent } from "./output.ts";
 import { findPassEntries, passCommandLine } from "./pass-store.ts";
 import { randomText } from "./random-text.ts";
@@ -152,9 +152,10 @@ export interface Connections {
   /**
    * Whether a Connection to the alias is open, from the MCP server's own record. Never talks to the master,
    * so asking does not reset its idle timer. A Connection whose control socket is gone (ssh closed it after
-   * the idle time, or it vanished) is dropped from the record.
+   * the idle time, or it vanished) is dropped from the record. One whose control socket cannot be checked stays in
+   * the record, and counts as open.
    */
-  readonly isOpen: (alias: string) => boolean;
+  readonly isOpen: (alias: string) => Effect.Effect<boolean, never, FileSystem.FileSystem>;
   readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
   readonly run: (host: string, command: string, timeoutMs: number) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
   /**
@@ -179,13 +180,15 @@ export interface Connections {
    */
   readonly forward: (host: string, key: string, remote: ForwardRemote) => Effect.Effect<string, ToolError, FileSystem.FileSystem>;
   /** The open Connection to `host`, for a tool that runs its own ssh commands on it; fails if none is open. */
-  readonly requireOpen: (host: string) => Effect.Effect<OpenConnection, ToolError>;
+  readonly requireOpen: (host: string) => Effect.Effect<OpenConnection, ToolError, FileSystem.FileSystem>;
   /**
    * After an ssh command on `host` ended: whether the Connection vanished (ssh exits with 255 when the master is
-   * gone, after a direct login that the options refuse). If so, it is dropped from the record.
+   * gone, after a direct login that the options refuse). If so, it is dropped from the record. Fails, keeping the
+   * record, when ssh exited with 255 and the control socket cannot be checked.
    */
-  readonly vanished: (host: string, handle: ConnectionHandle, result: RunResult) => Effect.Effect<boolean, never, FileSystem.FileSystem>;
-  readonly close: (host: string) => Effect.Effect<ToolResult, never, FileSystem.FileSystem>;
+  readonly vanished: (host: string, handle: ConnectionHandle, result: RunResult) => Effect.Effect<boolean, ToolError, FileSystem.FileSystem>;
+  /** `ssh_close`. Fails, closing nothing, when the control socket cannot be checked. */
+  readonly close: (host: string) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
   /** The MCP server is exiting: stop every login in progress, and close every Connection. Opens none after. */
   readonly closeAll: () => Effect.Effect<void, never, FileSystem.FileSystem>;
 }
@@ -419,23 +422,59 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       }
     });
 
-  const current = (alias: string): Connection | undefined => {
-    const connection = open.get(alias);
-    if (connection && !existsSync(connection.handle.controlPath)) {
-      open.delete(alias);
+  /** What the Operator does when a socket in the MCP server's subfolder of the control socket folder cannot be checked. */
+  const socketCheckFix = (socket: string) =>
+    `The Operator checks the MCP server's subfolder of the control socket folder with 'ls -ld ${dirname(socket)}'.`;
+
+  /**
+   * The recorded Connection to `alias`, if its control socket is there. One whose socket is missing is dropped from
+   * the record. Fails, keeping the record, when the socket cannot be checked: the master may still run.
+   */
+  const current = (alias: string): Effect.Effect<Connection | undefined, ToolError, FileSystem.FileSystem> =>
+    Effect.gen(function* () {
+      const connection = open.get(alias);
+      if (!connection) return undefined;
+      const socket = connection.handle.controlPath;
+      const there = yield* exists(socket).pipe(
+        Effect.mapError(
+          (e) =>
+            new ToolError({
+              message: `Cannot tell whether the Connection to '${alias}' is still open: its control socket ${socket} cannot be checked: ${codeOf(e)}. Nothing was done on '${alias}'. ${socketCheckFix(socket)}`,
+              cause: nodeError(e),
+            }),
+        ),
+      );
+      if (there) return connection;
+      if (open.get(alias) === connection) open.delete(alias);
       removeForwards(connection);
       return undefined;
-    }
-    return connection;
-  };
+    });
 
-  /** Tell the master to exit, and remove its socket file if ssh left it behind. */
+  /**
+   * Tell the master to exit, and remove its socket file if ssh left it behind. A socket that cannot be checked writes
+   * one line through `warn`, and the master is told to exit all the same.
+   */
   const exitMaster = (handle: ConnectionHandle) =>
     Effect.gen(function* () {
-      if (yield* exists(handle.controlPath)) {
+      const there = yield* exists(handle.controlPath).pipe(
+        Effect.catchTag("PlatformError", (e) =>
+          Effect.sync(() => {
+            options.warn(`ssh-secrets-mcp: could not check ${handle.controlPath}: ${codeOrMessage(e)}`);
+            return true;
+          }),
+        ),
+      );
+      if (there) {
         yield* runProcess(SSH_BIN, exitArgs(handle), { env: sshEnv(options.ssh.env), timeoutMs: CONTROL_TIMEOUT_MS, warn: options.warn });
       }
       yield* cleanUp(handle.controlPath, { recursive: false }, options.warn);
+    });
+
+  /** Drop `connection` from the record, if it is still the one for `alias`, and close it. */
+  const closeConnection = (alias: string, connection: Connection) =>
+    Effect.gen(function* () {
+      if (open.get(alias) === connection) open.delete(alias);
+      yield* exitMaster(connection.handle).pipe(Effect.ensuring(Effect.sync(() => removeForwards(connection))));
     });
 
   const stoppedError = (host: string) =>
@@ -531,6 +570,18 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       return { result, events, expired: clock.expired(), tag, remainingMs: clock.remainingMs() };
     }).pipe(Effect.scoped);
 
+  /** Whether the control socket of a master that just logged in is there; fails when it cannot be checked. */
+  const masterSocketThere = (host: string, handle: ConnectionHandle) =>
+    exists(handle.controlPath).pipe(
+      Effect.mapError(
+        (e) =>
+          new ToolError({
+            message: `Login to '${host}' as '${handle.loginUser}' succeeded, but the control socket ${handle.controlPath} of the new Connection cannot be checked: ${codeOf(e)}. Not connected: the MCP server told the new master to exit. ${socketCheckFix(handle.controlPath)}`,
+            cause: nodeError(e),
+          }),
+      ),
+    );
+
   /**
    * Open the master; on success, says how it logged in and how much of the `ssh_connect` time cap is left. A
    * failed login leaves no master behind; the caller closes it if a later check fails.
@@ -547,7 +598,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     Effect.gen(function* () {
       const { result, events, expired, tag, remainingMs } = yield* runMaster(handle, resolved, login, entry, capMs, stop);
       if (stop.aborted) return yield* stoppedError(host);
-      if (result.code === 0 && expired === undefined && (yield* exists(handle.controlPath))) {
+      if (result.code === 0 && expired === undefined && (yield* masterSocketThere(host, handle))) {
         const how = events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
         return { how, remainingMs };
       }
@@ -617,7 +668,8 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           cause: undefined,
         });
       }
-      const existing = current(host);
+      // Checking the socket waits: another call may have recorded a Connection meanwhile.
+      const existing = (yield* current(host)) ?? open.get(host);
       if (existing) {
         return yield* new ToolError({
           message: `REFUSED: a Connection to '${host}' is already open (Login user ${existing.handle.loginUser}, ${routeText(existing.route)}). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened.`,
@@ -730,20 +782,19 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       return { resolved, login, entry };
     });
 
-  const requireOpen: Connections["requireOpen"] = (host) =>
-    Effect.suspend(() => {
-      const connection = current(host);
-      return connection ? Effect.succeed(connection) : Effect.fail(notOpen(host));
+  const requireConnection = (host: string) =>
+    Effect.gen(function* () {
+      const connection = yield* current(host);
+      return connection ?? (yield* notOpen(host));
     });
 
   const forward: Connections["forward"] = (host, key, remote) =>
     Effect.gen(function* () {
-      const connection = current(host);
-      if (!connection) return yield* notOpen(host);
+      const connection = yield* requireConnection(host);
       return yield* connection.forwardLock.withPermit(
         Effect.gen(function* () {
           const existing = connection.forwards.get(key);
-          if (existing !== undefined && (yield* exists(existing))) return existing;
+          if (existing !== undefined && (yield* forwardSocketThere(host, existing))) return existing;
           const socket = yield* options.controlDir.forwardSocketPath();
           const result = yield* runProcess(SSH_BIN, forwardArgs(connection.handle, socket, remote.host, remote.port), {
             env: sshEnv(options.ssh.env),
@@ -751,7 +802,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
             warn: options.warn,
           });
           if (yield* vanished(host, connection.handle, result)) return yield* vanishedError(host);
-          if (result.code !== 0 || result.timedOut || !(yield* exists(socket))) {
+          if (result.code !== 0 || result.timedOut || !(yield* newForwardSocketThere(host, socket, remote))) {
             yield* cleanUp(socket, { recursive: false }, options.warn);
             const why = result.timedOut ? "ssh -O forward timed out" : sshReason(result.stderr) || `ssh exited with ${result.code}`;
             return yield* new ToolError({
@@ -765,11 +816,46 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       );
     });
 
+  /**
+   * Whether the socket of a forward that ssh just added is there. Fails when it cannot be checked, after removing it.
+   */
+  const newForwardSocketThere = (host: string, socket: string, remote: ForwardRemote) =>
+    exists(socket).pipe(
+      Effect.tapError(() => cleanUp(socket, { recursive: false }, options.warn)),
+      Effect.mapError(
+        (e) =>
+          new ToolError({
+            message: `Added the forward to ${remote.host}:${remote.port} on the Connection to '${host}', but its socket ${socket} cannot be checked: ${codeOf(e)}. Nothing was sent. ${socketCheckFix(socket)}`,
+            cause: nodeError(e),
+          }),
+      ),
+    );
+
+  /** Whether an API forward's socket is still there; fails when it cannot be checked. */
+  const forwardSocketThere = (host: string, socket: string) =>
+    exists(socket).pipe(
+      Effect.mapError(
+        (e) =>
+          new ToolError({
+            message: `The forward socket ${socket} on the Connection to '${host}' cannot be checked: ${codeOf(e)}. Nothing was sent. ${socketCheckFix(socket)}`,
+            cause: nodeError(e),
+          }),
+      ),
+    );
+
   const vanished: Connections["vanished"] = (host, handle, result) =>
     Effect.gen(function* () {
-      const gone =
-        result.code === 255 &&
-        (!(yield* exists(handle.controlPath)) || result.stderr.includes(`Control socket connect(${handle.controlPath})`));
+      if (result.code !== 255) return false;
+      const there = yield* exists(handle.controlPath).pipe(
+        Effect.mapError(
+          (e) =>
+            new ToolError({
+              message: `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and its control socket ${handle.controlPath} cannot be checked: ${codeOf(e)}. The command may or may not have run. ${socketCheckFix(handle.controlPath)}`,
+              cause: nodeError(e),
+            }),
+        ),
+      );
+      const gone = !there || result.stderr.includes(`Control socket connect(${handle.controlPath})`);
       if (gone && open.get(host)?.handle === handle) yield* forget(host);
       return gone;
     });
@@ -792,7 +878,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
 
   const run: Connections["run"] = (host, command, timeoutMs) =>
     Effect.gen(function* () {
-      const { handle } = yield* requireOpen(host);
+      const { handle } = yield* requireConnection(host);
       const result = yield* runProcess(SSH_BIN, remoteArgs(handle, command), {
         env: sshEnv(options.ssh.env),
         timeoutMs,
@@ -837,14 +923,16 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           cause: undefined,
         });
       }
-      const connection = yield* requireOpen(host);
+      const connection = yield* requireConnection(host);
       const password = yield* sudoPassword(host, connection.handle.loginUser);
       return { connection, password };
     });
 
   const withhold: Connections["withhold"] = (host) =>
     Effect.gen(function* () {
-      yield* close(host);
+      // Closed without checking the control socket first: a socket that cannot be checked must not keep it open.
+      const connection = open.get(host);
+      if (connection) yield* closeConnection(host, connection);
       return yield* new ToolError({
         message:
           `SUDO PASSWORD EXPOSED: the output of sudo on '${host}' contained the sudo password used in this call, so something on the Host may have captured it. ` +
@@ -877,11 +965,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
 
   const close: Connections["close"] = (host) =>
     Effect.gen(function* () {
-      const connection = current(host);
+      const connection = yield* current(host);
       if (!connection) return { text: `No Connection to '${host}' is open; nothing to close.` };
-      open.delete(host);
-      yield* exitMaster(connection.handle);
-      removeForwards(connection);
+      yield* closeConnection(host, connection);
       return { text: `Closed the Connection to '${host}'.` };
     });
 
@@ -892,25 +978,25 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const logins = [...opening.values()];
       for (const login of logins) login.stop.abort();
       yield* Effect.forEach(logins, (login) => Deferred.await(login.done), { discard: true });
-      yield* Effect.forEach(
-        [...open.entries()],
-        ([alias, connection]) => {
-          open.delete(alias);
-          return exitMaster(connection.handle).pipe(Effect.ensuring(Effect.sync(() => removeForwards(connection))));
-        },
-        { concurrency: "unbounded", discard: true },
-      );
+      yield* Effect.forEach([...open.entries()], ([alias, connection]) => closeConnection(alias, connection), {
+        concurrency: "unbounded",
+        discard: true,
+      });
     });
 
   return {
-    isOpen: (alias) => current(alias) !== undefined,
+    isOpen: (alias) =>
+      current(alias).pipe(
+        Effect.map((connection) => connection !== undefined),
+        Effect.catchTag("ToolError", () => Effect.succeed(true)),
+      ),
     connect,
     run,
     runSudo,
     sudo,
     withhold,
     forward,
-    requireOpen,
+    requireOpen: requireConnection,
     vanished,
     close,
     closeAll,
