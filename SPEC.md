@@ -316,6 +316,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
   - The result never names an owner, group or mode that was not read from the file: no default, and no value taken from the call's arguments.
   - **Given** the owner, group and mode of the remote file, existing or new, cannot be read **Then** the error gives the reason that `stat` gave on the Host, and no other `stat` output.
     Example: "ssh_put to example-host-2:/srv/app.conf failed: stat: cannot stat '/srv/app.conf': Permission denied" followed by "Cannot read the owner, group and mode of /srv/app.conf; removed the new file."
+  - **Given** `stat` exits without error for the remote file, existing or new, **When** it prints anything other than three fields, an owner, a group and a mode of octal digits **Then** the owner, group and mode count as not read: an existing file is not written, a new file is removed, and the call fails with "Cannot read the owner, group and mode of <path>".
 - An existing file keeps its owner, group and mode. **Given** `mode` or `owner` is passed for an existing file **Then** the call fails without writing, naming the file's current owner, group and mode.
 - `ssh_get` and `ssh_get_sudo`: refuse an existing local file unless `overwrite: true`; a failed download leaves the local file unchanged. With `overwrite: true` the download replaces the local file with a new one and never writes into the old one, so other hard links to the old file keep their content. A downloaded file gets mode `0600`, also when it replaces one.
   - **Given** no local file existed when the call began, `overwrite` is not set, and one was created at that path before the download was written **Then** the call fails, leaving that file as it is: "The local file <path> was created during the download; it was not replaced. Set overwrite: true to replace it."
@@ -532,10 +533,7 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-### Transferring files: `stat` output that is not an owner, group and mode
-
-- **Given** `stat` on the Host exits without error for the remote file, existing or new, **When** it prints anything other than three fields, an owner, a group and a mode of octal digits **Then** `ssh_put` and `ssh_put_sudo` treat the owner, group and mode as not read: an existing file is not written, a new file is removed, and the call fails with "Cannot read the owner, group and mode of <path>" (see "Transferring files").
-  - This replaces the current behavior: with fewer than three fields the call fails, but a new file stays on the Host; with a mode that is not a number the call succeeds and names mode 0000.
+None.
 
 ### Coverage gaps
 
