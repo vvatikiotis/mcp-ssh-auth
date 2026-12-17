@@ -116,6 +116,23 @@ const UNDO = `undo() {
 `;
 
 /**
+ * The shell function `procstat <pid>` of `putScript` and `undoScript`: prints the process group and the start time of
+ * the process `<pid>`, fields 5 and 22 of `/proc/<pid>/stat`, or fails when it cannot read both as numbers.
+ */
+const PROC_STAT = `procstat() {
+  IFS= read -r st 2>/dev/null < "/proc/$1/stat" || return
+  st=\${st##*) }; set -f; set -- $st; set +f
+  [ $# -ge 20 ] || return
+  case $3 in ''|*[!0-9]*) return 1;; esac
+  case \${20} in ''|*[!0-9]*) return 1;; esac
+  printf '%s %s\\n' "$3" "\${20}"
+}
+`;
+
+/** The line `undoScript` prints when it did not undo: a process of the write may still run. */
+const NOT_UNDONE = "ssh-secrets-mcp-not-undone";
+
+/**
  * Through sudo, the command of `putScript` that copies the upload into `$w/data`: it reads `<upload>/data` as the
  * Login user, who controls that folder, and keeps at most `size` bytes. Fails first, without reading, when sudo set
  * no numeric `SUDO_UID` and `SUDO_GID` or the Host has no `/usr/sbin/chroot`.
@@ -127,11 +144,12 @@ digits "\${SUDO_UID-}" && digits "\${SUDO_GID-}" || fail "Cannot tell which user
 
 /**
  * The script of `ssh_put` and `ssh_put_sudo`. It copies the file into a private folder `work` (from stdin, or through
- * sudo from the folder `upload` that the Login user filled), which also records how far it got (`pid`, then
- * `temporary`, `backup-started` and `backup`, then `writing`, or `new`; and `done` once it printed its last line or
- * rolled back, before it deletes the temporary backup), so that `UNDO` can put things back: run by `undoScript` after
- * a timeout or abort, or by the script itself when it exits before it is done (SIGHUP, SIGINT, SIGTERM, or a line it
- * cannot print once the Connection vanished; it ignores SIGPIPE).
+ * sudo from the folder `upload` that the Login user filled), which also records how far it got (first `group`, its
+ * process group and the start time of that group's leader; then `temporary`, `backup-started` and `backup`, then
+ * `writing`, or `new`; and `done` once it printed its last line or rolled back, before it deletes the temporary
+ * backup), so that `UNDO` can put things back: run by `undoScript` after a timeout or abort, or by the script itself
+ * when it exits before it is done (SIGHUP, SIGINT, SIGTERM, or a line it cannot print once the Connection vanished; it
+ * ignores SIGPIPE). It creates that folder and records `group` first, before it checks the remote path.
  *
  * An existing file is backed up into the Connection's folder `<root>/<stamp>`, unless `recorded` (this Connection
  * recorded its first backup, or created it) or a backup of it is there already, which it never replaces. Otherwise it
@@ -173,6 +191,11 @@ trap '' PIPE
 t=${shQuote(o.file)}; want=${o.sha256}; mode=${o.mode ?? DEFAULT_MODE}; w=${o.work}; temporary=; finished=
 fail() { finished=1; printf '%s\\n' "$*" >&2; exit 2; }
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
+(umask 077; mkdir -- "$w") || fail "Cannot create the private temporary folder $w on the Host."
+${UNDO}trap '[ -n "$finished" ] || [ -f "$w/done" ] || undo >&2; rm -rf -- "$w"' EXIT
+trap 'exit 2' HUP INT TERM
+${PROC_STAT}g=$(procstat $$) && g=\${g%% *} && [ "$g" -ge 2 ] && leader=$(procstat "$g") || fail "Cannot read the process group of the script on the Host from /proc, which ${o.tool} needs to stop the script after a timeout; $t was not changed."
+{ printf '%s %s\\n' "$g" "\${leader#* }" > "$w/group.new" && mv -f -- "$w/group.new" "$w/group"; } || fail "Cannot write to the private temporary folder $w on the Host; $t was not changed."
 if stat -c '%U %G %a' -- / > /dev/null 2>&1; then statf() { stat -c '%U %G %a' -- "$1"; }
 elif stat -f '%Su %Sg %Lp' -- / > /dev/null 2>&1; then statf() { stat -f '%Su %Sg %Lp' -- "$1"; }
 else fail "Cannot read the owner, group and mode of files on the Host: its stat takes neither -c (GNU) nor -f (BSD). $t was not changed."
@@ -198,10 +221,6 @@ ${o.newFileArgs ? `  fail "REFUSED: $t exists ($own). ${o.newFileArgs} ${are} on
 `}${o.sudo ? "" : `else
   [ -w "$d" ] || fail "The Login user $(id -un) cannot create files in $d. ssh_put_sudo writes through sudo."
 `}fi
-(umask 077; mkdir -- "$w") || fail "Cannot create the private temporary folder $w on the Host."
-${UNDO}trap '[ -n "$finished" ] || [ -f "$w/done" ] || undo >&2; rm -rf -- "$w"' EXIT
-trap 'exit 2' HUP INT TERM
-echo $$ > "$w/pid"
 ${o.sudo ? readUpload(o.sudo) : `cat > "$w/data"`} || fail "The upload to $w failed; $t was not changed."
 [ "$(sum "$w/data")" = "$want" ] || fail "The upload arrived incomplete or changed (SHA-256 mismatch); $t was not changed."
 backup_to_temporary() {
@@ -294,15 +313,29 @@ const writeVanished = (o: {
 };
 
 /**
- * After a timeout or abort: stop the `ssh_put` script if it still runs, then `undo` unless it was done. Prints what it
- * did.
+ * After a timeout or abort: stop every process of the `ssh_put` script's process group, if its leader still runs with
+ * the recorded start time, then `undo` unless it was done. Prints what it did, or only `NOT_UNDONE` after removing the
+ * work folder when the group still runs 5 s after `SIGKILL`, the record is not a group of 2 or more, or the leader
+ * ended while the group runs.
  */
 const undoScript = (file: string, work: string) => `t=${shQuote(file)}; w=${work}
 if [ ! -d "$w" ] || [ -L "$w" ] || [ ! -O "$w" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; exit 0; fi
-if [ -f "$w/pid" ]; then
-  read -r p < "$w/pid"
-  kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
-  n=0; while kill -0 "$p" 2>/dev/null && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+not_undone() { rm -rf -- "$w"; echo ${NOT_UNDONE}; exit 0; }
+${PROC_STAT}if [ -f "$w/group" ]; then
+  g=; start=
+  read -r g start < "$w/group"
+  case $g in ''|*[!0-9]*) not_undone;; esac
+  case $start in ''|*[!0-9]*) not_undone;; esac
+  [ "$g" -ge 2 ] 2>/dev/null || not_undone
+  leader=$(procstat "$g") || leader=
+  if [ -n "$leader" ] && [ "\${leader#* }" = "$start" ]; then
+    kill -KILL -"$g" 2>/dev/null
+    n=0; while kill -0 -"$g" 2>/dev/null; do
+      [ $n -lt 50 ] || not_undone
+      sleep 0.1; n=$((n + 1))
+    done
+  elif kill -0 -"$g" 2>/dev/null; then not_undone
+  fi
 fi
 ${UNDO}if [ -f "$w/done" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; else undo; fi
 rm -rf -- "$w"
@@ -528,6 +561,12 @@ const getSuccessText = (o: {
     `Size: ${o.data.length} bytes. SHA-256: ${sha256(o.data)}.`,
   ].join("\n");
 
+/** What undoing a stopped `ssh_put` or `ssh_put_sudo` said (`text`), and what the Host printed (`out`). */
+interface Undone {
+  readonly text: string;
+  readonly out: string;
+}
+
 interface RunOptions {
   readonly password?: Redacted.Redacted<string> | undefined;
   readonly input?: Uint8Array;
@@ -573,14 +612,34 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       ...(o.stdoutLimit === undefined ? {} : { stdoutLimit: o.stdoutLimit }),
     });
 
-  /** Stop a timed-out or aborted `ssh_put` or `ssh_put_sudo` on the Host and undo its write; says what happened. */
-  const undoPut = (handle: ConnectionHandle, remotePath: string, work: string, password: Redacted.Redacted<string> | undefined) =>
-    runScript(handle, undoScript(remotePath, work), { password, timeoutMs: UNDO_TIMEOUT_MS }).pipe(
-      Effect.map((r) =>
-        r.code === 0 && !r.timedOut
-          ? r.out.trim()
-          : `Undoing the write failed (${r.timedOut ? "timed out" : sshReason(r.stderr) || `exit ${r.code}`}); check ${remotePath} and the backups in ${(password === undefined ? USER_BACKUPS : SUDO_BACKUPS).shown} on the Host.`,
-      ),
+  /**
+   * Stop a timed-out or aborted `ssh_put` or `ssh_put_sudo` on the Host and undo its write. `text` says what happened;
+   * `out` is what the Host printed, for the withheld check. `outcome`: what the file may be, when a process of the
+   * write may still run and nothing was undone.
+   */
+  const undoPut = (o: {
+    readonly handle: ConnectionHandle;
+    readonly remotePath: string;
+    readonly work: string;
+    readonly password: Redacted.Redacted<string> | undefined;
+    readonly outcome: string;
+  }) =>
+    runScript(o.handle, undoScript(o.remotePath, o.work), { password: o.password, timeoutMs: UNDO_TIMEOUT_MS }).pipe(
+      Effect.map((r): Undone => {
+        if (r.code !== 0 || r.timedOut) {
+          return {
+            out: r.out,
+            text: `Undoing the write failed (${r.timedOut ? "timed out" : sshReason(r.stderr) || `exit ${r.code}`}); check ${o.remotePath} and the backups in ${(o.password === undefined ? USER_BACKUPS : SUDO_BACKUPS).shown} on the Host.`,
+          };
+        }
+        const text = r.out.trim();
+        return text.split("\n").at(-1) === NOT_UNDONE
+          ? {
+              out: r.out,
+              text: `Not undone: a process of the write on the Host still ran 5 s after undoing killed it, so it could still change ${o.remotePath}. ${o.outcome}`,
+            }
+          : { out: r.out, text };
+      }),
     );
 
   /**
@@ -595,7 +654,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     readonly password: Redacted.Redacted<string> | undefined;
     readonly hash: string;
     readonly result: RunResult;
-    readonly undone: string | undefined;
+    readonly undone: Undone | undefined;
     readonly printed: PutOutput;
     readonly note: BackupNote | undefined;
     readonly vanish: ReturnType<typeof writeVanished>;
@@ -604,12 +663,12 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       const { tool, host, where, handle, password, hash, result, undone, printed, note, vanish } = o;
       if (
         password !== undefined &&
-        (mustWithhold(result.out, password, result.outTruncated) || (undone !== undefined && mustWithhold(undone, password, false)))
+        (mustWithhold(result.out, password, result.outTruncated) || (undone !== undefined && mustWithhold(undone.out, password, false)))
       ) {
         return yield* connections.withhold(host);
       }
       if (result.timedOut) {
-        return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone}`, cause: undefined });
+        return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone?.text}`, cause: undefined });
       }
       const gone = yield* connections
         .vanished(host, handle, result, vanish.outcome)
@@ -663,6 +722,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         work,
         throughSudo: sudo !== undefined,
       });
+      const undoing = { handle, remotePath, work, password, outcome: vanish.outcome };
       const deadline = (yield* Clock.currentTimeMillis) + options.timeoutMs;
       const newFileArgs = [mode !== undefined ? "mode" : "", sudo?.owner !== undefined ? "owner" : ""]
         .filter((name) => name !== "")
@@ -698,14 +758,14 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             timeoutMs: Math.max(1, deadline - (yield* Clock.currentTimeMillis)),
           }).pipe(
             // An aborted call: the ssh client is gone, but the script may still be writing on the Host.
-            Effect.onInterrupt(() => undoPut(handle, remotePath, work, password)),
+            Effect.onInterrupt(() => undoPut(undoing)),
           );
-          const undone = result.timedOut ? yield* undoPut(handle, remotePath, work, password) : undefined;
+          const undone = result.timedOut ? yield* undoPut(undoing) : undefined;
           return { result, undone };
         });
 
       /** Turn what the write printed into the call's result, and record the file's first backup. */
-      const finish = ({ result, undone }: { readonly result: RunResult; readonly undone: string | undefined }, { recorded, record }: Upload) =>
+      const finish = ({ result, undone }: { readonly result: RunResult; readonly undone: Undone | undefined }, { recorded, record }: Upload) =>
         Effect.gen(function* () {
           const printed = parsePutOutput(result.out);
           const note = backupNote(printed, recorded);
