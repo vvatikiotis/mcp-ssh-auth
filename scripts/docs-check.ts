@@ -1,6 +1,7 @@
 /**
  * Docs drift check: flags wording in SPEC.md, GLOSSARY.md, AGENTS.md, Operator-Guide.md, CODING_STANDARDS.md,
- * docs/TESTING_STANDARDS.md and docs/adr/ that breaks the rules in AGENTS.md ("Writing the docs").
+ * docs/TESTING_STANDARDS.md, harness/claude-code/README.md, harness/pi/README.md and docs/adr/ that breaks the rules
+ * in AGENTS.md ("Writing the docs").
  *
  * Usage: node scripts/docs-check.ts [repo root]. Prints `file:line: reason` per finding; exits 1 if any.
  */
@@ -176,7 +177,7 @@ export function checkDocs(docs: ReadonlyArray<Doc>): Finding[] {
 
 /**
  * The checked docs under `root`: SPEC.md, GLOSSARY.md, AGENTS.md, Operator-Guide.md, CODING_STANDARDS.md,
- * docs/TESTING_STANDARDS.md and docs/adr/*.md, whichever exist.
+ * docs/TESTING_STANDARDS.md, harness/claude-code/README.md, harness/pi/README.md and docs/adr/*.md, whichever exist.
  */
 export async function readDocs(root: string): Promise<Doc[]> {
   const adrs = await readdir(join(root, "docs", "adr")).catch(() => []);
@@ -187,6 +188,8 @@ export async function readDocs(root: string): Promise<Doc[]> {
     "Operator-Guide.md",
     "CODING_STANDARDS.md",
     "docs/TESTING_STANDARDS.md",
+    "harness/claude-code/README.md",
+    "harness/pi/README.md",
     ...adrs.filter((name) => name.endsWith(".md")).sort().map((name) => `docs/adr/${name}`),
   ];
   const docs = await Promise.all(
