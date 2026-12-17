@@ -28,7 +28,7 @@ Run them in this order: the setup, then the macOS checks (which show that the MC
 ### What you need
 
 - [ ] A Mac with Homebrew, Homebrew's GnuPG (`brew install gnupg pinentry-mac pinentry pass`), Node 22.18 or later, pnpm, Claude Code, and pi with the guardrails package (`pi install npm:@aliou/pi-guardrails`).
-- [ ] A Linux Host you can reach with GNU coreutils and Python 3. On it, two accounts:
+- [ ] A Linux Host you can reach with GNU coreutils (`/usr/sbin/chroot` included, for `ssh_put_sudo`) and Python 3. On it, two accounts:
   - `<pw-user>`: logs in with a password only (no `authorized_keys`), and has sudo with a password.
   - `<key-user>`: logs in with a key from this Mac only.
 
