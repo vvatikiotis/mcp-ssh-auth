@@ -31,6 +31,9 @@ const slowFlag = () => join(fakeBin, "slow");
 /** While this file exists, the fake `stat` fails for each path it names, one per line. */
 const statFailsFlag = () => join(fakeBin, "stat-fails");
 
+/** While this file exists, the fake `stat` exits 0 for the path on its first line, printing the rest of the file. */
+const statPrintsFlag = () => join(fakeBin, "stat-prints");
+
 beforeAll(async () => {
   hostDir = await realpath(await mkdtemp("/tmp/sst-host.")); // /private/tmp on macOS
   group = execFileSync("ls", ["-ld", hostDir], { encoding: "utf8" }).trim().split(/\s+/)[3]!;
@@ -74,6 +77,9 @@ beforeAll(async () => {
       `if [ "$1" = ${statForm} ] && [ -f ${statFailsFlag()} ] && grep -qxF -- "$last" ${statFailsFlag()}; then`,
       `  echo "stat: cannot stat '$last': Permission denied" >&2; exit 1`,
       "fi",
+      `if [ "$1" = ${statForm} ] && [ -f ${statPrintsFlag()} ] && [ "$(head -n 1 ${statPrintsFlag()})" = "$last" ]; then`,
+      `  tail -n +2 ${statPrintsFlag()}; exit 0`,
+      "fi",
       `exec ${realStat} "$@"`,
       "",
     ].join("\n"),
@@ -92,6 +98,7 @@ afterEach(async () => {
   fixture = undefined;
   await rm(slowFlag(), { force: true });
   await rm(statFailsFlag(), { force: true });
+  await rm(statPrintsFlag(), { force: true });
   await rm(join(hostHome, ".ssh-secrets-mcp-backups"), { recursive: true, force: true });
   for (const name of await readdir(hostTmp)) await rm(join(hostTmp, name), { recursive: true, force: true });
   if (remote) await rm(remote, { recursive: true, force: true });
@@ -149,6 +156,22 @@ describe("ssh_put", () => {
       `ssh_put to example-host-4:${target} failed: stat: cannot stat '${target}': Permission denied\n` +
         `Cannot read the owner, group and mode of ${target}; removed the new file.`,
     );
+    expect(await readdir(remote)).toEqual([]);
+  });
+
+  test.each([
+    ["nothing", ""],
+    ["a mode that is not octal digits", "someone staff rw-r--r--\n"],
+  ])("a new file is removed, and the call fails, when stat on the Host succeeds but prints %s", async (_, printed) => {
+    const f = await connected();
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    const target = join(remote, "app.conf");
+    await writeFile(statPrintsFlag(), `${target}\n${printed}`);
+
+    const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} failed: Cannot read the owner, group and mode of ${target}; removed the new file.`);
     expect(await readdir(remote)).toEqual([]);
   });
 
@@ -236,6 +259,24 @@ describe("ssh_put over an existing file", () => {
       `ssh_put to example-host-4:${target} failed: stat: cannot stat '${target}': Permission denied\n` +
         `Cannot read the owner, group and mode of ${target}.`,
     );
+    expect(await readFile(target, "utf8")).toBe("old\n");
+    expect(existsSync(join(hostHome, ".ssh-secrets-mcp-backups"))).toBe(false);
+  });
+
+  test.each([
+    ["nothing", ""],
+    ["a mode that is not octal digits", "someone staff rw-r--r--\n"],
+  ])("fails without writing when stat on the Host succeeds but prints %s", async (_, printed) => {
+    const f = await connected();
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    await writeFile(join(f.workDir, "app.conf"), "new\n");
+    await writeFile(statPrintsFlag(), `${target}\n${printed}`);
+
+    const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} failed: Cannot read the owner, group and mode of ${target}.`);
     expect(await readFile(target, "utf8")).toBe("old\n");
     expect(existsSync(join(hostHome, ".ssh-secrets-mcp-backups"))).toBe(false);
   });
