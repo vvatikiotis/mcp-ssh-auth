@@ -66,21 +66,11 @@ const UNTRUSTED_ISSUER_CODES: ReadonlySet<string> = new Set([
 /** Whether a request error is one of UNTRUSTED_ISSUER_CODES. */
 const isUntrustedIssuer = (e: Error) => "code" in e && typeof e.code === "string" && UNTRUSTED_ISSUER_CODES.has(e.code);
 
-/** Send one request; interrupting the Effect (the tool call was aborted) cancels it. */
+/** Send one request; interrupting the Effect (the tool call was aborted) cancels it, and so does `timeoutMs` running out. */
 export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpError> =>
   Effect.callback<HttpResponse, HttpError>((resume) => {
-    let settled = false;
-    let timer: NodeJS.Timeout | undefined;
-    const settle = (effect: Effect.Effect<HttpResponse, HttpError>) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resume(effect);
-    };
-    const fail = (
-      message: string,
-      { timedOut, untrustedIssuer, cause }: { readonly timedOut: boolean; readonly untrustedIssuer: boolean; readonly cause: unknown },
-    ) => settle(Effect.fail(new HttpError({ message, timedOut, untrustedIssuer, cause })));
+    const fail = (message: string, { untrustedIssuer, cause }: { readonly untrustedIssuer: boolean; readonly cause: unknown }) =>
+      resume(Effect.fail(new HttpError({ message, timedOut: false, untrustedIssuer, cause })));
     const options = {
       socketPath: req.socketPath,
       method: req.method,
@@ -92,12 +82,12 @@ export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpErro
     const onResponse = (res: IncomingMessage) => {
       const body = new TailBuffer(KEPT_OUTPUT_BYTES);
       res.on("data", (chunk: Buffer) => body.push(chunk));
-      res.on("error", (e) => fail(e.message, { timedOut: false, untrustedIssuer: false, cause: e }));
+      res.on("error", (e) => fail(e.message, { untrustedIssuer: false, cause: e }));
       res.on("aborted", () =>
-        fail("the connection closed before the whole response arrived", { timedOut: false, untrustedIssuer: false, cause: undefined }),
+        fail("the connection closed before the whole response arrived", { untrustedIssuer: false, cause: undefined }),
       );
       res.on("end", () =>
-        settle(
+        resume(
           Effect.succeed({
             status: res.statusCode ?? 0,
             statusText: res.statusMessage ?? "",
@@ -125,21 +115,21 @@ export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpErro
         : httpRequest(options, onResponse);
     } catch (e) {
       // Node checks the headers when the request is made, and throws; its message names the header, not the value.
-      fail(e instanceof Error ? e.message : String(e), { timedOut: false, untrustedIssuer: false, cause: e });
+      fail(e instanceof Error ? e.message : String(e), { untrustedIssuer: false, cause: e });
       return;
     }
-    timer = setTimeout(() => {
-      fail(`no complete response within ${req.timeoutMs / 1000} s`, { timedOut: true, untrustedIssuer: false, cause: undefined });
-      client.destroy();
-    }, req.timeoutMs);
     client.on("error", (e) => {
-      if (isUntrustedIssuer(e)) fail(e.message.split(";")[0] ?? e.message, { timedOut: false, untrustedIssuer: true, cause: e });
-      else fail(e.message, { timedOut: false, untrustedIssuer: false, cause: e });
+      if (isUntrustedIssuer(e)) fail(e.message.split(";")[0] ?? e.message, { untrustedIssuer: true, cause: e });
+      else fail(e.message, { untrustedIssuer: false, cause: e });
     });
     client.end(req.body);
-    return Effect.sync(() => {
-      settled = true;
-      clearTimeout(timer);
-      client.destroy();
-    });
-  });
+    return Effect.sync(() => client.destroy());
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: req.timeoutMs,
+      orElse: () =>
+        Effect.fail(
+          new HttpError({ message: `no complete response within ${req.timeoutMs / 1000} s`, timedOut: true, untrustedIssuer: false, cause: undefined }),
+        ),
+    }),
+  );

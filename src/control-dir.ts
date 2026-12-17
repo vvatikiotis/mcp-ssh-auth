@@ -64,35 +64,38 @@ const ALIVE_TIMEOUT_MS = 2_000;
 const ALIVE_CHECKS = 3;
 const ALIVE_RETRY_MS = 100;
 
-/** One check of a subfolder's alive socket. */
+/** What one check of an alive socket found. */
+type AliveCheck = "answered" | "refused" | "gone" | "other";
+
+/** One check of a subfolder's alive socket. A check that gets no answer within `ALIVE_TIMEOUT_MS` is "other". */
 const checkAlive = (subfolder: string) =>
-  new Promise<"answered" | "refused" | "gone" | "other">((resolve) => {
+  Effect.callback<AliveCheck>((resume) => {
     const socket = connect(join(subfolder, ALIVE_SOCKET));
-    const done = (result: "answered" | "refused" | "gone" | "other") => {
-      clearTimeout(timer);
+    const done = (result: AliveCheck) => {
       socket.destroy();
-      resolve(result);
+      resume(Effect.succeed(result));
     };
-    const timer = setTimeout(() => done("other"), ALIVE_TIMEOUT_MS);
     socket.on("connect", () => done("answered"));
     socket.on("error", (e: NodeJS.ErrnoException) =>
       done(e.code === "ECONNREFUSED" ? "refused" : e.code === "ENOENT" ? "gone" : "other"),
     );
-  });
+    return Effect.sync(() => socket.destroy());
+  }).pipe(Effect.timeoutOrElse({ duration: ALIVE_TIMEOUT_MS, orElse: () => Effect.succeed<AliveCheck>("other") }));
 
 /**
  * Whether the process of a subfolder has ended: its alive socket is gone (at once, on any check), or all
  * `ALIVE_CHECKS` checks, `ALIVE_RETRY_MS` apart, are refused. Anything else (a check answered, a timeout, another
  * error) counts as running, so that subfolder is left alone.
  */
-const hasEnded = async (subfolder: string) => {
-  for (let check = 1; ; check++) {
-    const result = await checkAlive(subfolder);
-    if (result !== "refused") return result === "gone";
-    if (check === ALIVE_CHECKS) return true;
-    await new Promise((resolve) => setTimeout(resolve, ALIVE_RETRY_MS));
-  }
-};
+const hasEnded = (subfolder: string) =>
+  Effect.gen(function* () {
+    for (let check = 1; ; check++) {
+      const result = yield* checkAlive(subfolder);
+      if (result !== "refused") return result === "gone";
+      if (check === ALIVE_CHECKS) return true;
+      yield* Effect.sleep(ALIVE_RETRY_MS);
+    }
+  });
 
 /** Where the lines a clean-up drops go: the MCP server's stderr. */
 type Warn = (line: string) => void;
@@ -145,7 +148,7 @@ const removeHalfBuilt = (folder: string, warn: Warn) =>
     );
     const changed = info === undefined ? undefined : Option.getOrUndefined(info.mtime)?.getTime();
     if (changed === undefined || (yield* Clock.currentTimeMillis) - changed <= HALF_BUILT_AGE_MS) return;
-    if (yield* Effect.promise(() => hasEnded(folder))) yield* cleanUp(folder, { recursive: true }, warn);
+    if (yield* hasEnded(folder)) yield* cleanUp(folder, { recursive: true }, warn);
   });
 
 /**
@@ -162,9 +165,7 @@ const cleanUpEnded = (path: string, own: string, env: NodeJS.ProcessEnv, warn: W
         const folder = join(path, e.name);
         return e.name.startsWith(BUILDING_PREFIX)
           ? removeHalfBuilt(folder, warn)
-          : Effect.promise(() => hasEnded(folder)).pipe(
-              Effect.flatMap((ended) => (ended ? closeEnded(folder, env, warn) : Effect.void)),
-            );
+          : hasEnded(folder).pipe(Effect.flatMap((ended) => (ended ? closeEnded(folder, env, warn) : Effect.void)));
       },
       { concurrency: "unbounded", discard: true },
     );

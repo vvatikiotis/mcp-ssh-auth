@@ -5,7 +5,7 @@
  */
 import { validateHeaderValue } from "node:http";
 import { getCACertificates } from "node:tls";
-import { Effect, type FileSystem, Redacted, type Result } from "effect";
+import { Clock, Effect, type FileSystem, Redacted, type Result } from "effect";
 import { checkPath } from "./api-path.ts";
 import type { ApiAuth, ApiProfile, ApiProfiles } from "./api-profiles.ts";
 import type { Connections } from "./connections.ts";
@@ -270,7 +270,7 @@ export const makeApi = (options: ApiOptions): Api => {
   ) =>
     Effect.gen(function* () {
       tokens.delete(profile.name);
-      const sentAt = Date.now();
+      const sentAt = yield* Clock.currentTimeMillis;
       const sent = yield* Effect.result(
         send(profile, socketPath, {
           method: "POST",
@@ -339,7 +339,8 @@ export const makeApi = (options: ApiOptions): Api => {
     Effect.gen(function* () {
       forms.push(credential, clientSecretBasic(auth.clientId, credential));
       const held = tokens.get(profile.name);
-      const valid = held !== undefined && (held.expiresAt === undefined || Date.now() < held.expiresAt) ? held : undefined;
+      const now = yield* Clock.currentTimeMillis;
+      const valid = held !== undefined && (held.expiresAt === undefined || now < held.expiresAt) ? held : undefined;
       if (valid) forms.push(valid.token);
       const token = valid ? valid.token : yield* fetchToken(profile, auth, socketPath, credential, forms);
       const sent = yield* Effect.result(request({ Authorization: `Bearer ${Redacted.value(token)}` }));
