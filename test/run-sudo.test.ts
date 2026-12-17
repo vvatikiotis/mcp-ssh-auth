@@ -93,7 +93,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
 
   const EXPOSED =
     "SUDO PASSWORD EXPOSED: the output of sudo on 'example-host-5' contained the sudo password used in this call, so something on the Host may have captured it. " +
-    "Output withheld, and the Connection to 'example-host-5' was closed. The Operator checks the Login user's shell files and sudo setup on 'example-host-5' " +
+    "Output withheld, and the Connection to 'example-host-5' was closed. The Operator checks the Login user's shell files on 'example-host-5' " +
     'before approving sudo there again (Operator-Guide.md, "Sudo password exposed").';
 
   /** The Connection to example-host-5 is closed: ssh_hosts says so, and ssh_run needs ssh_connect first. */
