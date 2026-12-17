@@ -55,7 +55,7 @@ Host example-host-2
 
 | `login_method` | Meaning | To change it |
 |---|---|---|
-| `key-only` | The Host's own block sets `IdentityFile`. Password login is off, and its `pass` entry is never read for login. `login_note` names the file that holds that line, which may be a file `~/.ssh/config` includes. | To allow a password, remove `IdentityFile` from the Host's own block, in the file `login_note` names. One in `Host *` does not count. |
+| `key-only` | The Host's own block sets `IdentityFile`. Password login is off, and its `pass` entry is never read for login. `login_note` names the file that holds that line, which may be a file `~/.ssh/config` includes, and every such file when there are several. | To allow a password, remove `IdentityFile` from the Host's own block, in each file `login_note` names. One in `Host *` does not count. |
 | `keys` | No `pass` entry for the Host and its Login user, so no password is offered and the sudo tools fail. | Add the entry with the command `login_note` gives, `PASSWORD_STORE_DIR=<pass store> pass insert <alias>/<login-user>`, with the Login user's password as its first line. |
 | `keys then password` | Keys first, then the password from the `pass` entry. | Nothing to change. |
 
