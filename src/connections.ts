@@ -1,5 +1,5 @@
 import { existsSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Clock, DateTime, Deferred, Effect, FileSystem, Redacted, Semaphore } from "effect";
 import type { SecureRandom } from "effect/crypto";
 import { writeAskpassCopy } from "./askpass.ts";
@@ -152,10 +152,10 @@ export interface Connections {
   /**
    * Whether a Connection to the alias is open, from the MCP server's own record. Never talks to the master,
    * so asking does not reset its idle timer. A Connection whose control socket is gone (ssh closed it after
-   * the idle time, or it vanished) is dropped from the record. One whose control socket cannot be checked stays in
-   * the record, and counts as open.
+   * the idle time, or it vanished) is dropped from the record. Fails, keeping the record, when its control socket
+   * cannot be checked: the error names the socket and the error code.
    */
-  readonly isOpen: (alias: string) => Effect.Effect<boolean, never, FileSystem.FileSystem>;
+  readonly isOpen: (alias: string) => Effect.Effect<boolean, ToolError, FileSystem.FileSystem>;
   readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
   readonly run: (host: string, command: string, timeoutMs: number) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
   /**
@@ -427,7 +427,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       Effect.mapError(
         (e) =>
           new ToolError({
-            message: `${problem(codeOf(e))} The Operator checks the MCP server's subfolder of the control socket folder with 'ls -ld ${dirname(socket)}'.`,
+            message: `${problem(codeOf(e))} The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${options.controlDir.path} ${options.controlDir.subfolder}' (Operator-Guide.md, "A control socket cannot be checked").`,
             cause: nodeError(e),
           }),
       ),
@@ -583,7 +583,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (stop.aborted) return yield* stoppedError(host);
       const loggedIn = result.code === 0 && expired === undefined;
       const socketCheck = (code: string) =>
-        `Login to '${host}' as '${handle.loginUser}' succeeded, but the control socket ${handle.controlPath} of the new Connection cannot be checked: ${code}. Not connected: the MCP server told the new master to exit.`;
+        `Login to '${host}' as '${handle.loginUser}' succeeded, but the control socket ${handle.controlPath} of the new Connection cannot be checked: ${code}. Not connected: the MCP server sent the new master ssh -O exit.`;
       if (loggedIn && (yield* socketThere(handle.controlPath, socketCheck))) {
         const how = events.passwordSent ? `password from pass entry ${entry}` : login === "key-only" ? "key-only" : "keys";
         return { how, remainingMs };
@@ -946,11 +946,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     });
 
   return {
-    isOpen: (alias) =>
-      current(alias).pipe(
-        Effect.map((connection) => connection !== undefined),
-        Effect.catchTag("ToolError", () => Effect.succeed(true)),
-      ),
+    isOpen: (alias) => current(alias).pipe(Effect.map((connection) => connection !== undefined)),
     connect,
     run,
     runSudo,

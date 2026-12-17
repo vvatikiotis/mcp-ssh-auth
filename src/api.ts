@@ -224,7 +224,8 @@ export const makeApi = (options: ApiOptions): Api => {
   /** The failure text of a request that got no whole response; `what` names it ("the request", "the token request"). */
   const failureText = (profile: ApiProfile, what: string, error: HttpError) =>
     Effect.gen(function* () {
-      if (!(yield* options.connections.isOpen(profile.host))) {
+      const open = yield* options.connections.isOpen(profile.host).pipe(Effect.catchTag("ToolError", () => Effect.succeed(true)));
+      if (!open) {
         return `The Connection to '${profile.host}' vanished; ${what} to API profile '${profile.name}' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection.`;
       }
       const to = `${capitalize(what)} to API profile '${profile.name}' (${profile.baseUrlAsWritten}, as seen from '${profile.host}')`;

@@ -2,17 +2,19 @@ import { Effect, type FileSystem } from "effect";
 import type { AllowlistEntry, Config } from "./config.ts";
 import { findPassEntries, passCommandLine } from "./pass-store.ts";
 import { identityFileBlocks, resolveHost, type SshConfigOptions } from "./ssh-config.ts";
+import type { ToolError } from "./tool-result.ts";
 
 export interface HostsOptions {
   readonly ssh: SshConfigOptions;
   readonly passStore: string;
-  /** Whether a Connection to the alias is open. */
-  readonly isConnectionOpen: (alias: string) => Effect.Effect<boolean, never, FileSystem.FileSystem>;
+  /** Whether a Connection to the alias is open; fails when its control socket cannot be checked. */
+  readonly isConnectionOpen: (alias: string) => Effect.Effect<boolean, ToolError, FileSystem.FileSystem>;
 }
 
 /**
  * One entry of the `ssh_hosts` result. Field names are what the agent sees, in this order. An alias that cannot be
- * connected to, or whose `pass` entry cannot be looked up, has a `problem`, and only the fields known before it.
+ * connected to, or whose `pass` entry cannot be looked up, has a `problem`, and only the fields known before it. An
+ * alias whose Connection's control socket cannot be checked also has a `problem`, after any other.
  */
 export interface HostListing {
   readonly host: string;
@@ -51,10 +53,14 @@ const loginWith = (alias: string, loginUser: string, entries: ReadonlyArray<stri
       }
     : { login_method: "keys then password" as const };
 
-const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<HostListing, never, FileSystem.FileSystem> =>
+const describeHost = (
+  entry: AllowlistEntry,
+  options: HostsOptions,
+  connectionOpen: boolean,
+): Effect.Effect<HostListing, never, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const base = { host: entry.alias };
-    const tail = { sudo_allowed: entry.sudo, connection_open: yield* options.isConnectionOpen(entry.alias) };
+    const tail = { sudo_allowed: entry.sudo, connection_open: connectionOpen };
     const resolved = yield* Effect.result(resolveHost(entry.alias, options.ssh));
     if (resolved._tag === "Failure") return { ...base, ...tail, problem: resolved.failure.message };
     const host = resolved.success;
@@ -79,6 +85,14 @@ const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<H
       ...(host.identityFileIn.length > 0 ? keyOnly(host.identityFileIn) : loginWith(entry.alias, host.loginUser, entries, options.passStore)),
       ...passEntry,
     };
+  });
+
+const listHost = (entry: AllowlistEntry, options: HostsOptions): Effect.Effect<HostListing, never, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    const open = yield* Effect.result(options.isConnectionOpen(entry.alias));
+    if (open._tag === "Success") return yield* describeHost(entry, options, open.success);
+    const listing = yield* describeHost(entry, options, true);
+    return { ...listing, problem: listing.problem === undefined ? open.failure.message : `${listing.problem} ${open.failure.message}` };
   });
 
 /** The `ssh_hosts` result: one entry per Allowlist alias, in the order of the config file. */
