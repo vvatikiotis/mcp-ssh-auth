@@ -4,8 +4,8 @@ The MCP server calls a REST API by adding a forward to the Host's existing maste
 
 ## Considered Options
 
-- curl on the Host, Credential on stdin. This was the earlier decision, and it was dropped on 2026-12-12: curl runs as the Login user, whom the agent controls. It can capture the Credential through `~/.curlrc`, the login shell's files, or `/proc/<pid>/fd/0`. Hardening curl (`env -i curl -q`) closes only the first.
-- Forward to a TCP port on `127.0.0.1`. Rejected: any local process, including the harness's shell, could send requests through it. A socket in a `0700` folder is blocked by the Claude Code sandbox and by the pi guardrails rules (release check test 2 in SPEC.md showed this).
+- curl on the Host, Credential on stdin. This was the earlier decision, and it was dropped: curl runs as the Login user, whom the agent controls. It can capture the Credential through `~/.curlrc`, the login shell's files, or `/proc/<pid>/fd/0`. Hardening curl (`env -i curl -q`) closes only the first.
+- Forward to a TCP port on `127.0.0.1`. Rejected: any local process, including the harness's shell, could send requests through it. A socket in a `0700` folder is blocked by the Claude Code sandbox and by the pi guardrails rules (release check R2 in `docs/macos-checks.md` showed this).
 - Calling the API directly from the local machine. Rejected: plain HTTP, with the Credential, would cross the network when the API has no TLS.
 
 ## Consequences

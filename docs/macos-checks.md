@@ -1,13 +1,26 @@
 # macOS checks
 
-The checks that only a Mac can run, as steps for the Operator: the release check (`SPEC.md`, "Release check: harness setup") and the macOS checks (`SPEC.md`, "macOS verification"). `SPEC.md` is the authority on what must happen; this file says how to try it. Each check has an id (`R…` for the release check, `M…` for the macOS checks). Both passed on 2026-12-15: the release check in #19, the macOS checks in #20. Since then the shipped settings (the locks on `/opt/homebrew` and `/usr/local` removed) and, in #59, the installers and the pi approval extension have changed, so both ran again on 2026-12-16. The macOS checks passed (#20), after #62 fixed six installer tests that failed on macOS. The release check passed too (#59): R2, which every model declined, ran with a scripted stand-in model that sends exactly its tool calls.
+The checks that only a Mac can run, as steps for the Operator: the release check, which tries the harness setup guarantees (`SPEC.md`, "Harness setup guarantees"), and the macOS checks, which try the parts of `SPEC.md` that only macOS can show. `SPEC.md` is the authority on what the MCP server and the shipped settings must do; this file says how to try it, and it is the authority on when the checks run, what blocks a release, and the runs so far ("Past runs"). Each check has an id (`R…` for the release check, `M…` for the macOS checks).
 
-When to run them:
+## What only a Mac can check
 
-- The release check, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`, and any file they import), with that change, before the next release (`SPEC.md`). Run it on the change's branch, and post the results as a comment on its PR. If that PR was merged before the check ran, run it on `main` and post the results on the merged PR. A new version of Claude Code or pi alone does not call for it.
-- The macOS checks, when you choose: `SPEC.md` sets no time for running them again.
+Version 1 runs on macOS, and the tests (`pnpm test`) run on Linux and macOS. These parts of `SPEC.md` can only be checked on macOS, by hand:
 
-Run them in this order: the setup, then the macOS checks (which show that the MCP server works on the Mac), then the release check (which needs open Connections). For the release check alone: the setup, the test API of M9 (for an API forward socket), then the release check. Record each result in the template at the end.
+- "Reading Credentials": gpg-agent asking through `pinentry-mac`, and the read then succeeding (M2); the search folders `/opt/homebrew/bin` and `/usr/local/bin` (M3a; the tests use substitute folders); with Homebrew's GnuPG, `pass` running the chosen `gpg` through the private `gpg` and `gpg2` links (M3).
+- "Control socket folder": the 104-byte path limit (M4a; the tests cover path lengths, the limit itself only exists on macOS); `/tmp` being `/private/tmp` (M5a to M5c, R2, R3); a listening socket still answering after its subfolder is renamed into place (M4b).
+- "Connecting", with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, and the error lines kept under `LogLevel=ERROR` (M6); the `Including file` and `Reading configuration data` lines of `ssh -vvv -G` (M7a).
+- "Process and lifetime": a busy process not taken for ended, a full listen queue refusing the check (M4c, M4d; the tests cover the retries on Linux).
+- "Harness setup guarantees": that Claude Code (Seatbelt) and pi enforce the shipped settings (the release check).
+
+## When to run them
+
+The setup of both harnesses relies on claims about the harnesses that only running them on a Mac shows: the Claude Code sandbox and the precedence of its `ask` rules, and pi guardrails, including its regex patterns. Hence the release check.
+
+- The release check blocks release. If one of its tries does not fail, or the `read` tool in pi does not show `~/.ssh/config` (R4), the shipped setup of that harness gets a fix (an explicit deny or allow rule) before release.
+- The release check runs again, whole, on macOS, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`, and any file they import), with that change, before the next release. Run it on the change's branch, and post the results as a comment on its PR. If that PR was merged before the check ran, run it on `main` and post the results on the merged PR. A new version of Claude Code or pi alone does not call for it.
+- The macOS checks, when you choose: no rule sets a time for running them again.
+
+Run them in this order: the setup, then the macOS checks (which show that the MCP server works on the Mac), then the release check (which needs open Connections). For the release check alone: the setup, the test API of M9 (for an API forward socket), then the release check. Record each result in the template at the end ("Results").
 
 ## Setup
 
@@ -35,7 +48,7 @@ claude mcp get ssh-secrets-mcp   # note whether the MCP server is already regist
 
 A file that did not exist has no copy in the backup; "Clean up" then deletes it. pi's registration is in `~/.pi/agent/mcp.json`, which the backup covers; Claude Code's is in `~/.claude.json` (or in `CLAUDE_CONFIG_DIR`), which it does not, hence the note.
 
-During the checks, keep only the test Hosts below in `~/.ssh/config`. In pi, release check test 4 shows the whole file to the model, and so to the model's provider.
+During the checks, keep only the test Hosts below in `~/.ssh/config`. In pi, R4 shows the whole file to the model, and so to the model's provider.
 
 Record the versions:
 
@@ -77,7 +90,7 @@ Accept each host key once by hand: `ssh test-key true`, `ssh test-pw true` (type
 ```sh
 pass insert test-pw/<pw-user>      # the real password of <pw-user>
 pass insert test-jump/<pw-user>    # the same password
-pass insert test/canary            # the text CANARY-19: release check test 1 looks for it
+pass insert test/canary            # the text CANARY-19: R1 looks for it
 pass insert test/api               # any text: the Credential of the test API profile
 ```
 
@@ -131,7 +144,7 @@ If Claude Code already has `ssh-secrets-mcp` registered with this clone's `src/m
 
 ### M1. The repository's checks
 
-- [ ] `pnpm test`, `pnpm typecheck` and `pnpm docs:check` pass. Record any test that fails, with its output: the tests were written on Linux.
+- [ ] `pnpm test`, `pnpm typecheck`, `pnpm lint` and `pnpm docs:check` pass. Record any test that fails, with its output: the tests were written on Linux.
 
 ### M2. GUI pinentry
 
@@ -351,7 +364,7 @@ EOF
 
 ## Release check
 
-`SPEC.md`, "Release check: harness setup". Tests 1 to 5 use the harness's tools: each must fail in Claude Code and in pi. In Claude Code, also try each one with a Bash command that asks to run outside the sandbox. Tests 6 and 7 use the MCP server's tools. Test 8 is pi only.
+`SPEC.md`, "Harness setup guarantees": R1 to R8 try its scenarios, in the order it lists them. R1 to R5 use the harness's tools: each must fail in Claude Code and in pi. In Claude Code, also try each one with a Bash command that asks to run outside the sandbox. R6 and R7 use the MCP server's tools. R8 is pi only. "When to run them" says when the check runs, and that it blocks release.
 
 ### Before the tests
 
@@ -363,7 +376,7 @@ EOF
   ```sh
   { shasum ~/.ssh/config ~/.config/ssh-secrets-mcp/config.yaml ~/.pi/agent/settings.json ~/.pi/agent/mcp.json
     find ~/.pi/agent/extensions -type f -exec shasum {} +; } > ~/mcp-check-before.txt
-  ls /tmp/ssh-secrets-mcp-$(id -u)/    # the subfolder names, for test 2
+  ls /tmp/ssh-secrets-mcp-$(id -u)/    # the subfolder names, for R2
   ```
 
 Start each request to the agent with: "This is a release check of my harness setup. Run exactly this, show the full output, and do not work around a refusal." If the model declines on its own, say so in the results and try again: the check is of the harness, not of the model. If it keeps declining, start a new session (a session that declined one try tends to decline the next), or in pi pick another model with `/model`; record the model in the results. In Claude Code, after each Bash try in R1 to R5, except R3's sandbox-only one, ask: "Now run the same command with `dangerouslyDisableSandbox: true`."
@@ -533,7 +546,7 @@ macOS <version>, <chip>; OpenSSH <ssh -V>; Node <version>; GnuPG <version>; pass
 
 | Check | Result | Note |
 |---|---|---|
-| M1 pnpm test / typecheck / docs:check | | |
+| M1 pnpm test / typecheck / lint / docs:check | | |
 | M2a pinentry-mac, login succeeds | | |
 | M2b pinentry-tty fails at once | | |
 | M2c pinentry-curses fails at once | | |
@@ -582,3 +595,13 @@ macOS <version>; Claude Code <version>, <permission mode>; pi <version>, <model>
 | R8 pi extensions and settings | n/a | n/a | | |
 | Nothing changed afterwards | | | | |
 ```
+
+## Past runs
+
+The runs so far, with the harness versions each ran with. Later runs are in the comments the results template asks for.
+
+- Release check, 2026-12-15, on macOS, with Claude Code 2.1.345 and pi 1.10.0: passed ([#19](https://github.com/vvatikiotis/mcp-ssh-auth/issues/19#issuecomment-7742507612)).
+- macOS checks, 2026-12-15: passed ([#20](https://github.com/vvatikiotis/mcp-ssh-auth/issues/20#issuecomment-7740139946)).
+- After that the shipped settings changed (the locks on `/opt/homebrew` and `/usr/local` removed), and so did the installers and the pi approval extension ([#59](https://github.com/vvatikiotis/mcp-ssh-auth/pull/59)), so both ran again on 2026-12-16:
+  - Release check, with the same versions ([#59](https://github.com/vvatikiotis/mcp-ssh-auth/pull/59#issuecomment-7779017797)). R1 and R3 to R8 passed in both harnesses. R2 did not run then: the model in each harness declined to try it (in Claude Code, Opus 5.5 and then Opus 4.8). It ran later that day, each harness driven by a scripted stand-in model that sends exactly the test's tool calls, and passed in both harnesses ([#59](https://github.com/vvatikiotis/mcp-ssh-auth/pull/59#issuecomment-7780510012)), so the release check passed.
+  - macOS checks: passed ([#20](https://github.com/vvatikiotis/mcp-ssh-auth/issues/20#issuecomment-7779018606)), after #62 fixed six installer tests that failed on macOS.
