@@ -149,12 +149,13 @@ describe("a home folder the MCP server does not start in", () => {
    * Start `src/main.ts` with HOME set to `home`, send it an MCP `initialize`, and wait for it to exit. HOME is a
    * temporary folder, so no real config file is read. The control socket folder is the real one; only its entries are
    * read, before and after: subfolders that appeared meanwhile and that no running process answers on were left by
-   * this process (a running MCP server of another test run answers on its own).
+   * this process (a running MCP server of another test run answers on its own). `nodeArgs` go to node before
+   * `src/main.ts`.
    */
-  const runWithHome = async (home: string) => {
+  const runWithHome = async (home: string, nodeArgs: ReadonlyArray<string>) => {
     const controlDir = controlDirPath(process.getuid?.() ?? -1);
     const before = new Set(await readdir(controlDir).catch(() => []));
-    const proc = spawn(process.execPath, [main], { env: { ...process.env, HOME: home }, stdio: "pipe" });
+    const proc = spawn(process.execPath, [...nodeArgs, main], { env: { ...process.env, HOME: home }, stdio: "pipe" });
     children.push(proc);
     let stdout = "";
     let stderr = "";
@@ -185,7 +186,7 @@ describe("a home folder the MCP server does not start in", () => {
     "a HOME holding '%s' (%s): the MCP server writes one error to stderr and exits",
     async (char, what, prefix) => {
       refusedHome = await mkdtemp(join(tmpdir(), prefix));
-      const { code, stdout, stderr, left } = await runWithHome(refusedHome);
+      const { code, stdout, stderr, left } = await runWithHome(refusedHome, []);
       expect(code).not.toBe("still running");
       expect(code).not.toBe(0);
       expect(stderr).toBe(
@@ -196,6 +197,19 @@ describe("a home folder the MCP server does not start in", () => {
       expect(left).toEqual([]);
     },
   );
+
+  test("an operating system that gives no user id, with a HOME holding '[' too: the MCP server writes only the user id error and exits", async () => {
+    refusedHome = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-test-home[x]-"));
+    const noUserId = ["--import", "data:text/javascript,delete process.getuid"];
+    const { code, stdout, stderr, left } = await runWithHome(refusedHome, noUserId);
+    expect(code).not.toBe("still running");
+    expect(code).not.toBe(0);
+    expect(stderr).toBe(
+      `ssh-secrets-mcp cannot run on ${process.platform}: the operating system gives it no user id, which it needs for the control socket folder. Version 1 runs on macOS only.\n`,
+    );
+    expect(stdout).toBe("");
+    expect(left).toEqual([]);
+  });
 });
 
 describe("Connections of an MCP server process that was killed", () => {
