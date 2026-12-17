@@ -124,3 +124,13 @@ A `_sudo` tool fails with "SUDO PASSWORD EXPOSED: …" when the output of sudo o
 3. The real fix: `NOPASSWD` for the Login user, or a password used only on that Host.
 
 A downloaded file that only holds the sudo password is different: `ssh_get_sudo` fails with "Output withheld: …", writes nothing locally, and keeps the Connection open. The file holds the password; nothing shows that the Host captured it.
+
+## A control socket cannot be checked
+
+A tool call fails with "Cannot tell whether the Connection to '<host>' …", or with "… cannot be checked: <code>" naming a socket, when the MCP server cannot check a socket in its subfolder of the control socket folder (SPEC.md, "A file or folder that exists but cannot be read"). `ssh_hosts` gives the same text in the Host's `problem`. `EACCES` means a folder above the socket refuses search. The MCP server still counts the Connection as open, so `ssh_connect` does not open a second one. Only the Operator can fix this: the harness's tools cannot write to the folder.
+
+1. Run the `ls -ld` command the error gives. Both folders should be `drwx------` and owned by your OS user.
+2. If a mode is wrong, set it back with `chmod 700 <folder>`.
+3. Retry the call. The Connection works again once the check passes, or close it with `ssh_close`.
+
+If the check still fails, restart the harness. The master closes at its 30-minute idle limit at the latest.
