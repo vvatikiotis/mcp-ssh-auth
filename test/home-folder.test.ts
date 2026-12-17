@@ -17,6 +17,14 @@ describe("the home folders the MCP server does not start in", () => {
     );
   });
 
+  test("a relative $HOME stops the MCP server, naming both", () => {
+    expect(homeFolderProblem("Users/example-user", "/Users/example-user")).toBe(
+      "ssh-secrets-mcp cannot run with HOME=Users/example-user: the home folder of the Operator's account is /Users/example-user. " +
+        "ssh, pass and the MCP server would read some files under one and some under the other. " +
+        'Leave HOME set to /Users/example-user (Operator-Guide.md, "Home folder").',
+    );
+  });
+
   test.each([
     ["with a trailing slash", "/Users/example-user/"],
     ["through . and ..", "/Users/./other/../example-user"],
