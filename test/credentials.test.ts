@@ -4,14 +4,16 @@
  */
 import { chmod, mkdir, mkdtemp, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { passCommand } from "../src/credentials.ts";
 import { runsAsRoot } from "./fixture.ts";
 
 let dir: string;
 let options: Parameters<typeof passCommand>[0];
+const services = Layer.merge(NodeFileSystem.layer, NodeCrypto.layerSecureRandom);
 
 beforeEach(async () => {
   dir = await mkdtemp("/tmp/ssh-mcp-test-");
@@ -32,7 +34,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const setUp = () => Effect.runPromise(passCommand(options).pipe(Effect.provide(NodeFileSystem.layer)));
+const setUp = () => Effect.runPromise(passCommand(options).pipe(Effect.provide(services)));
 
 test("the private folder holds only gpg and gpg2, both leading to the chosen gpg", async () => {
   await setUp();
@@ -62,7 +64,7 @@ test("a link another read is making, under its random name, is left alone", asyn
 });
 
 /** The error passCommand fails with. */
-const failure = () => Effect.runPromise(Effect.flip(passCommand(options)).pipe(Effect.provide(NodeFileSystem.layer)));
+const failure = () => Effect.runPromise(Effect.flip(passCommand(options)).pipe(Effect.provide(services)));
 
 describe.skipIf(runsAsRoot)("a file that exists but cannot be read", () => {
   test("a ~/.gnupg/gpg-agent.conf that cannot be read fails at once, naming it and the error code", async () => {

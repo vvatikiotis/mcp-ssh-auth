@@ -4,6 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { FileSystem, Layer } from "effect";
+import type { SecureRandom } from "effect/crypto";
 import { ALIVE_SOCKET } from "../src/control-dir.ts";
 import { GPG_FOLDER } from "../src/credentials.ts";
 import { startMcpServer } from "../src/server.ts";
@@ -35,6 +36,8 @@ export interface FixtureOptions {
   readonly sshGBin?: string;
   /** The file system every file operation of the MCP server goes through, instead of Node's. */
   readonly fileSystem?: Layer.Layer<FileSystem.FileSystem>;
+  /** The source of the random names and tags the MCP server makes, instead of Node's secure one. */
+  readonly secureRandom?: Layer.Layer<SecureRandom.SecureRandom>;
 }
 
 export interface Fixture {
@@ -101,6 +104,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     ...(options.apiTimeoutMs === undefined ? {} : { apiTimeoutMs: options.apiTimeoutMs }),
     ...(options.sshGBin === undefined ? {} : { sshGBin: options.sshGBin }),
     ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
+    ...(options.secureRandom === undefined ? {} : { secureRandom: options.secureRandom }),
     env: process.env,
     warn: (line) => warnings.push(line),
   });

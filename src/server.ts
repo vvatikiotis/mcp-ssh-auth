@@ -8,8 +8,10 @@ import {
   ListToolsRequestSchema,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { Effect, type FileSystem, type Layer, Result, Schema } from "effect";
+import { Effect, type FileSystem, Layer, Result, Schema } from "effect";
+import type { SecureRandom } from "effect/crypto";
 import packageJson from "../package.json" with { type: "json" };
 import { API_TIMEOUT_MS, type Api, makeApi, WRITE_METHODS } from "./api.ts";
 import { readAskpass } from "./askpass.ts";
@@ -49,6 +51,8 @@ export interface McpServerOptions {
   readonly sshGBin?: string;
   /** The file system every file operation goes through. Default: Node's (`NodeFileSystem.layer`). Tests only. */
   readonly fileSystem?: Layer.Layer<FileSystem.FileSystem>;
+  /** The source of every random name and tag. Default: Node's secure one (`NodeCrypto.layerSecureRandom`). Tests only. */
+  readonly secureRandom?: Layer.Layer<SecureRandom.SecureRandom>;
   /** The MCP server's environment, which every ssh it starts inherits, with `PATH` set to SAFE_PATH. */
   readonly env: NodeJS.ProcessEnv;
   /** Writes one line to the MCP server's stderr, such as a clean-up that failed. */
@@ -74,7 +78,7 @@ interface ToolContext {
 /** One of the MCP server's tools: its MCP listing and a handler that checks its arguments and runs it. */
 interface ToolSpec {
   readonly listing: Tool;
-  readonly run: (context: ToolContext, args: unknown) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
+  readonly run: (context: ToolContext, args: unknown) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
 }
 
 /** The Allowlist entry a call names, if `host` is in the Allowlist. */
@@ -186,7 +190,7 @@ const ApiWriteArgs = Schema.Struct({
 const tool = <S extends Schema.ConstraintDecoder<unknown>>(
   listing: Omit<Tool, "inputSchema">,
   args: S,
-  run: (context: ToolContext, args: S["Type"]) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>,
+  run: (context: ToolContext, args: S["Type"]) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>,
 ): ToolSpec => ({
   listing: { ...listing, inputSchema: inputSchema(args) },
   run: (context, raw) => decodeArgs(listing.name, args, raw).pipe(Effect.flatMap((decoded) => run(context, decoded))),
@@ -373,9 +377,10 @@ const errorResult = (message: string): CallToolResult => ({
  */
 export async function startMcpServer(options: McpServerOptions): Promise<McpServerHandle> {
   const fileSystem = options.fileSystem ?? NodeFileSystem.layer;
+  const services = Layer.merge(fileSystem, options.secureRandom ?? NodeCrypto.layerSecureRandom);
   const askpass = await Effect.runPromise(readAskpass.pipe(Effect.provide(fileSystem)));
   const controlDirResult = await Effect.runPromise(
-    Effect.result(makeControlDir(options.controlDir, { env: options.env, warn: options.warn })).pipe(Effect.provide(fileSystem)),
+    Effect.result(makeControlDir(options.controlDir, { env: options.env, warn: options.warn })).pipe(Effect.provide(services)),
   );
   const started = await Effect.runPromise(
     Effect.result(
@@ -451,7 +456,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
     const result = await Effect.runPromise(
       tool.run(started.success, request.params.arguments).pipe(
         Effect.catchTag("ToolError", (e) => Effect.succeed<ToolResult>({ text: e.message, isError: true })),
-        Effect.provide(fileSystem),
+        Effect.provide(services),
       ),
       { signal: extra.signal },
     );

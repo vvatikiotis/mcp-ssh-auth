@@ -5,15 +5,17 @@
  * stdin carries the sudo password instead, so `ssh_put_sudo` first uploads the file as the Login user to a private
  * folder, and the script, run through sudo, copies it from there.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Clock, DateTime, Effect, FileSystem, Redacted } from "effect";
+import type { SecureRandom } from "effect/crypto";
 import { type Connections, type HostRequest, sshEnv, sshReason } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
 import { cleanUp, codeOf, errorCode, isMissing, nodeError } from "./files.ts";
+import { randomText } from "./random-text.ts";
 import { runProcess, type RunResult } from "./run-process.ts";
 import { shQuote, sudoCommand } from "./shell.ts";
 import { mustWithhold } from "./withheld.ts";
@@ -62,8 +64,8 @@ export interface GetRequest extends HostRequest {
 }
 
 export interface Transfers {
-  readonly put: (request: PutRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
-  readonly get: (request: GetRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
+  readonly put: (request: PutRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
+  readonly get: (request: GetRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
 }
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
@@ -379,7 +381,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
   ): Effect.Effect<
     { readonly handle: ConnectionHandle; readonly password: Redacted.Redacted<string> | undefined },
     ToolError,
-    FileSystem.FileSystem
+    FileSystem.FileSystem | SecureRandom.SecureRandom
   > =>
     sudo ? connections.sudo(request) : connections.requireOpen(request.host).pipe(Effect.map((handle) => ({ handle, password: undefined })));
 
@@ -469,7 +471,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       const data = yield* readLocalFile(local, tool);
       const { handle, password } = yield* connectionFor({ host, entry }, sudo !== undefined);
       const hash = sha256(data);
-      const id = randomBytes(8).toString("hex");
+      const id = yield* randomText(8, "hex");
       const work = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-${id}`;
       const where = `${host}:${remotePath}`;
       const deadline = (yield* Clock.currentTimeMillis) + options.timeoutMs;
@@ -540,7 +542,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
    */
   const writeLocal = (dest: string, data: Buffer, overwrite: boolean) =>
     Effect.acquireUseRelease(
-      Effect.sync(() => join(dirname(dest), `.${basename(dest)}.ssh-secrets-mcp-${randomBytes(6).toString("hex")}.part`)),
+      randomText(6, "hex").pipe(Effect.map((id) => join(dirname(dest), `.${basename(dest)}.ssh-secrets-mcp-${id}.part`))),
       (part) =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;

@@ -2,11 +2,12 @@
  * What reading a Credential with `pass` needs: where `pass` and `gpg` are, the fixed `PATH` and environment
  * `pass` runs with, and whether gpg-agent could ask for the gpg passphrase at all.
  */
-import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { Data, Effect, FileSystem, Redacted } from "effect";
+import type { SecureRandom } from "effect/crypto";
 import { checkExecutable, codeOf, isMissing, nodeError, readText, realPath } from "./files.ts";
 import { passCommandLine } from "./pass-store.ts";
+import { randomText } from "./random-text.ts";
 import { runProcess } from "./run-process.ts";
 
 /** Searched for `pass` and `gpg`, in this order, unless `pass_path` or `gpg_path` is set. */
@@ -162,7 +163,7 @@ const linkGpg = (folder: string, gpg: string) =>
     for (const name of ["gpg", "gpg2"]) {
       const link = join(folder, name);
       if ((yield* fs.readLink(link).pipe(Effect.orElseSucceed(() => undefined))) === gpg) continue;
-      const temporary = join(folder, `.${name}-${randomBytes(8).toString("hex")}`);
+      const temporary = join(folder, `.${name}-${yield* randomText(8, "hex")}`);
       yield* fs.symlink(gpg, temporary);
       yield* fs.rename(temporary, link).pipe(
         Effect.catchTag("PlatformError", (e) => fs.remove(temporary, { force: true }).pipe(Effect.andThen(Effect.fail(e)))),
@@ -176,7 +177,7 @@ const linkGpg = (folder: string, gpg: string) =>
  * private gpg folder, where both lead to the chosen gpg. Then come the folder of `gpg_path`, then that of `pass_path`
  * (each if set), then the search folders.
  */
-export const passCommand = (options: CredentialsOptions): Effect.Effect<PassCommand, CredentialError, FileSystem.FileSystem> =>
+export const passCommand = (options: CredentialsOptions): Effect.Effect<PassCommand, CredentialError, FileSystem.FileSystem | SecureRandom.SecureRandom> =>
   Effect.gen(function* () {
     const pass = yield* find("pass", "pass_path", options.passPath, options.searchFolders);
     const gpg = yield* find("gpg", "gpg_path", options.gpgPath, options.searchFolders);
@@ -205,7 +206,7 @@ export const readEntry = (
   options: CredentialsOptions,
   entry: string,
   timeoutMs: number,
-): Effect.Effect<Redacted.Redacted<string>, CredentialError, FileSystem.FileSystem> =>
+): Effect.Effect<Redacted.Redacted<string>, CredentialError, FileSystem.FileSystem | SecureRandom.SecureRandom> =>
   Effect.gen(function* () {
     const { pass, env } = yield* passCommand(options);
     const result = yield* runProcess(pass, ["show", "--", entry], { env, timeoutMs, stdoutLimit: ENTRY_MAX_BYTES, warn: options.warn });
