@@ -1,7 +1,7 @@
-import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Clock, Deferred, Effect, FileSystem, Redacted, Semaphore } from "effect";
+import type { SecureRandom } from "effect/crypto";
 import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
@@ -9,6 +9,7 @@ import { type CredentialsOptions, passCommand, readEntry } from "./credentials.t
 import { cleanUp, codeOrMessage, exists, nodeError } from "./files.ts";
 import { cutForAgent } from "./output.ts";
 import { findPassEntries, passCommandLine } from "./pass-store.ts";
+import { randomText } from "./random-text.ts";
 import { type RunResult, runProcess } from "./run-process.ts";
 import {
   CONNECT_TIMEOUT_S,
@@ -107,18 +108,18 @@ export interface Connections {
    * the idle time, or it vanished) is dropped from the record.
    */
   readonly isOpen: (alias: string) => boolean;
-  readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
+  readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
   readonly run: (host: string, command: string, timeoutMs: number) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
   /**
    * Run a command through sudo, with the password from the Login user's `pass` entry on stdin. A result that
    * contains the password is withheld, and the Connection is closed.
    */
-  readonly runSudo: (request: RunSudoRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
+  readonly runSudo: (request: RunSudoRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
   /**
    * For a `_sudo` tool, before it runs anything: fails if the Allowlist entry has `sudo: false`, if no Connection is
    * open, or if the Login user has no single `pass` entry; otherwise reads the sudo password.
    */
-  readonly sudo: (request: HostRequest) => Effect.Effect<SudoAccess, ToolError, FileSystem.FileSystem>;
+  readonly sudo: (request: HostRequest) => Effect.Effect<SudoAccess, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
   /**
    * The output of sudo in a `_sudo` tool contained the sudo password: close the Connection and fail with the
    * "SUDO PASSWORD EXPOSED" error, carrying none of the output.
@@ -440,7 +441,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     stop: AbortSignal,
   ) =>
     Effect.gen(function* () {
-      const tag = randomBytes(8).toString("hex");
+      const tag = yield* randomText(8, "hex");
       const askpass =
         entry === undefined
           ? undefined
@@ -604,7 +605,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         const { loginUser, route } = resolved;
         const handle: ConnectionHandle = {
           ...(options.ssh.file === undefined ? {} : { configFile: options.ssh.file }),
-          controlPath: options.controlDir.controlSocketPath(),
+          controlPath: yield* options.controlDir.controlSocketPath(),
           loginUser,
           alias: host,
         };
@@ -695,7 +696,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         Effect.gen(function* () {
           const existing = connection.forwards.get(key);
           if (existing !== undefined && (yield* exists(existing))) return existing;
-          const socket = options.controlDir.forwardSocketPath();
+          const socket = yield* options.controlDir.forwardSocketPath();
           const result = yield* runProcess(SSH_BIN, forwardArgs(connection.handle, socket, remote.host, remote.port), {
             env: sshEnv(options.ssh.env),
             timeoutMs: CONTROL_TIMEOUT_MS,

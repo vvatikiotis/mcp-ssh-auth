@@ -1,8 +1,9 @@
-import { randomBytes } from "node:crypto";
 import { connect, createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { Cause, Clock, Data, Effect, FileSystem, Option } from "effect";
+import { SecureRandom } from "effect/crypto";
 import { cleanUp, codeOrMessage, isMissing, nodeError } from "./files.ts";
+import { randomText } from "./random-text.ts";
 import { runProcess } from "./run-process.ts";
 import { SAFE_PATH, SSH_BIN } from "./ssh-config.ts";
 
@@ -22,9 +23,9 @@ export interface ControlDir {
   /** This process's own subfolder of it: every socket of this process is in here. */
   readonly subfolder: string;
   /** A new path for a master's control socket: random, so it cannot be predicted and differs on every start. */
-  readonly controlSocketPath: () => string;
+  readonly controlSocketPath: () => Effect.Effect<string>;
   /** A new path for an API forward's socket, likewise random. */
-  readonly forwardSocketPath: () => string;
+  readonly forwardSocketPath: () => Effect.Effect<string>;
   /** The process is exiting, its Connections closed: stop answering on the alive socket and remove the subfolder. */
   readonly remove: () => Effect.Effect<void>;
 }
@@ -36,7 +37,7 @@ export class ControlDirError extends Data.TaggedError("ControlDirError")<{ reado
  * 12 random bytes as 16 base64url characters. Short, so a socket path (subfolder, prefix and name) stays within the
  * 104-byte macOS limit even with `/private` in front and ssh's 17-character temporary suffix after it.
  */
-const randomName = () => randomBytes(12).toString("base64url");
+const randomName = randomText(12, "base64url");
 
 /** Name prefixes, so a process cleaning up an ended one's subfolder sends `ssh -O exit` to control sockets only. */
 const CONTROL_PREFIX = "ctl-";
@@ -205,7 +206,7 @@ const takeOver = (path: string) =>
 const makeSubfolder = (path: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const name = randomName();
+    const name = yield* randomName;
     const building = join(path, `${BUILDING_PREFIX}${name}`);
     const subfolder = join(path, name);
     yield* fs.makeDirectory(building, { mode: 0o700 });
@@ -243,9 +244,10 @@ export interface ControlDirOptions {
 export const makeControlDir = (
   path: string,
   options: ControlDirOptions,
-): Effect.Effect<ControlDir, ControlDirError, FileSystem.FileSystem> =>
+): Effect.Effect<ControlDir, ControlDirError, FileSystem.FileSystem | SecureRandom.SecureRandom> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
+    const random = yield* SecureRandom.SecureRandom;
     const { subfolder, alive } = yield* takeOver(path).pipe(
       Effect.andThen(makeSubfolder(path)),
       Effect.catchTag("PlatformError", (e) => Effect.fail(cannotSetUp(path, nodeError(e)))),
@@ -257,11 +259,16 @@ export const makeControlDir = (
         ),
       ),
     );
+    const socketPath = (prefix: string) =>
+      randomName.pipe(
+        Effect.map((name) => join(subfolder, `${prefix}${name}`)),
+        Effect.provideService(SecureRandom.SecureRandom, random),
+      );
     return {
       path,
       subfolder,
-      controlSocketPath: () => join(subfolder, `${CONTROL_PREFIX}${randomName()}`),
-      forwardSocketPath: () => join(subfolder, `${FORWARD_PREFIX}${randomName()}`),
+      controlSocketPath: () => socketPath(CONTROL_PREFIX),
+      forwardSocketPath: () => socketPath(FORWARD_PREFIX),
       remove: () =>
         Effect.promise(() => closeServer(alive)).pipe(
           Effect.andThen(cleanUp(subfolder, { recursive: true }, options.warn)),

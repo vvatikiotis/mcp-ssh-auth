@@ -6,6 +6,7 @@
 import { validateHeaderValue } from "node:http";
 import { getCACertificates } from "node:tls";
 import { Clock, Effect, type FileSystem, Redacted, type Result } from "effect";
+import type { SecureRandom } from "effect/crypto";
 import { checkPath } from "./api-path.ts";
 import type { ApiAuth, ApiProfile, ApiProfiles } from "./api-profiles.ts";
 import type { Connections } from "./connections.ts";
@@ -29,9 +30,9 @@ export interface ApiOptions {
 
 export interface Api {
   /** `api_get`: `GET path` on the profile. */
-  readonly get: (profile: string, path: string) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
+  readonly get: (profile: string, path: string) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
   /** `api_write`: `method path` on the profile, with an optional text body. */
-  readonly write: (request: ApiWrite) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
+  readonly write: (request: ApiWrite) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
 }
 
 /** The methods of `api_write`. */

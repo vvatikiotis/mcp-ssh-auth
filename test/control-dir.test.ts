@@ -4,12 +4,14 @@ import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } 
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { Effect, type FileSystem, type Layer } from "effect";
+import { Effect, type FileSystem, Layer } from "effect";
+import { SecureRandom } from "effect/crypto";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ALIVE_SOCKET, BUILDING_PREFIX, type ControlDir, controlDirPath, makeControlDir } from "../src/control-dir.ts";
 import { failingFileSystem } from "./failing-file-system.ts";
-import { runsAsRoot } from "./fixture.ts";
+import { runsAsRoot, startFixture } from "./fixture.ts";
 
 let base: string;
 const made: ControlDir[] = [];
@@ -32,11 +34,16 @@ const make = async (
   fileSystem: Layer.Layer<FileSystem.FileSystem> = NodeFileSystem.layer,
 ) => {
   const dir = await Effect.runPromise(
-    makeControlDir(path, { env: process.env, warn: (line) => warnings.push(line) }).pipe(Effect.provide(fileSystem)),
+    makeControlDir(path, { env: process.env, warn: (line) => warnings.push(line) }).pipe(
+      Effect.provide(Layer.merge(fileSystem, NodeCrypto.layerSecureRandom)),
+    ),
   );
   made.push(dir);
   return dir;
 };
+
+/** Node's `FileSystem` and secure random source, as the MCP server runs with. */
+const nodeServices = Layer.merge(NodeFileSystem.layer, NodeCrypto.layerSecureRandom);
 
 const modeOf = async (path: string) => (await stat(path)).mode & 0o777;
 
@@ -64,7 +71,7 @@ describe("control socket folder", () => {
     const path = join(base, "control");
     await mkdir(join(base, "elsewhere"));
     await symlink(join(base, "elsewhere"), path);
-    const error = await Effect.runPromise(Effect.flip(makeControlDir(path, { env: process.env, warn: () => {} })).pipe(Effect.provide(NodeFileSystem.layer)));
+    const error = await Effect.runPromise(Effect.flip(makeControlDir(path, { env: process.env, warn: () => {} })).pipe(Effect.provide(nodeServices)));
     expect(error.message).toBe(
       `Control socket folder ${path} is a symlink, not a folder; not using it. The Operator checks it with 'ls -ld ${path}', removes it, and restarts the MCP server, which then creates it.`,
     );
@@ -73,7 +80,7 @@ describe("control socket folder", () => {
   test("a folder that cannot be created fails, keeping the underlying error as cause", async () => {
     await writeFile(join(base, "file"), "");
     const error = await Effect.runPromise(
-      Effect.flip(makeControlDir(join(base, "file", "control"), { env: process.env, warn: () => {} })).pipe(Effect.provide(NodeFileSystem.layer)),
+      Effect.flip(makeControlDir(join(base, "file", "control"), { env: process.env, warn: () => {} })).pipe(Effect.provide(nodeServices)),
     );
     expect(error.cause).toMatchObject({ code: "ENOTDIR" });
   });
@@ -82,19 +89,18 @@ describe("control socket folder", () => {
     const path = join(base, "control");
     const first = await make(path);
     const second = await make(path);
-    const names = new Set([
-      first.controlSocketPath(),
-      first.forwardSocketPath(),
-      second.controlSocketPath(),
-      second.forwardSocketPath(),
-    ]);
+    const names = new Set(
+      [first.controlSocketPath(), first.forwardSocketPath(), second.controlSocketPath(), second.forwardSocketPath()].map((socket) =>
+        Effect.runSync(socket),
+      ),
+    );
     expect(names.size).toBe(4);
   });
 
   test("socket paths fit the 104-byte macOS limit, with /private and ssh's temporary suffix", async () => {
     const dir = await make(join(base, "control"));
     const longestUid = controlDirPath(4294967295);
-    for (const socket of [dir.controlSocketPath(), dir.forwardSocketPath(), join(dir.subfolder, ALIVE_SOCKET)]) {
+    for (const socket of [Effect.runSync(dir.controlSocketPath()), Effect.runSync(dir.forwardSocketPath()), join(dir.subfolder, ALIVE_SOCKET)]) {
       const name = socket.slice(join(base, "control").length);
       // ssh first binds `<ControlPath>.<16 random characters>`, then renames it; sun_path holds 103 bytes and a NUL.
       const worst = `/private${longestUid}${name}.XXXXXXXXXXXXXXXX`;
@@ -115,10 +121,23 @@ describe("the subfolder of one MCP server process", () => {
     }
     expect(await readdir(path)).toEqual([dir.subfolder.slice(path.length + 1)]);
     expect(await modeOf(dir.subfolder)).toBe(0o700);
-    expect(dir.controlSocketPath().startsWith(`${dir.subfolder}/`)).toBe(true);
-    expect(dir.forwardSocketPath().startsWith(`${dir.subfolder}/`)).toBe(true);
+    expect(Effect.runSync(dir.controlSocketPath()).startsWith(`${dir.subfolder}/`)).toBe(true);
+    expect(Effect.runSync(dir.forwardSocketPath()).startsWith(`${dir.subfolder}/`)).toBe(true);
     const other = await make(path);
     expect(other.subfolder).not.toBe(dir.subfolder);
+  });
+
+  test("is named by the MCP server's secure random source, in characters that are safe in a path", async () => {
+    // Every byte 0xff: base64 would give "/", a path separator; base64url gives "_".
+    const f = await startFixture({
+      config: "hosts: {}\n",
+      secureRandom: Layer.succeed(SecureRandom.SecureRandom, SecureRandom.make((size) => new Uint8Array(size).fill(0xff))),
+    });
+    try {
+      expect(await readdir(f.controlDir)).toEqual(["________________"]);
+    } finally {
+      await f.close();
+    }
   });
 
   test("is removed, with everything in it, when the process exits", async () => {
