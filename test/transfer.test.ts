@@ -82,7 +82,8 @@ beforeAll(async () => {
       { mode: 0o755 },
     );
   }
-  // rm fails for the paths the flag file names, giving a reason on stderr as a real rm does.
+  // rm fails for the paths the flag file names, giving a reason on stderr as a real rm does. While the slow flag file
+  // names `rm temporary`, rm sleeps after it deleted a temporary backup.
   const realRm = execFileSync("/bin/sh", ["-c", "command -v rm"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).trim();
   await writeFile(
     join(fakeBin, "rm"),
@@ -91,6 +92,9 @@ beforeAll(async () => {
       `if [ -f ${rmFailsFlag()} ]; then`,
       `  IFS= read -r prefix < ${rmFailsFlag()}`,
       `  for a; do case $a in "$prefix"*) echo "rm: cannot remove '$a': Permission denied" >&2; exit 1;; esac; done`,
+      "fi",
+      `if [ -f ${slowFlag()} ] && grep -qxF "rm temporary" ${slowFlag()}; then`,
+      `  case "$*" in *-temporary-*) ${realRm} "$@"; s=$?; sleep 10; exit $s;; esac`,
       "fi",
       `exec ${realRm} "$@"`,
       "",
@@ -988,6 +992,24 @@ describe("ssh_put keeps one backup folder for each Connection", () => {
     expect(await readFile(target, "utf8")).toBe("first\n");
     expect(await readdir(backupRoot())).toEqual([FIRST_FOLDER]);
     expect(await readFile(join(backupRoot(), FIRST_FOLDER, target), "utf8")).toBe("old\n");
+    expect(await readdir(hostTmp)).toEqual([]);
+    noScriptLeft();
+  });
+
+  test("a later upload that times out after it deleted its temporary backup keeps the file as written, and names no deleted backup", async () => {
+    const f = await connected({ ...fast, clock: testClock() });
+    const target = join(remote, "app.conf");
+    await writeFile(target, "old\n");
+    expect((await put(f, target, "first\n")).isError).toBeFalsy();
+    await slow("rm", "temporary");
+
+    const result = await put(f, target, "second\n");
+
+    expect(textOf(result)).toBe(
+      `ssh_put to example-host-4:${target} timed out after 1.5 s. The remote step had already ended, so there was nothing to undo; check ${target}.`,
+    );
+    expect(await readFile(target, "utf8")).toBe("second\n");
+    expect(await readdir(backupRoot())).toEqual([FIRST_FOLDER]);
     expect(await readdir(hostTmp)).toEqual([]);
     noScriptLeft();
   });
