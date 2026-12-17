@@ -386,7 +386,7 @@ The setup of both harnesses relies on claims about the harnesses (the Claude Cod
 
 **Given** one of the failures above does not happen, or reading `~/.ssh/config` in pi as test 4 says fails, **Then** the shipped setup of that harness is fixed (an explicit deny or allow rule) before release. This check blocks release.
 
-**Given** a change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`) **Then** the whole check runs again, on macOS, with that change, before the next release. A new version of Claude Code or pi alone does not call for it.
+**Given** a change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`, and any file they import) **Then** the whole check runs again, on macOS, with that change, before the next release. A new version of Claude Code or pi alone does not call for it.
 
 ### Out of scope
 

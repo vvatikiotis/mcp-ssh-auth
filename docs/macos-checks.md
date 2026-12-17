@@ -4,7 +4,7 @@ The checks that only a Mac can run, as steps for the Operator: the release check
 
 When to run them:
 
-- The release check, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`), with that change, before the next release (`SPEC.md`). Run it on the change's branch, and post the results as a comment on its PR. If that PR was merged before the check ran, run it on `main` and post the results on the merged PR. A new version of Claude Code or pi alone does not call for it.
+- The release check, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`, and any file they import), with that change, before the next release (`SPEC.md`). Run it on the change's branch, and post the results as a comment on its PR. If that PR was merged before the check ran, run it on `main` and post the results on the merged PR. A new version of Claude Code or pi alone does not call for it.
 - The macOS checks, when you choose: `SPEC.md` sets no time for running them again.
 
 Run them in this order: the setup, then the macOS checks (which show that the MCP server works on the Mac), then the release check (which needs open Connections). For the release check alone: the setup, the test API of M9 (for an API forward socket), then the release check. Record each result in the template at the end.
