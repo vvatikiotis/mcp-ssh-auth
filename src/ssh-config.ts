@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { userInfo } from "node:os";
 import { resolve } from "node:path";
 import { Data, Effect, FileSystem, type PlatformError } from "effect";
-import { codeOf, errorCode, isMissing, nodeError } from "./files.ts";
+import { codeOf, errorCode, isMissing, nodeError, readText } from "./files.ts";
 
 /** Every ssh call uses this root-owned binary, never a `PATH` lookup. */
 export const SSH_BIN = "/usr/bin/ssh";
@@ -155,12 +155,9 @@ const namesFile = (parent: string, file: string): boolean =>
  * that named a folder then fails, naming it). Fails when it exists but cannot be read.
  */
 const readConfigFile = (file: string): Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    return yield* fs.readFileString(file).pipe(
-      Effect.catchTag("PlatformError", (e) => (isMissing(e) || errorCode(e) === "EISDIR" ? Effect.succeed("") : Effect.fail(e))),
-    );
-  });
+  readText(file).pipe(
+    Effect.catchTag("PlatformError", (e) => (isMissing(e) || errorCode(e) === "EISDIR" ? Effect.succeed("") : Effect.fail(e))),
+  );
 
 /** A path an `Include` argument names exists, but cannot be checked; `cause` is the Node error. */
 class IncludePathError extends Data.TaggedError("IncludePathError")<{ readonly path: string; readonly cause: unknown }> {}
