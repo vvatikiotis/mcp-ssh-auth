@@ -3,6 +3,7 @@
  * so sudo needs the password. The MCP server gets it from a fake `pass` (`pass_path`). Tests check and prepare the
  * Host's files as root with `docker exec`, outside any Connection.
  */
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -11,7 +12,7 @@ import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { shQuote } from "../src/shell.ts";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
-import { type Fixture, startFixture, textOf } from "./fixture.ts";
+import { type Fixture, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 
 /** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
 const GUI_PINENTRY = "pinentry-program /opt/homebrew/bin/pinentry-mac\n";
@@ -55,7 +56,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
   /** A root-only folder on the Host for each test. */
   let remote: string;
   afterEach(() => {
-    if (remote) sshd.exec(`rm -rf ${remote} /var/backups/ssh-secrets-mcp /home/pwuser/.ssh /home/pwuser/.ssh-secrets-mcp-backups`);
+    if (remote) sshd.exec(`rm -rf ${remote} /var/backups/ssh-secrets-mcp /home/pwuser/.ssh /home/pwuser/.ssh-secrets-mcp-backups /tmp/ssh-secrets-mcp-*`);
   });
 
   interface StartOptions {
@@ -564,6 +565,114 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(remoteFile(target).contents).toBe("old\n");
       expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
       noWorkLeft();
+    });
+
+    describe("a Connection that vanishes, and the copy left on the Host", () => {
+      /** The Login user's upload folder of ssh_put_sudo in /tmp, by name; empty when there is none. */
+      const uploadFolder = () => sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-up-' || true").trim();
+      /** What ssh_put_sudo adds when it could not remove the upload folder `name`. */
+      const copyLeft = (name: string) =>
+        `A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "\${TMPDIR:-/tmp}"/${name}`;
+      /** Kill the master of the MCP server's only Connection, from outside the MCP server: its socket file stays behind. */
+      const killMaster = async (f: Fixture) => {
+        const [socket] = await f.sockets();
+        const check = spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${join(f.socketDir, socket ?? "")}`, "x"], { encoding: "utf8" });
+        process.kill(Number(/pid=(\d+)/.exec(check.stderr)?.[1]), "SIGKILL");
+      };
+      /** While this file exists, rm refuses to remove the Login user's upload folder. */
+      const RM_FAILS = "/run/sst-rm-fails";
+      beforeAll(() => {
+        sshd.exec(
+          `mv /usr/bin/rm /usr/bin/rm.real && printf '%s\\n' '#!/bin/sh' ` +
+            `'if [ -f ${RM_FAILS} ]; then case "$*" in *ssh-secrets-mcp-up-*) echo "rm: Operation not permitted" >&2; exit 1;; esac; fi' ` +
+            `'exec /usr/bin/rm.real "$@"' > /usr/bin/rm && chmod 0755 /usr/bin/rm`,
+        );
+      });
+      afterAll(() => {
+        sshd.exec("mv /usr/bin/rm.real /usr/bin/rm");
+      });
+      afterEach(() => {
+        sshd.exec(`/usr/bin/rm.real -f ${RM_FAILS}`);
+      });
+
+      test("during the upload as the Login user, the error says the remote file was not changed, and names the copy left", async () => {
+        const { f } = await connected();
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        slow("cat");
+
+        const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+        await eventually(() => expect(uploadFolder()).not.toBe(""));
+        await killMaster(f);
+        const result = await call;
+        sshd.exec(`rm -f ${SLOW}`);
+
+        expect(textOf(result)).toBe(
+          `The Connection to 'example-host-5' vanished during the upload to a temporary folder, before ${target} was written: ${target} was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection. ${copyLeft(uploadFolder())}`,
+        );
+        expect(remoteFile(target).contents).toBe("old\n");
+      });
+
+      // The test changes the mode of the control socket, which root ignores.
+      test.skipIf(runsAsRoot)("when the MCP server cannot tell whether it vanished during the upload, the error says the remote file was not changed", async () => {
+        const { f } = await connected();
+        const target = join(remote, "app.conf");
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        const socket = join(f.socketDir, (await f.sockets())[0] ?? "");
+        slow("cat");
+
+        const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+        await eventually(() => expect(uploadFolder()).not.toBe(""));
+        // ssh -O check is refused the socket, and the upload's ssh exits with 255 when its process group on the Host is killed.
+        // An earlier test's upload may still run on the Host, so its folder's name picks this call's.
+        const folder = uploadFolder();
+        await chmod(socket, 0o000);
+        let result;
+        try {
+          sshd.exec(`pkill -KILL -g "$(pgrep -u pwuser -f ${folder})"`);
+          result = await call;
+        } finally {
+          await chmod(socket, 0o600);
+        }
+
+        expect(textOf(result)).toBe(
+          `Cannot tell whether the Connection to 'example-host-5' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: Control socket connect(${socket}): Permission denied. The upload to a temporary folder may or may not have run; ${target} was not changed. ${copyLeft(folder)}`,
+        );
+      });
+
+      test("during the write through sudo, the error keeps its text and names the copy left", async () => {
+        const { f } = await connected();
+        const target = join(remote, "app.conf");
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        // The SHA-256 check of the written file hangs: the upload step has ended by then.
+        slow(`sha256sum ${target}`);
+
+        const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+        await eventually(() => expect(sshd.exec(`cat ${target} 2>/dev/null || true`)).toBe("new\n"));
+        await killMaster(f);
+        const result = await call;
+
+        expect(textOf(result)).toBe(
+          `The Connection to 'example-host-5' vanished during the transfer, and ssh did not log in again. Call ssh_connect to open a new Connection. ${copyLeft(uploadFolder())}`,
+        );
+      });
+
+      test("after a successful write whose upload folder could not be removed, the result names the copy, and its command removes it", async () => {
+        const { f } = await connected();
+        const target = join(remote, "new.conf");
+        await writeFile(join(f.workDir, "new.conf"), "new\n");
+        sshd.exec(`touch ${RM_FAILS}`);
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "new.conf", remote_path: target });
+
+        expect(result.isError).toBeFalsy();
+        expect(textOf(result).split("\n").at(-1)).toBe(copyLeft(uploadFolder()));
+        sshd.exec(`/usr/bin/rm.real -f ${RM_FAILS}`);
+        const command = textOf(result).split("Remove it with ssh_run: ")[1] ?? "";
+        expect(textOf(await f.callTool("ssh_run", { host: "example-host-5", command }))).toBe("[exit 0]");
+        expect(uploadFolder()).toBe("");
+      });
     });
 
     test("when the tool call is aborted, ssh_put_sudo restores the backup of an existing file", async () => {

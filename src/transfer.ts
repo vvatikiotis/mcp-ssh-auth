@@ -11,7 +11,16 @@ import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Clock, DateTime, Effect, FileSystem, Redacted } from "effect";
 import type { SecureRandom } from "effect/crypto";
-import { type Connections, type FirstBackup, type HostRequest, type OpenConnection, sshEnv, sshReason } from "./connections.ts";
+import {
+  COMMAND_OUTCOME_UNKNOWN,
+  type Connections,
+  type FirstBackup,
+  type HostRequest,
+  type OpenConnection,
+  sshEnv,
+  sshReason,
+  type Upload,
+} from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
 import { cleanUp, codeOf, errorCode, isMissing, nodeError } from "./files.ts";
@@ -198,6 +207,13 @@ const uploadScript = (upload: string) => `u=${upload}
 cat > "$u/data" || { rm -rf -- "$u"; echo "The upload to $u failed." >&2; exit 2; }
 echo "upload $u"
 `;
+
+/**
+ * What `ssh_put_sudo` adds when removing the Login user's upload folder `upload` (a shell word) did not work: the
+ * Connection vanished, or `rm` failed or timed out.
+ */
+const copyLeft = (upload: string) =>
+  `A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- ${upload}`;
 
 /**
  * After a timeout or abort: stop the `ssh_put` script if it still runs, then restore the backup or remove the new
@@ -525,7 +541,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       if (result.timedOut) {
         return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone}`, cause: undefined });
       }
-      if (yield* connections.vanished(host, handle, result)) return yield* vanishedError(host);
+      if (yield* connections.vanished(host, handle, result, COMMAND_OUTCOME_UNKNOWN)) return yield* vanishedError(host);
       if (result.code !== 0) {
         return yield* new ToolError({
           message: `${tool} to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`}`,
@@ -595,41 +611,9 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           return { result, undone };
         });
 
-      /** Through sudo: upload the file as the Login user first, and remove that upload in any case. */
-      const uploadThenWrite = (recorded: FirstBackup | undefined) =>
+      /** Turn what the write printed into the call's result, and record the file's first backup. */
+      const finish = ({ result, undone }: { readonly result: RunResult; readonly undone: string | undefined }, { recorded, record }: Upload) =>
         Effect.gen(function* () {
-          const upload = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-${id}`;
-          return yield* Effect.gen(function* () {
-            const up = yield* runScript(handle, uploadScript(upload), { input: data, timeoutMs: options.timeoutMs });
-            if (up.timedOut) {
-              return yield* new ToolError({
-                message: `${tool} to ${where} timed out after ${seconds}. ${remotePath} was not changed.`,
-                cause: undefined,
-              });
-            }
-            if (yield* connections.vanished(host, handle, up)) return yield* vanishedError(host);
-            // The last such line: the Login user's shell files may print before the script runs.
-            const folder = [...up.out.matchAll(/^upload (\/.*)$/gm)].at(-1)?.[1];
-            if (up.code !== 0 || folder === undefined) {
-              return yield* new ToolError({
-                message: `${tool} to ${where} failed: ${sshReason(up.stderr) || `exit ${up.code ?? "unknown"}`} ${remotePath} was not changed.`,
-                cause: undefined,
-              });
-            }
-            return yield* write(folder, recorded);
-          }).pipe(Effect.ensuring(runScript(handle, `rm -rf -- ${upload}`, { timeoutMs: UNDO_TIMEOUT_MS })));
-        });
-
-      return yield* connection.upload(remotePath, ({ recorded, record }) =>
-        Effect.gen(function* () {
-          // The time ran out while another upload of the path held the lock: the script would get none.
-          if ((yield* Clock.currentTimeMillis) >= deadline) {
-            return yield* new ToolError({
-              message: `${tool} to ${where} timed out after ${seconds} waiting for another upload of ${remotePath} on this Connection. ${remotePath} was not changed.`,
-              cause: undefined,
-            });
-          }
-          const { result, undone } = password === undefined ? yield* write(undefined, recorded) : yield* uploadThenWrite(recorded);
           const printed = parsePutOutput(result.out);
           const note = backupNote(printed, recorded);
           const first = note === undefined ? undefined : firstBackupOf(note);
@@ -641,6 +625,68 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           return {
             text: putSuccessText({ local, where, loginUser: handle.loginUser, throughSudo: password !== undefined, size: data.length, hash, report }),
           };
+        });
+
+      /** Through sudo, the first step: upload the file as the Login user into `folder` (a shell word); returns its absolute path. */
+      const uploadAsLoginUser = (folder: string) =>
+        Effect.gen(function* () {
+          const up = yield* runScript(handle, uploadScript(folder), { input: data, timeoutMs: options.timeoutMs });
+          if (up.timedOut) {
+            return yield* new ToolError({
+              message: `${tool} to ${where} timed out after ${seconds}. ${remotePath} was not changed.`,
+              cause: undefined,
+            });
+          }
+          if (yield* connections.vanished(host, handle, up, `The upload to a temporary folder may or may not have run; ${remotePath} was not changed.`)) {
+            return yield* new ToolError({
+              message: `The Connection to '${host}' vanished during the upload to a temporary folder, before ${remotePath} was written: ${remotePath} was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection.`,
+              cause: undefined,
+            });
+          }
+          // The last such line: the Login user's shell files may print before the script runs.
+          const uploaded = [...up.out.matchAll(/^upload (\/.*)$/gm)].at(-1)?.[1];
+          if (up.code !== 0 || uploaded === undefined) {
+            return yield* new ToolError({
+              message: `${tool} to ${where} failed: ${sshReason(up.stderr) || `exit ${up.code ?? "unknown"}`} ${remotePath} was not changed.`,
+              cause: undefined,
+            });
+          }
+          return uploaded;
+        });
+
+      /**
+       * Through sudo: upload the file as the Login user, write it, and remove that upload in any case, also when the
+       * call is aborted. When the removal did not work, the result or the error ends with `copyLeft`.
+       */
+      const uploadThenWrite = (upload: Upload) =>
+        Effect.gen(function* () {
+          const folder = `"\${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-${id}`;
+          const { written, removed } = yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const written = yield* Effect.exit(restore(uploadAsLoginUser(folder).pipe(Effect.flatMap((uploaded) => write(uploaded, upload.recorded)))));
+              const rm = yield* runScript(handle, `rm -rf -- ${folder}`, { timeoutMs: UNDO_TIMEOUT_MS });
+              return { written, removed: rm.code === 0 && !rm.timedOut };
+            }),
+          );
+          const finished = written.pipe(Effect.flatMap((w) => finish(w, upload)));
+          if (removed) return yield* finished;
+          const left = copyLeft(folder);
+          return yield* finished.pipe(
+            Effect.map(({ text }) => ({ text: `${text}\n${left}` })),
+            Effect.mapError((e) => new ToolError({ message: `${e.message} ${left}`, cause: e.cause })),
+          );
+        });
+
+      return yield* connection.upload(remotePath, (upload) =>
+        Effect.gen(function* () {
+          // The time ran out while another upload of the path held the lock: the script would get none.
+          if ((yield* Clock.currentTimeMillis) >= deadline) {
+            return yield* new ToolError({
+              message: `${tool} to ${where} timed out after ${seconds} waiting for another upload of ${remotePath} on this Connection. ${remotePath} was not changed.`,
+              cause: undefined,
+            });
+          }
+          return password === undefined ? yield* finish(yield* write(undefined, upload.recorded), upload) : yield* uploadThenWrite(upload);
         }),
       );
     });
@@ -733,7 +779,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           cause: undefined,
         });
       }
-      if (yield* connections.vanished(host, handle, result)) return yield* vanishedError(host);
+      if (yield* connections.vanished(host, handle, result, COMMAND_OUTCOME_UNKNOWN)) return yield* vanishedError(host);
       if (result.code !== 0) {
         return yield* new ToolError({
           message: `${tool} from ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`} The local file was not changed.`,

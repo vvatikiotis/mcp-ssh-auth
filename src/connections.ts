@@ -42,6 +42,8 @@ const CONNECT_CAP_S = CONNECT_TIMEOUT_S + 1;
 const CONNECT_CAP_MS = CONNECT_CAP_S * 1000;
 /** `ssh -O exit`, `-O check` and `-O forward` talk to a local socket only; they should return at once. */
 const CONTROL_TIMEOUT_MS = 10_000;
+/** What a "Cannot tell whether the Connection vanished" error says of a call whose outcome is unknown. */
+export const COMMAND_OUTCOME_UNKNOWN = "The command may or may not have run.";
 
 export interface ConnectionsOptions {
   /** The config file, for messages that send the Operator to it. */
@@ -188,9 +190,15 @@ export interface Connections {
    * is gone, or when `ssh -O check` on it exits with 255 saying the socket refused the connection or is missing; the
    * call's own output is never read, as the remote command can print anything. If vanished, it is dropped from the
    * record. Fails, keeping the record, when ssh exited with 255 and the control socket cannot be checked, or
-   * `ssh -O check` gives any other answer or none in time.
+   * `ssh -O check` gives any other answer or none in time; that error says `unknownOutcome`, such as "The command may
+   * or may not have run.".
    */
-  readonly vanished: (host: string, handle: ConnectionHandle, result: RunResult) => Effect.Effect<boolean, ToolError, FileSystem.FileSystem>;
+  readonly vanished: (
+    host: string,
+    handle: ConnectionHandle,
+    result: RunResult,
+    unknownOutcome: string,
+  ) => Effect.Effect<boolean, ToolError, FileSystem.FileSystem>;
   /** `ssh_close`. Fails, closing nothing, when the control socket cannot be checked. */
   readonly close: (host: string) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
   /** The MCP server is exiting: stop every login in progress, and close every Connection. Opens none after. */
@@ -792,7 +800,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
             timeoutMs: CONTROL_TIMEOUT_MS,
             warn: options.warn,
           });
-          if (yield* vanished(host, connection.handle, result)) return yield* vanishedError(host);
+          if (yield* vanished(host, connection.handle, result, COMMAND_OUTCOME_UNKNOWN)) return yield* vanishedError(host);
           const added = result.code === 0 && !result.timedOut;
           const addedCheck = (code: string) =>
             `Added the forward to ${remote.host}:${remote.port} on the Connection to '${host}', but its socket ${socket} cannot be checked: ${code}. Nothing was sent.`;
@@ -813,20 +821,20 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       );
     });
 
-  const vanished: Connections["vanished"] = (host, handle, result) =>
+  const vanished: Connections["vanished"] = (host, handle, result, unknownOutcome) =>
     Effect.gen(function* () {
       if (result.code !== 255) return false;
       const there = yield* socketThere(
         handle.controlPath,
         (code) =>
-          `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and its control socket ${handle.controlPath} cannot be checked: ${code}. The command may or may not have run.`,
+          `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and its control socket ${handle.controlPath} cannot be checked: ${code}. ${unknownOutcome}`,
       );
-      const gone = !there || (yield* masterGone(host, handle));
+      const gone = !there || (yield* masterGone(host, handle, unknownOutcome));
       if (gone && open.get(host)?.handle === handle) yield* forget(host);
       return gone;
     });
 
-  const masterGone = (host: string, handle: ConnectionHandle) =>
+  const masterGone = (host: string, handle: ConnectionHandle, unknownOutcome: string) =>
     Effect.gen(function* () {
       const socket = handle.controlPath;
       const check = yield* runProcess(SSH_BIN, checkArgs(handle), { env: sshEnv(options.ssh.env), timeoutMs: CONTROL_TIMEOUT_MS, warn: options.warn });
@@ -838,7 +846,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         ? `timed out after ${CONTROL_TIMEOUT_MS / 1000} s`
         : line.replace(/\.$/, "") || (check.code === null ? "ssh was stopped by a signal" : `ssh exited with ${check.code}`);
       return yield* new ToolError({
-        message: `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: ${why}. The command may or may not have run.`,
+        message: `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: ${why}. ${unknownOutcome}`,
         cause: undefined,
       });
     });
@@ -867,7 +875,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         timeoutMs,
         warn: options.warn,
       });
-      if (yield* vanished(host, handle, result)) return yield* vanishedError(host);
+      if (yield* vanished(host, handle, result, COMMAND_OUTCOME_UNKNOWN)) return yield* vanishedError(host);
       const { text, isError } = commandResult(result, timeoutMs);
       return { text, isError };
     });
@@ -941,7 +949,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (mustWithhold(result.out, password, result.outTruncated) || mustWithhold(output.shown, password, output.cut)) {
         return yield* withhold(host);
       }
-      if (yield* vanished(host, handle, result)) return yield* vanishedError(host);
+      if (yield* vanished(host, handle, result, COMMAND_OUTCOME_UNKNOWN)) return yield* vanishedError(host);
       return { text, isError };
     });
 
