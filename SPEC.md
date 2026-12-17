@@ -605,7 +605,16 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### Transferring files: the Host removes the upload folder of `ssh_put_sudo` itself
+
+`ssh_put_sudo` works in two steps (see "Transferring files"). The upload step, as the Login user, puts the file into a private temporary folder on the Host, `"${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-<id>`, and gives the MCP server the folder's name; after the write step, the MCP server removes that folder through the same Connection. Today, after a vanished Connection that removal cannot run, and the folder keeps a full or partial copy of the file. An upload that arrives incomplete on an open Connection is found only by the write step, which fails with "The upload arrived incomplete or changed (SHA-256 mismatch); <path> was not changed."
+
+- **Given** the upload step ends before it gives the MCP server the folder's name (the Connection vanished, or the call timed out or was aborted), or the uploaded file's SHA-256 differs from the local file's **Then** the Host's script removes the folder itself, when sshd ends the session.
+  - **Given** the SHA-256 differs and the Connection is still open **Then** the call fails with "ssh_put_sudo to <host>:<path> failed: The upload to <folder> arrived incomplete or changed (SHA-256 mismatch). <path> was not changed."
+    Example: "ssh_put_sudo to example-host-2:/srv/app.conf failed: The upload to /tmp/ssh-secrets-mcp-up-<id> arrived incomplete or changed (SHA-256 mismatch). /srv/app.conf was not changed."
+  - The sentence "A copy of the file may be left on the Host, …" stays: the MCP server cannot see that removal.
+  - Known limit: a Connection lost without the Host seeing it (no TCP close) keeps the folder until sshd ends the session after its own timeout.
+  - Known limit: a Connection that vanishes after the upload step, during the write step, leaves the folder with a full copy of the file.
 
 ### Coverage gaps
 
