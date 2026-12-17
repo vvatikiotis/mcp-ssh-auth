@@ -55,7 +55,7 @@ Inside `Effect.gen`, a failure is a value in the error channel, not a thrown exc
 - No `try`/`catch` inside a generator: use `Effect.try` or `Effect.tryPromise`, with a `catch` (`tryCatchInEffectGen`, `effectTryWithoutCatch`).
 - No synchronous Schema decode inside an Effect: use `Schema.decodeUnknownEffect` (`schemaSyncInEffect`).
 - Never catch an Effect that cannot fail (`catchUnfailableEffect`), and never leave an error unhandled where the type says it must be (`missingEffectError`).
-- Every error in the error channel is a `Data.TaggedError` (`ConfigError`, `ToolError`, …), never the global `Error`, and keeps the underlying error as `cause`, in tests too (`globalErrorInEffectFailure`, `globalErrorInEffectCatch`, `unknownInEffectCatch`). No lint rule checks `cause`: a new error class has it, and an existing one gains it when its file is touched.
+- Every error in the error channel is a `Data.TaggedError` (`ConfigError`, `ToolError`, …), never the global `Error`, and keeps the underlying error as `cause`, in tests too (`globalErrorInEffectFailure`, `globalErrorInEffectCatch`, `unknownInEffectCatch`). `cause` is required: an error with no underlying error (one built from a check, or from a finished process's exit code, timeout or stderr) passes `cause: undefined`, and so does one whose underlying error carries a Credential or Access token.
 
 ### Effects stay inside their boundary
 
