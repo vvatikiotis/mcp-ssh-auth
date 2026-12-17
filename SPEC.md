@@ -349,6 +349,12 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
   - **Given** removing the folder of the upload step did not work (the Connection vanished, `rm` failed, or `rm` timed out) **Then** the result or the error adds "A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-<id>", naming the folder of that call.
     - **And** this holds after a successful write too, for a Connection that vanished during the upload step or the write step, and for the "SUDO PASSWORD EXPOSED" error (see "Running commands with sudo").
     - **And** this sentence always comes last: after "Call ssh_connect to open a new Connection.", after the sentence on what the Operator checks, and as the last line of a successful result. It ends with a command, so text after it would read as part of the command.
+  - **Given** the upload step ends before it gives the MCP server the folder's name (the Connection vanished, or the call timed out or was aborted), or the uploaded file's SHA-256 differs from the local file's **Then** the Host's script removes the folder itself, when sshd ends the session.
+    - **Given** the SHA-256 differs and the Connection is still open **Then** the call fails with "ssh_put_sudo to <host>:<path> failed: The upload to <folder> arrived incomplete or changed (SHA-256 mismatch). <path> was not changed."
+      Example: "ssh_put_sudo to example-host-2:/srv/app.conf failed: The upload to /tmp/ssh-secrets-mcp-up-<id> arrived incomplete or changed (SHA-256 mismatch). /srv/app.conf was not changed."
+    - The sentence "A copy of the file may be left on the Host, …" stays: the MCP server cannot see that removal.
+    - Known limit: a Connection lost without the Host seeing it (no TCP close) keeps the folder until sshd ends the session after its own timeout.
+    - Known limit: a Connection that vanishes after the upload step, during the write step, leaves the folder with a full copy of the file.
 - Backups: `<root>` is `~/.ssh-secrets-mcp-backups` for `ssh_put` and `/var/backups/ssh-secrets-mcp` for `ssh_put_sudo`.
   - `ssh_connect` reads the time once, when the Connection opens, and keeps it with the Connection. Every `ssh_put` and `ssh_put_sudo` on that Connection backs up into `<root>/<the time the Connection opened>/<remote path>`, owner, group and mode kept. The time is in UTC, to the millisecond, with `-` in place of `:` and `.`.
     Example: a Connection to example-host-2 opened at 09:30:05.123 UTC on some day `<YYYY>-<MM>-<DD>`. Eleven minutes later, `ssh_put` to `/srv/app.conf` backs the file up to `~/.ssh-secrets-mcp-backups/<YYYY>-<MM>-<DD>T09-30-05-123Z/srv/app.conf`.
@@ -605,16 +611,7 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-### Transferring files: the Host removes the upload folder of `ssh_put_sudo` itself
-
-`ssh_put_sudo` works in two steps (see "Transferring files"). The upload step, as the Login user, puts the file into a private temporary folder on the Host, `"${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-<id>`, and gives the MCP server the folder's name; after the write step, the MCP server removes that folder through the same Connection. Today, after a vanished Connection that removal cannot run, and the folder keeps a full or partial copy of the file. An upload that arrives incomplete on an open Connection is found only by the write step, which fails with "The upload arrived incomplete or changed (SHA-256 mismatch); <path> was not changed."
-
-- **Given** the upload step ends before it gives the MCP server the folder's name (the Connection vanished, or the call timed out or was aborted), or the uploaded file's SHA-256 differs from the local file's **Then** the Host's script removes the folder itself, when sshd ends the session.
-  - **Given** the SHA-256 differs and the Connection is still open **Then** the call fails with "ssh_put_sudo to <host>:<path> failed: The upload to <folder> arrived incomplete or changed (SHA-256 mismatch). <path> was not changed."
-    Example: "ssh_put_sudo to example-host-2:/srv/app.conf failed: The upload to /tmp/ssh-secrets-mcp-up-<id> arrived incomplete or changed (SHA-256 mismatch). /srv/app.conf was not changed."
-  - The sentence "A copy of the file may be left on the Host, …" stays: the MCP server cannot see that removal.
-  - Known limit: a Connection lost without the Host seeing it (no TCP close) keeps the folder until sshd ends the session after its own timeout.
-  - Known limit: a Connection that vanishes after the upload step, during the write step, leaves the folder with a full copy of the file.
+None.
 
 ### Coverage gaps
 
