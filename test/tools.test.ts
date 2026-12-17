@@ -143,6 +143,25 @@ describe("pass_store, pass_path and gpg_path", () => {
     );
   });
 
+  test.skipIf(runsAsRoot)("a pass_store that exists but cannot be checked fails every tool call, naming it and the error code", async () => {
+    let locked = "";
+    fixture = await startFixture({
+      config: null,
+      beforeStart: async ({ configDir }) => {
+        locked = join(dirname(configDir), "locked");
+        await mkdir(join(locked, "store"), { recursive: true });
+        await writeFile(join(configDir, "config.yaml"), `${hosts}pass_store: ${join(locked, "store")}\n`);
+        await chmod(locked, 0o000);
+      },
+    });
+    await chmod(locked, 0o700);
+    const result = await fixture.callTool("ssh_hosts");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `${fixture.configFile}: pass_store: '${join(locked, "store")}' cannot be checked (EACCES). Fix the file and restart the MCP server.`,
+    );
+  });
+
   test("good pass_path and gpg_path are accepted", async () => {
     fixture = await startFixture({ config: `${hosts}pass_path: /bin/sh\ngpg_path: /bin/sh\n`, sshConfig });
     expect((await fixture.callTool("ssh_hosts")).isError).toBeFalsy();

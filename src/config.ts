@@ -5,7 +5,7 @@ import { Data, Effect, Exit, Schema } from "effect";
 import { parseDocument } from "yaml";
 import { type ApiProfiles, parseApiProfiles } from "./api-profiles.ts";
 import { configProblem, problemOf, problemText } from "./config-problem.ts";
-import { checkExecutable, errorCode } from "./files.ts";
+import { checkExecutable, codeOf, errorCode, isMissing } from "./files.ts";
 
 /** The config file is not usable. Every tool call fails with `message`. */
 export class ConfigError extends Data.TaggedError("ConfigError")<{ readonly message: string; readonly cause?: unknown }> {}
@@ -44,10 +44,18 @@ const AllowlistEntrySchema = Schema.Struct({
 const ABSOLUTE = "must be an absolute path";
 const AbsolutePath = Schema.String.annotate({ message: ABSOLUTE }).check(Schema.makeFilter(isAbsolute, { message: ABSOLUTE }));
 
+/** Why `path` is not a folder, if it is not: missing (`isMissing`) or not a folder, or it cannot be checked. */
+const folderProblem = (path: string): string | true => {
+  const notFolder = `'${path}' does not exist or is not a folder`;
+  try {
+    return statSync(path).isDirectory() || notFolder;
+  } catch (e) {
+    return isMissing(e) ? notFolder : `'${path}' cannot be checked (${codeOf(e)})`;
+  }
+};
+
 /** `pass_store`: an absolute path to a folder. */
-const Folder = AbsolutePath.check(
-  Schema.makeFilter((path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() || `'${path}' does not exist or is not a folder`),
-);
+const Folder = AbsolutePath.check(Schema.makeFilter(folderProblem));
 
 /** Why `path` is not a program this process may run, if it is not. */
 const executableProblem = (path: string): string | true => {
