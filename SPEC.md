@@ -390,7 +390,17 @@ The setup of both harnesses relies on claims about the harnesses (the Claude Cod
 
 ## Approved, not implemented
 
-None.
+The Operator approved these on 2026-12-17, after a scan of the repository for places where the code and this spec disagree.
+
+### Starting on a system that gives no user id
+
+Changes the rule in "Process and lifetime" that the home folder is the only problem on the Operator's machine that stops the MCP server from starting.
+
+- **Given** the operating system gives the MCP server no user id (as on Windows) **When** a harness starts the MCP server **Then** it does not start: it writes one error to stderr naming the operating system, and exits with a non-zero status, before it checks the home folder, reads the config file or opens a Connection. It needs the user id for the control socket folder.
+  Example: "ssh-secrets-mcp cannot run on win32: the operating system gives it no user id, which it needs for the control socket folder. Version 1 runs on macOS only."
+- **Given** the operating system gives no user id and the home folder path also holds a character the home folder rule refuses (`C:\Users\example-user` holds a backslash) **Then** only this error is written.
+- "Process and lifetime" then names two problems on the Operator's machine that stop the MCP server from starting: no user id, and the home folder.
+- Today the MCP server checks the home folder first, so on Windows it reports the backslash; with a home folder it accepts, it stops with an uncaught error and a stack trace on stderr.
 
 ### Coverage gaps
 
