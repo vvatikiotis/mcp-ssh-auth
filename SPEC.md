@@ -616,7 +616,51 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### Transferring files: a Connection that vanishes during the write
+
+`ssh_put` runs one script on the Host, which uploads, backs up, writes and checks the file. `ssh_put_sudo` runs the same script through sudo, as its write step, after the upload step (see "Transferring files"). Today, when the Connection vanishes, the script gets no signal: it stops at its next line of output, killed by SIGPIPE, and undoes nothing. The file is then left fully written or unchanged, and the Host keeps the script's private work folder, which holds a full copy of the file, the upload folder of `ssh_put_sudo`, and sometimes the temporary backup. A SIGTERM to the script during the write leaves a partly written file. The call fails with the vanished error of every transfer.
+
+Undoing after a timeout or abort has a bug: it can run after the script deleted its temporary backup, when the file is already written and checked. It then empties the file, trying to restore it from the deleted backup, and its error names that backup as holding the old file.
+
+These rules replace:
+
+- in "Transferring files", the bullet "**Given** the Connection vanishes during the write step **Then** the call fails with "The Connection to '<host>' vanished during the transfer, …"", for `ssh_put` and `ssh_put_sudo`; `ssh_get` and `ssh_get_sudo` keep it;
+- in "Transferring files", the rule that the sentence "A copy of the file may be left on the Host, …" always comes last;
+- in "Transferring files", the known limit that a Connection that vanishes after the upload step, during the write step, leaves the upload folder with a full copy of the file;
+- in "Tools and default approvals", the bullet "The upload step of `ssh_put_sudo` has its own vanished error, …";
+- in "Running commands with sudo", the exact command, for the write step of `ssh_put_sudo`.
+
+#### The script undoes its own write
+
+- The script ignores SIGPIPE. It exits on SIGHUP, SIGINT and SIGTERM, and when it cannot print a line of output.
+- **Given** the script exits before it has printed its last line, the SHA-256 of the written file **Then** on its way out it does what undoing after a timeout does: it restores the file from its backup, or removes a new file; it deletes the temporary backup; and it removes its private work folder.
+  - It restores the file only once the write of the file has started. Before that, the file is unchanged, and the script only deletes the temporary backup and removes its work folder.
+  - **Given** the script has printed its last line **Then** it undoes nothing, and then deletes the temporary backup.
+  - **Given** the script gets SIGTERM during the write, and the Connection stays open **Then** the file is restored from its backup, or a new file is removed, and the call fails.
+- Known limit: the script sees that the Connection vanished only when it next prints a line, at the latest once the file is written and checked; until then it keeps writing. A Connection lost without the Host seeing it (no TCP close), or a script killed with SIGKILL, leaves the file and the copies as they are.
+- **Given** a timeout or abort of `ssh_put` or `ssh_put_sudo` **When** undoing runs after the script deleted its temporary backup **Then** the file is not restored from it, stays as the script wrote and checked it, and the error does not name the deleted backup.
+  - The script marks the temporary backup as gone before it deletes it, and undoing restores the file only from a backup that exists.
+- The MCP server does not undo a write later: after the Connection vanished, the next `ssh_connect` does not restore the file.
+
+#### The error
+
+- **Given** the Connection vanishes during `ssh_put`, or during the write step of `ssh_put_sudo` **Then** the call fails with "The Connection to '<host>' vanished while <path> was being written, and ssh did not log in again. <path> may be unchanged, fully written (SHA-256 <sha256>), or partly written. If it existed before, its old content is in the backup <root>/<stamp><path> or <root>/<stamp>-temporary-<id><path>. Call ssh_connect to open a new Connection."
+  - `<sha256>` is the SHA-256 of the local file. `<root>` is the call's backup folder (see the backup rules in "Transferring files"), `<stamp>` the time the Connection opened, and `<id>` the call's own random part. The MCP server builds every part of these paths itself, never from a path the Host printed.
+  Example: "The Connection to 'example-host-2' vanished while /srv/app.conf was being written, and ssh did not log in again. /srv/app.conf may be unchanged, fully written (SHA-256 <sha256>), or partly written. If it existed before, its old content is in the backup ~/.ssh-secrets-mcp-backups/<YYYY>-<MM>-<DD>T09-30-05-123Z/srv/app.conf or ~/.ssh-secrets-mcp-backups/<YYYY>-<MM>-<DD>T09-30-05-123Z-temporary-<id>/srv/app.conf. Call ssh_connect to open a new Connection."
+- **Given** ssh exits with 255 after the write, and the MCP server cannot tell whether the Connection vanished (see "Tools and default approvals") **Then** the error's sentence "The command may or may not have run." becomes the two sentences "<path> may be unchanged, …" and "If it existed before, …" above, placed before the sentence on what the Operator checks when the error has one.
+- `ssh_get` and `ssh_get_sudo` keep the vanished error of every transfer.
+- **Given** the Connection vanishes during the write **Then** the error ends with the copies that may be left on the Host, each sentence on its own line:
+  - `ssh_put`: "A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-<id>"
+  - `ssh_put_sudo`: "A copy of the file may be left on the Host, in a folder only root can read. Remove it with ssh_run_sudo: rm -rf -- /tmp/ssh-secrets-mcp-put-<id>", then the sentence on the upload folder, when removing that folder did not work (see "Transferring files").
+  - The folder each sentence names is the one the script creates: `ssh_put` runs it as the Login user, with the Login user's `TMPDIR`; through sudo, `env -i` clears `TMPDIR`, so root's script uses `/tmp`.
+- The sentences on copies left on the Host come last, each on its own line, the one on the upload folder last of all: after "Call ssh_connect to open a new Connection.", after the sentence on what the Operator checks, and as the last lines of a successful result. Today, in an error, the sentence on the upload folder follows the text after a space.
+
+#### The Login user's `/bin/sh` removes the upload folder of `ssh_put_sudo`
+
+- The write step of `ssh_put_sudo` runs as `exec /bin/sh -c '<the sudo command, without its leading exec>; s=$?; rm -rf -- "${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-<id>; exit $s'`, where the sudo command is the one in "Running commands with sudo". When sudo ends, also after the Connection vanished, the Login user's `/bin/sh` removes the upload folder, and exits with sudo's exit status.
+  - The outer `exec` and the absolute paths stay, so the Login user's shell files still do not get the sudo password: a non-interactive `/bin/sh` reads no shell files.
+- The MCP server still removes the upload folder itself after both steps, and the sentence on the upload folder stays: the MCP server cannot see the removal by `/bin/sh`.
+- Known limit: a Connection that vanishes between the two steps leaves the upload folder with a full copy of the file.
 
 ### Coverage gaps
 
