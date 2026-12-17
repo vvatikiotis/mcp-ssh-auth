@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { connect, createServer, type Server } from "node:net";
 import { join } from "node:path";
-import { Data, Effect } from "effect";
+import { Clock, Data, Effect, FileSystem, Option } from "effect";
+import { nodeError } from "./files.ts";
 import { runProcess } from "./run-process.ts";
 import { SAFE_PATH, SSH_BIN } from "./ssh-config.ts";
 
@@ -97,9 +97,10 @@ const hasEnded = async (subfolder: string) => {
 /** Close the Connections of an ended process (each master ends its forwards with it), then remove its subfolder. */
 const cleanUp = (subfolder: string, env: NodeJS.ProcessEnv) =>
   Effect.gen(function* () {
-    const entries = yield* Effect.promise(() => readdir(subfolder, { withFileTypes: true }).catch(() => []));
+    const fs = yield* FileSystem.FileSystem;
+    const entries = yield* fs.readDirectoryEntries(subfolder).pipe(Effect.orElseSucceed((): FileSystem.DirectoryEntry[] => []));
     yield* Effect.forEach(
-      entries.filter((e) => e.isSocket() && e.name.startsWith(CONTROL_PREFIX)),
+      entries.filter((e) => e.type === "Socket" && e.name.startsWith(CONTROL_PREFIX)),
       (e) =>
         runProcess(
           SSH_BIN,
@@ -108,7 +109,7 @@ const cleanUp = (subfolder: string, env: NodeJS.ProcessEnv) =>
         ),
       { concurrency: "unbounded", discard: true },
     );
-    yield* Effect.promise(() => rm(subfolder, { recursive: true, force: true }).catch(() => {}));
+    yield* fs.remove(subfolder, { recursive: true, force: true }).pipe(Effect.ignore);
   });
 
 /**
@@ -116,11 +117,14 @@ const cleanUp = (subfolder: string, env: NodeJS.ProcessEnv) =>
  * another process may still be building it, before its alive socket exists. It holds no control sockets, because
  * masters start only once a subfolder is renamed into place, so there is nothing to close.
  */
-const removeHalfBuilt = async (folder: string) => {
-  const info = await lstat(folder).catch(() => undefined);
-  if (info === undefined || Date.now() - info.mtimeMs <= HALF_BUILT_AGE_MS) return;
-  if (await hasEnded(folder)) await rm(folder, { recursive: true, force: true }).catch(() => {});
-};
+const removeHalfBuilt = (folder: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const info = yield* fs.lstat(folder).pipe(Effect.orElseSucceed(() => undefined));
+    const changed = info === undefined ? undefined : Option.getOrUndefined(info.mtime)?.getTime();
+    if (changed === undefined || (yield* Clock.currentTimeMillis) - changed <= HALF_BUILT_AGE_MS) return;
+    if (yield* Effect.promise(() => hasEnded(folder))) yield* fs.remove(folder, { recursive: true, force: true }).pipe(Effect.ignore);
+  });
 
 /**
  * Clean up the subfolder of every other process that has ended, and every half-built one left by a process that
@@ -128,13 +132,14 @@ const removeHalfBuilt = async (folder: string) => {
  */
 const cleanUpEnded = (path: string, own: string, env: NodeJS.ProcessEnv) =>
   Effect.gen(function* () {
-    const entries = yield* Effect.promise(() => readdir(path, { withFileTypes: true }));
+    const fs = yield* FileSystem.FileSystem;
+    const entries = yield* fs.readDirectoryEntries(path);
     yield* Effect.forEach(
-      entries.filter((e) => e.isDirectory() && join(path, e.name) !== own),
+      entries.filter((e) => e.type === "Directory" && join(path, e.name) !== own),
       (e) => {
         const folder = join(path, e.name);
         return e.name.startsWith(BUILDING_PREFIX)
-          ? Effect.promise(() => removeHalfBuilt(folder))
+          ? removeHalfBuilt(folder)
           : Effect.promise(() => hasEnded(folder)).pipe(
               Effect.flatMap((ended) => (ended ? cleanUp(folder, env) : Effect.void)),
             );
@@ -143,23 +148,58 @@ const cleanUpEnded = (path: string, own: string, env: NodeJS.ProcessEnv) =>
     );
   });
 
-/** Build this process's subfolder under a temporary name, listen on its alive socket, then rename it into place. */
-const makeSubfolder = async (path: string) => {
-  const name = randomName();
-  const building = join(path, `${BUILDING_PREFIX}${name}`);
-  const subfolder = join(path, name);
-  await mkdir(building, { mode: 0o700 });
-  await chmod(building, 0o700);
-  const alive = createServer((socket) => socket.destroy());
-  await new Promise<void>((resolve, reject) => {
-    alive.once("error", reject);
-    alive.listen(join(building, ALIVE_SOCKET), () => resolve());
+/** The control socket folder cannot be set up, for the reason `cause` (a Node error) gives. */
+const cannotSetUp = (path: string, cause: unknown) =>
+  new ControlDirError({
+    message: `Control socket folder ${path} cannot be set up: ${String(cause)}. Fix that and restart the MCP server.`,
+    cause,
   });
-  // The alive socket only shows that the process runs; it must not keep the process running.
-  alive.unref();
-  await rename(building, subfolder);
-  return { subfolder, alive };
-};
+
+/** Create the control socket folder with mode 0700, or take over an existing folder of this user and set it to 0700. */
+const takeOver = (path: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(path, { mode: 0o700 }).pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
+    const info = yield* fs.lstat(path);
+    const owner = Option.getOrUndefined(info.uid);
+    const uid = process.getuid?.();
+    if (info.type !== "Directory" || owner !== uid) {
+      const what =
+        info.type === "SymbolicLink"
+          ? "a symlink, not a folder"
+          : info.type === "Directory"
+            ? `a folder of uid ${owner}, not of this OS user (uid ${uid})`
+            : "not a folder";
+      return yield* new ControlDirError({
+        message: `Control socket folder ${path} is ${what}; not using it. The Operator checks it with 'ls -ld ${path}', removes it, and restarts the MCP server, which then creates it.`,
+      });
+    }
+    yield* fs.chmod(path, 0o700);
+  });
+
+/** Build this process's subfolder under a temporary name, listen on its alive socket, then rename it into place. */
+const makeSubfolder = (path: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const name = randomName();
+    const building = join(path, `${BUILDING_PREFIX}${name}`);
+    const subfolder = join(path, name);
+    yield* fs.makeDirectory(building, { mode: 0o700 });
+    yield* fs.chmod(building, 0o700);
+    const alive = createServer((socket) => socket.destroy());
+    yield* Effect.tryPromise({
+      try: () =>
+        new Promise<void>((resolve, reject) => {
+          alive.once("error", reject);
+          alive.listen(join(building, ALIVE_SOCKET), () => resolve());
+        }),
+      catch: (e) => cannotSetUp(path, e),
+    });
+    // The alive socket only shows that the process runs; it must not keep the process running.
+    alive.unref();
+    yield* fs.rename(building, subfolder);
+    return { subfolder, alive };
+  });
 
 const closeServer = (server: Server) => new Promise<void>((resolve) => server.close(() => resolve()));
 
@@ -169,36 +209,16 @@ const closeServer = (server: Server) => new Promise<void>((resolve) => server.cl
  * including half-built ones left by processes that ended before renaming them into place. `env` is the MCP server's
  * environment, which the `ssh -O exit` of that clean-up inherits, with `PATH` set to SAFE_PATH.
  */
-export const makeControlDir = (path: string, env: NodeJS.ProcessEnv): Effect.Effect<ControlDir, ControlDirError> =>
+export const makeControlDir = (
+  path: string,
+  env: NodeJS.ProcessEnv,
+): Effect.Effect<ControlDir, ControlDirError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
-    const { subfolder, alive } = yield* Effect.tryPromise({
-      try: async () => {
-        await mkdir(path, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
-          if (e.code !== "EEXIST") throw e;
-        });
-        const info = await lstat(path);
-        const uid = process.getuid?.();
-        if (!info.isDirectory() || info.uid !== uid) {
-          const what = info.isSymbolicLink()
-            ? "a symlink, not a folder"
-            : info.isDirectory()
-              ? `a folder of uid ${info.uid}, not of this OS user (uid ${uid})`
-              : "not a folder";
-          throw new ControlDirError({
-            message: `Control socket folder ${path} is ${what}; not using it. The Operator checks it with 'ls -ld ${path}', removes it, and restarts the MCP server, which then creates it.`,
-          });
-        }
-        await chmod(path, 0o700);
-        return await makeSubfolder(path);
-      },
-      catch: (e) =>
-        e instanceof ControlDirError
-          ? e
-          : new ControlDirError({
-              message: `Control socket folder ${path} cannot be set up: ${String(e)}. Fix that and restart the MCP server.`,
-              cause: e,
-            }),
-    });
+    const fs = yield* FileSystem.FileSystem;
+    const { subfolder, alive } = yield* takeOver(path).pipe(
+      Effect.andThen(makeSubfolder(path)),
+      Effect.catchTag("PlatformError", (e) => Effect.fail(cannotSetUp(path, nodeError(e)))),
+    );
     yield* cleanUpEnded(path, subfolder, env).pipe(Effect.catchCause(() => Effect.void));
     return {
       path,
@@ -206,9 +226,8 @@ export const makeControlDir = (path: string, env: NodeJS.ProcessEnv): Effect.Eff
       controlSocketPath: () => join(subfolder, `${CONTROL_PREFIX}${randomName()}`),
       forwardSocketPath: () => join(subfolder, `${FORWARD_PREFIX}${randomName()}`),
       remove: () =>
-        Effect.promise(async () => {
-          await closeServer(alive);
-          await rm(subfolder, { recursive: true, force: true }).catch(() => {});
-        }),
+        Effect.promise(() => closeServer(alive)).pipe(
+          Effect.andThen(fs.remove(subfolder, { recursive: true, force: true }).pipe(Effect.ignore)),
+        ),
     };
   });

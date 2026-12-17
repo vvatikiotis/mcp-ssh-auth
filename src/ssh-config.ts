@@ -1,8 +1,7 @@
 import { execFile } from "node:child_process";
-import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { resolve } from "node:path";
-import { Data, Effect } from "effect";
+import { Data, Effect, FileSystem } from "effect";
 
 /** Every ssh call uses this root-owned binary, never a `PATH` lookup. */
 export const SSH_BIN = "/usr/bin/ssh";
@@ -150,7 +149,11 @@ const readsFile = (stderr: string, file: string): boolean =>
 const namesFile = (parent: string, file: string): boolean =>
   parent === file || (Buffer.byteLength(parent) >= 197 && file.startsWith(parent.replace(/\uFFFD$/, "")));
 
-const readConfigFile = (file: string) => Effect.promise(() => readFile(file, "utf8").catch(() => ""));
+const readConfigFile = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    return yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+  });
 
 /** Whether a backslash escapes the character `after` it: a quote or a backslash, or a space outside quotes. */
 const escapes = (after: string, quote: string): boolean =>
@@ -287,30 +290,42 @@ const globPattern = (part: string): RegExp | undefined =>
  * one code points), or a folder that a plain path names or the glob matches (following links), which ssh may read
  * differently on another platform.
  */
-const includePaths = async (
+const includePaths = (
   arg: string,
   home: string,
-): Promise<{ readonly paths: string[] } | { readonly nonAscii: string } | { readonly folder: string }> => {
-  const path =
-    arg === "~" || arg.startsWith("~/") ? `${home}${arg.slice(1)}` : arg.startsWith("/") ? arg : `${home}/.ssh/${arg}`;
-  const slash = path.lastIndexOf("/");
-  const pattern = globPattern(path.slice(slash + 1));
-  if (pattern === undefined) {
-    if (await stat(path).then((s) => s.isDirectory(), () => false)) return { folder: path };
-    return { paths: (await lstat(path).then(() => true, () => false)) ? [path] : [] };
-  }
-  const folder = path.slice(0, slash);
-  const names = await readdir(folder || "/", { encoding: "buffer" }).catch(() => []);
-  if (names.some((name) => name.some((byte) => byte >= 0x80))) return { nonAscii: folder || "/" };
-  const paths = names
-    .map((name) => name.toString("ascii"))
-    .filter((name) => !name.startsWith(".") && pattern.test(name))
-    .map((name) => `${folder}/${name}`);
-  for (const matched of paths) {
-    if (await stat(matched).then((s) => s.isDirectory(), () => false)) return { folder: matched };
-  }
-  return { paths };
-};
+): Effect.Effect<
+  { readonly paths: string[] } | { readonly nonAscii: string } | { readonly folder: string },
+  never,
+  FileSystem.FileSystem
+> =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const isFolder = (path: string) =>
+      fs.stat(path).pipe(
+        Effect.map((info) => info.type === "Directory"),
+        Effect.orElseSucceed(() => false),
+      );
+    const path =
+      arg === "~" || arg.startsWith("~/") ? `${home}${arg.slice(1)}` : arg.startsWith("/") ? arg : `${home}/.ssh/${arg}`;
+    const slash = path.lastIndexOf("/");
+    const pattern = globPattern(path.slice(slash + 1));
+    if (pattern === undefined) {
+      if (yield* isFolder(path)) return { folder: path };
+      const exists = yield* fs.lstat(path).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      return { paths: exists ? [path] : [] };
+    }
+    const folder = path.slice(0, slash);
+    const names = yield* fs.readDirectory(folder || "/").pipe(Effect.orElseSucceed((): string[] => []));
+    if (names.some((name) => [...name].some((c) => c.charCodeAt(0) > 0x7f))) return { nonAscii: folder || "/" };
+    const paths = names.filter((name) => !name.startsWith(".") && pattern.test(name)).map((name) => `${folder}/${name}`);
+    for (const matched of paths) {
+      if (yield* isFolder(matched)) return { folder: matched };
+    }
+    return { paths };
+  });
 
 /** `file` as the Operator writes it: under `home`, as `~/…`. */
 const asWritten = (file: string, home: string): string => {
@@ -339,7 +354,7 @@ const blockSets = (
   alias: string,
   keyword: string,
   includeWildcard: boolean,
-): Effect.Effect<ReadonlyArray<string>, SshResolveError> => {
+): Effect.Effect<ReadonlyArray<string>, SshResolveError, FileSystem.FileSystem> => {
   const setting = new RegExp(`^${keyword}(?:\\s*=\\s*|\\s+)\\S`, "i");
   const home = userInfo().homedir;
   let next = 0;
@@ -380,7 +395,7 @@ const blockSets = (
     depth: number,
     line: number,
     inBlock: boolean,
-  ): Effect.Effect<ReadonlySet<string>, SshResolveError> =>
+  ): Effect.Effect<ReadonlySet<string>, SshResolveError, FileSystem.FileSystem> =>
     Effect.gen(function* () {
       // ssh's files for this Include come next; each is scanned, so that the next Include finds its own files.
       const fromHere = (inc: Inclusion | undefined): inc is Inclusion =>
@@ -398,10 +413,10 @@ const blockSets = (
     args: ReadonlyArray<string>,
     reported: ReadonlySet<string>,
     at: string,
-  ): Effect.Effect<void, SshResolveError> =>
+  ): Effect.Effect<void, SshResolveError, FileSystem.FileSystem> =>
     Effect.gen(function* () {
       for (const arg of args) {
-        const named = yield* Effect.promise(() => includePaths(arg, home));
+        const named = yield* includePaths(arg, home);
         if ("nonAscii" in named) {
           return yield* new SshResolveError({
             message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh may match the Include argument '${arg}' differently against ${named.nonAscii}, which holds a name outside ASCII ${at}. Rename or move the files there whose names are outside ASCII, even those the glob does not match.`,
@@ -428,7 +443,7 @@ const blockSets = (
     index: number,
     depth: number,
     inBlock: boolean,
-  ): Effect.Effect<void, SshResolveError> =>
+  ): Effect.Effect<void, SshResolveError, FileSystem.FileSystem> =>
     Effect.gen(function* () {
       const at = `(Include at ${file} line ${index + 1})`;
       const args = yield* checkedIncludeArgs(include, file, depth, at);
@@ -441,7 +456,7 @@ const blockSets = (
     depth: number,
     inherited: boolean,
     parseOnly: boolean,
-  ): Effect.Effect<void, SshResolveError> =>
+  ): Effect.Effect<void, SshResolveError, FileSystem.FileSystem> =>
     Effect.gen(function* () {
       let inBlock = inherited;
       for (const [index, line] of (yield* readConfigFile(file)).split("\n").entries()) {
@@ -461,7 +476,7 @@ const blockSets = (
 };
 
 /** Resolve an alias with `ssh -G`, and read what its ssh config block sets. */
-export const resolveHost = (alias: string, options: SshConfigOptions): Effect.Effect<ResolvedHost, SshResolveError> =>
+export const resolveHost = (alias: string, options: SshConfigOptions): Effect.Effect<ResolvedHost, SshResolveError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const { stdout: out, stderr } = yield* sshG(alias, options);
     const inclusions = inclusionsOf(stderr);

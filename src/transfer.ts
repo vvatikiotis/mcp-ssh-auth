@@ -6,14 +6,14 @@
  * folder, and the script, run through sudo, copies it from there.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { link, lstat, open, rename, rm, writeFile } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { Effect, Redacted } from "effect";
+import { Effect, FileSystem, Redacted } from "effect";
 import { type Connections, type HostRequest, sshEnv, sshReason } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
-import { cleanUp, errorCode } from "./files.ts";
+import { cleanUp, errorCode, nodeError } from "./files.ts";
 import { runProcess, type RunResult } from "./run-process.ts";
 import { shQuote, sudoCommand } from "./shell.ts";
 import { mustWithhold } from "./withheld.ts";
@@ -62,8 +62,8 @@ export interface GetRequest extends HostRequest {
 }
 
 export interface Transfers {
-  readonly put: (request: PutRequest) => Effect.Effect<ToolResult, ToolError>;
-  readonly get: (request: GetRequest) => Effect.Effect<ToolResult, ToolError>;
+  readonly put: (request: PutRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
+  readonly get: (request: GetRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
 }
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
@@ -213,14 +213,26 @@ const checkMode = (mode: string | undefined) =>
     : Effect.fail(new ToolError({ message: `mode must be three or four octal digits, such as 0644; got '${mode}'. Nothing was written.` }));
 
 /** Why a local file is not a regular file that a transfer may use, if it is not. */
-const notRegular = (path: string, info: { isDirectory(): boolean; isSymbolicLink(): boolean; isFile(): boolean }) =>
-  info.isDirectory()
-    ? `${path} is a directory. ${TAR_HINT}.`
-    : info.isSymbolicLink()
-      ? `REFUSED: ${path} is a symlink; file transfers do not follow it. Give the real path.`
-      : info.isFile()
-        ? undefined
-        : `REFUSED: ${path} is not a regular file (a FIFO, device or socket).`;
+const notRegular = (path: string, type: FileSystem.File.Type) => {
+  switch (type) {
+    case "File":
+      return undefined;
+    case "Directory":
+      return `${path} is a directory. ${TAR_HINT}.`;
+    case "SymbolicLink":
+      return `REFUSED: ${path} is a symlink; file transfers do not follow it. Give the real path.`;
+    case "BlockDevice":
+    case "CharacterDevice":
+    case "FIFO":
+    case "Socket":
+    case "Unknown":
+      return `REFUSED: ${path} is not a regular file (a FIFO, device or socket).`;
+  }
+};
+
+/** The type of an opened file, as far as `notRegular` tells types apart. */
+const typeOf = (info: Stats): FileSystem.File.Type =>
+  info.isDirectory() ? "Directory" : info.isSymbolicLink() ? "SymbolicLink" : info.isFile() ? "File" : "Unknown";
 
 /** Why `ssh_get` without `overwrite` did not write a local file that appeared after its first check. */
 const createdDuringDownload = (dest: string) =>
@@ -228,17 +240,24 @@ const createdDuringDownload = (dest: string) =>
 
 /** Read the local file for `ssh_put` or `ssh_put_sudo`: a regular file with one link, not through a symlink, at most TRANSFER_MAX_BYTES. */
 const readLocalFile = (path: string, tool: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const info = yield* fs.lstat(path).pipe(Effect.orElseSucceed(() => undefined));
+    if (!info) return yield* new ToolError({ message: `The local file ${path} does not exist.` });
+    const why = notRegular(path, info.type);
+    if (why) return yield* new ToolError({ message: why });
+    return yield* readOpened(path, tool);
+  });
+
+/** Open the local file without following a symlink, check it again, and read it. */
+const readOpened = (path: string, tool: string) =>
   Effect.tryPromise({
     try: async () => {
-      const info = await lstat(path).catch(() => undefined);
-      if (!info) throw new Error(`The local file ${path} does not exist.`);
-      const why = notRegular(path, info);
-      if (why) throw new Error(why);
       // O_NOFOLLOW and the second check: the path cannot have become a symlink or something else since.
       const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const opened = await handle.stat();
-        const changed = notRegular(path, opened);
+        const changed = notRegular(path, typeOf(opened));
         if (changed) throw new Error(changed);
         // Another name of the same file may be in a folder no path check can see, such as ~/.ssh.
         if (opened.nlink > 1) {
@@ -325,7 +344,11 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
   const connectionFor = (
     request: HostRequest,
     sudo: boolean,
-  ): Effect.Effect<{ readonly handle: ConnectionHandle; readonly password: Redacted.Redacted<string> | undefined }, ToolError> =>
+  ): Effect.Effect<
+    { readonly handle: ConnectionHandle; readonly password: Redacted.Redacted<string> | undefined },
+    ToolError,
+    FileSystem.FileSystem
+  > =>
     sudo ? connections.sudo(request) : connections.requireOpen(request.host).pipe(Effect.map((handle) => ({ handle, password: undefined })));
 
   /**
@@ -483,22 +506,24 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     Effect.acquireUseRelease(
       Effect.sync(() => join(dirname(dest), `.${basename(dest)}.ssh-secrets-mcp-${randomBytes(6).toString("hex")}.part`)),
       (part) =>
-        Effect.tryPromise({
-          try: async () => {
-            await writeFile(part, data, { mode: 0o600, flag: "wx" });
-            if (overwrite) await rename(part, dest);
-            else await link(part, dest);
-          },
-          catch: (e) =>
-            new ToolError({
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.writeFile(part, data, { mode: 0o600, flag: "wx" });
+          if (overwrite) yield* fs.rename(part, dest);
+          else yield* fs.link(part, dest);
+        }).pipe(
+          Effect.mapError((e) => {
+            const cause = nodeError(e);
+            return new ToolError({
               message:
-                errorCode(e) === "EEXIST"
+                errorCode(cause) === "EEXIST"
                   ? createdDuringDownload(dest)
-                  : `Writing the local file ${dest} failed: ${e instanceof Error ? e.message : String(e)}. It was not changed.`,
-              cause: e,
-            }),
-        }),
-      (part) => cleanUp(part, () => rm(part, { force: true }), options.warn),
+                  : `Writing the local file ${dest} failed: ${cause instanceof Error ? cause.message : String(cause)}. It was not changed.`,
+              cause,
+            });
+          }),
+        ),
+      (part) => cleanUp(part, { recursive: false }, options.warn),
     );
 
   /**
@@ -507,9 +532,10 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
    */
   const checkDestination = (dest: string, overwrite: boolean, existsMessage: string) =>
     Effect.gen(function* () {
-      const info = yield* Effect.promise(() => lstat(dest).catch(() => undefined));
+      const fs = yield* FileSystem.FileSystem;
+      const info = yield* fs.lstat(dest).pipe(Effect.orElseSucceed(() => undefined));
       if (!info) return false;
-      const why = notRegular(dest, info);
+      const why = notRegular(dest, info.type);
       if (why) return yield* new ToolError({ message: why });
       if (!overwrite) return yield* new ToolError({ message: existsMessage });
       return true;

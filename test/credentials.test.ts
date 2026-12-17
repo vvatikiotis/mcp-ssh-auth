@@ -4,6 +4,7 @@
  */
 import { mkdir, mkdtemp, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { Effect } from "effect";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { passCommand } from "../src/credentials.ts";
@@ -29,7 +30,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const setUp = () => Effect.runPromise(passCommand(options));
+const setUp = () => Effect.runPromise(passCommand(options).pipe(Effect.provide(NodeFileSystem.layer)));
 
 test("the private folder holds only gpg and gpg2, both leading to the chosen gpg", async () => {
   await setUp();
