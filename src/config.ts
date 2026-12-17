@@ -1,11 +1,11 @@
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { Data, Effect, Exit, Schema } from "effect";
 import { parseDocument } from "yaml";
 import { type ApiProfiles, parseApiProfiles } from "./api-profiles.ts";
 import { configProblem, problemOf, problemText } from "./config-problem.ts";
-import { errorCode, isExecutableFile } from "./files.ts";
+import { checkExecutable, errorCode } from "./files.ts";
 
 /** The config file is not usable. Every tool call fails with `message`. */
 export class ConfigError extends Data.TaggedError("ConfigError")<{ readonly message: string; readonly cause?: unknown }> {}
@@ -49,12 +49,23 @@ const Folder = AbsolutePath.check(
   Schema.makeFilter((path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() || `'${path}' does not exist or is not a folder`),
 );
 
+/** Why `path` is not a program this process may run, if it is not. */
+const executableProblem = (path: string): string | true => {
+  const check = checkExecutable(path);
+  switch (check._tag) {
+    case "Executable":
+      return true;
+    case "Missing":
+      return `'${path}' does not exist`;
+    case "NotExecutable":
+      return `'${path}' is not an executable file`;
+    case "Unchecked":
+      return `'${path}' cannot be checked (${check.code})`;
+  }
+};
+
 /** `pass_path` and `gpg_path`: an absolute path to a file this process may run. */
-const Executable = AbsolutePath.check(
-  Schema.makeFilter((path: string) =>
-    !existsSync(path) ? `'${path}' does not exist` : isExecutableFile(path) || `'${path}' is not an executable file`,
-  ),
-);
+const Executable = AbsolutePath.check(Schema.makeFilter(executableProblem));
 
 /**
  * The keys that name where `pass` and `gpg` are, checked only for being absolute paths: what the harness installers

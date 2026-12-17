@@ -123,6 +123,26 @@ describe("pass_store, pass_path and gpg_path", () => {
     }
   });
 
+  test.skipIf(runsAsRoot)("a pass_path that exists but cannot be checked fails every tool call, naming it and the error code", async () => {
+    let locked = "";
+    fixture = await startFixture({
+      config: null,
+      beforeStart: async ({ configDir }) => {
+        locked = join(dirname(configDir), "locked");
+        await mkdir(locked);
+        await writeFile(join(locked, "pass"), "#!/bin/sh\n", { mode: 0o755 });
+        await writeFile(join(configDir, "config.yaml"), `${hosts}pass_path: ${join(locked, "pass")}\n`);
+        await chmod(locked, 0o000);
+      },
+    });
+    await chmod(locked, 0o700);
+    const result = await fixture.callTool("ssh_hosts");
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `${fixture.configFile}: pass_path: '${join(locked, "pass")}' cannot be checked (EACCES). Fix the file and restart the MCP server.`,
+    );
+  });
+
   test("good pass_path and gpg_path are accepted", async () => {
     fixture = await startFixture({ config: `${hosts}pass_path: /bin/sh\ngpg_path: /bin/sh\n`, sshConfig });
     expect((await fixture.callTool("ssh_hosts")).isError).toBeFalsy();
@@ -710,6 +730,74 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     test("a relative Include path with a .. part fails the check", async () => {
       const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ../shared/config\n`);
       expect(entry?.problem).toBe(mayDiffer("../shared/config", "a .. path part", join(fixture!.dir, "ssh_config"), 4));
+    });
+  });
+
+  describe.skipIf(runsAsRoot)("a file or folder that exists but cannot be read", () => {
+    /**
+     * Runs ssh -G as the MCP server does, then makes `file` unreadable: ssh read it, the check cannot. Unset: the
+     * config file ssh was given with -F, its second argument.
+     */
+    const sshThenLocking = async (file?: string) => {
+      const script = join(inc, "ssh-then-locking");
+      const locked = file === undefined ? '"$2"' : `'${file}'`;
+      await writeFile(script, `#!/bin/sh\n/usr/bin/ssh "$@"\nstatus=$?\nchmod 000 ${locked}\nexit "$status"\n`, { mode: 0o755 });
+      return script;
+    };
+    const start = async (sshConfig: string, sshGBin?: string) => {
+      fixture = await startFixture({
+        config: "hosts:\n  example-host-2: { sudo: false }\n",
+        sshConfig,
+        passEntries: [`example-host-2/${me}`],
+        ...(sshGBin === undefined ? {} : { sshGBin }),
+      });
+      return fixture;
+    };
+    /** Restores the mode of `paths` after `body`, so that they can be removed. */
+    const restoring = async <A>(paths: ReadonlyArray<string>, body: () => Promise<A>): Promise<A> => {
+      try {
+        return await body();
+      } finally {
+        for (const path of paths) await chmod(path, 0o700);
+      }
+    };
+
+    test("~/.ssh/config that cannot be read fails the check for the Host, naming the file and the error code", async () => {
+      const f = await start(`${exampleHost2}  User ${me}\n`, await sshThenLocking());
+      const entries = await restoring([scannedFile()], () => hostsOf(f));
+      expect(entries).toMatchObject([
+        {
+          problem: `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ${scannedFile()} cannot be read: EACCES. The Operator makes it readable by this OS user.`,
+        },
+      ]);
+    });
+
+    test("an included file that cannot be read fails the check for the Host, naming the file, the error code and the Include", async () => {
+      await files({ "user.conf": `User ${me}\n` });
+      const f = await start(`${exampleHost2}  Include ${inc}/user.conf\n`, await sshThenLocking(`${inc}/user.conf`));
+      const entries = await restoring([`${inc}/user.conf`], () => hostsOf(f));
+      expect(entries).toMatchObject([
+        {
+          problem: `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ${inc}/user.conf cannot be read: EACCES (Include at ${scannedFile()} line 3). The Operator makes it readable by this OS user.`,
+        },
+      ]);
+    });
+
+    test("a plain Include path that cannot be checked fails the check for the Host, naming it and the error code", async () => {
+      await files({ "locked/a.conf": "IdentityFile ~/.ssh/id_example-host-2\n" });
+      await chmod(join(inc, "locked"), 0o000);
+      const entry = await restoring([join(inc, "locked")], () => listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/locked/a.conf\n`));
+      expect(entry?.problem).toBe(
+        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${inc}/locked/a.conf' names ${inc}/locked/a.conf, which cannot be checked: EACCES (Include at ${scannedFile()} line 4). The Operator makes it, and every folder above it, readable by this OS user.`,
+      );
+    });
+
+    test("an accepted glob matched in a folder that cannot be read matches no files, as in ssh", async () => {
+      await files({ "locked/a.conf": "IdentityFile ~/.ssh/id_example-host-2\n" });
+      await chmod(join(inc, "locked"), 0o000);
+      const entry = await restoring([join(inc, "locked")], () => listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/locked/*.conf\n`));
+      expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
+      expect(entry).not.toHaveProperty("problem");
     });
   });
 

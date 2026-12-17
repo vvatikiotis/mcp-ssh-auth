@@ -13,7 +13,7 @@ import { Effect, FileSystem, Redacted } from "effect";
 import { type Connections, type HostRequest, sshEnv, sshReason } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
-import { cleanUp, errorCode, nodeError } from "./files.ts";
+import { cleanUp, codeOf, errorCode, isMissing, nodeError } from "./files.ts";
 import { runProcess, type RunResult } from "./run-process.ts";
 import { shQuote, sudoCommand } from "./shell.ts";
 import { mustWithhold } from "./withheld.ts";
@@ -242,8 +242,16 @@ const createdDuringDownload = (dest: string) =>
 const readLocalFile = (path: string, tool: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const info = yield* fs.lstat(path).pipe(Effect.orElseSucceed(() => undefined));
-    if (!info) return yield* new ToolError({ message: `The local file ${path} does not exist.` });
+    const info = yield* fs.lstat(path).pipe(
+      Effect.catchTag("PlatformError", (e) =>
+        Effect.fail(
+          new ToolError({
+            message: isMissing(e) ? `The local file ${path} does not exist.` : `The local file ${path} cannot be checked: ${codeOf(e)}. Nothing was uploaded.`,
+            cause: nodeError(e),
+          }),
+        ),
+      ),
+    );
     const why = notRegular(path, info.type);
     if (why) return yield* new ToolError({ message: why });
     return yield* readOpened(path, tool);
@@ -363,6 +371,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     runProcess(SSH_BIN, remoteArgs(handle, o.password === undefined ? shCommand(script) : sudoCommand(shCommand(script))), {
       env: sshEnv(options.env),
       timeoutMs: o.timeoutMs,
+      warn: options.warn,
       ...(o.password !== undefined ? { input: Buffer.from(`${Redacted.value(o.password)}\n`) } : o.input ? { input: o.input } : {}),
       ...(o.stdoutLimit === undefined ? {} : { stdoutLimit: o.stdoutLimit }),
     });
@@ -528,12 +537,21 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
 
   /**
    * The local file `ssh_get` writes: refused if it is not a regular file, or exists without `overwrite`, failing with
-   * `existsMessage`.
+   * `existsMessage`, or if it cannot be checked, failing with a message that ends with `outcome`.
    */
-  const checkDestination = (dest: string, overwrite: boolean, existsMessage: string) =>
+  const checkDestination = (dest: string, overwrite: boolean, existsMessage: string, outcome: string) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const info = yield* fs.lstat(dest).pipe(Effect.orElseSucceed(() => undefined));
+      const info = yield* fs.lstat(dest).pipe(
+        Effect.map((found): FileSystem.File.Info | undefined => found),
+        Effect.catchTag("PlatformError", (e) =>
+          isMissing(e)
+            ? Effect.succeed(undefined)
+            : Effect.fail(
+                new ToolError({ message: `The local file ${dest} cannot be checked: ${codeOf(e)}. ${outcome}`, cause: nodeError(e) }),
+              ),
+        ),
+      );
       if (!info) return false;
       const why = notRegular(dest, info.type);
       if (why) return yield* new ToolError({ message: why });
@@ -588,7 +606,12 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       const tool = sudo ? "ssh_get_sudo" : "ssh_get";
       yield* checkRemotePath(remotePath);
       const dest = yield* resolveLocalPath(localPath, options.localPaths);
-      yield* checkDestination(dest, overwrite, `The local file ${dest} exists. Set overwrite: true to replace it. Nothing was downloaded.`);
+      yield* checkDestination(
+        dest,
+        overwrite,
+        `The local file ${dest} exists. Set overwrite: true to replace it. Nothing was downloaded.`,
+        "Nothing was downloaded.",
+      );
       const { handle, password } = yield* connectionFor({ host, entry }, sudo);
       const where = `${host}:${remotePath}`;
       const result = yield* runScript(handle, getScript(tool, remotePath), {
@@ -604,7 +627,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           message: `REFUSED: local path '${localPath}' now resolves to ${again}, not ${dest}. The local file was not changed.`,
         });
       }
-      const replaced = yield* checkDestination(dest, overwrite, createdDuringDownload(dest));
+      const replaced = yield* checkDestination(dest, overwrite, createdDuringDownload(dest), "It was not changed.");
       yield* writeLocal(dest, data, overwrite);
       return {
         text: getSuccessText({ where, loginUser: handle.loginUser, throughSudo: password !== undefined, dest, replaced, data }),

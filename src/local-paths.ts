@@ -4,7 +4,7 @@
  */
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { Effect } from "effect";
-import { isInside, realPath } from "./files.ts";
+import { codeOf, isInside, isMissing, RealPathError, realPath } from "./files.ts";
 import { ToolError } from "./tool-result.ts";
 
 export interface LocalPathRules {
@@ -29,15 +29,18 @@ const HARNESS_FOLDERS = [".claude", ".pi"];
  */
 const fold = (path: string) => path.toLowerCase();
 
-/** The folder and the folder with symlinks resolved (macOS `/tmp` is `/private/tmp`). */
-const bothForms = (folder: string) =>
+/**
+ * The folder and the folder with symlinks resolved (macOS `/tmp` is `/private/tmp`); only the folder when it is
+ * missing, so there is nothing to resolve. Fails when it exists but cannot be resolved.
+ */
+const bothForms = (folder: string): Effect.Effect<ReadonlyArray<string>, RealPathError> =>
   realPath(folder).pipe(
-    Effect.orElseSucceed(() => folder),
     Effect.map((resolved) => [folder, resolved]),
+    Effect.catchTag("RealPathError", (e) => (isMissing(e.cause) ? Effect.succeed([folder]) : Effect.fail(e))),
   );
 
-/** Why `path` (absolute) is refused, if it is. */
-const violation = (path: string, rules: LocalPathRules): Effect.Effect<string | undefined> =>
+/** Why `path` (absolute) is refused, if it is. Fails when a place it is checked against cannot be resolved. */
+const violation = (path: string, rules: LocalPathRules): Effect.Effect<string | undefined, RealPathError> =>
   Effect.gen(function* () {
     const harnessFolder = path.split(sep).find((part) => HARNESS_FOLDERS.includes(fold(part)));
     if (harnessFolder !== undefined) {
@@ -72,23 +75,37 @@ const violation = (path: string, rules: LocalPathRules): Effect.Effect<string | 
  */
 export const resolveLocalPath = (input: string, rules: LocalPathRules): Effect.Effect<string, ToolError> =>
   Effect.gen(function* () {
-    const refuse = (why: string) => new ToolError({ message: `REFUSED: local path '${input}': ${why}.` });
+    const refuse = (why: string, cause?: unknown) =>
+      new ToolError({ message: `REFUSED: local path '${input}': ${why}.`, ...(cause === undefined ? {} : { cause }) });
+    const checked = (path: string) =>
+      violation(path, rules).pipe(
+        Effect.mapError((e) => refuse(`${e.path}, which file transfers never touch, cannot be resolved: ${codeOf(e.cause)}`, e.cause)),
+      );
     if (input === "") return yield* refuse("it is empty");
+    const workingDir = yield* realPath(rules.workingDir).pipe(
+      Effect.mapError(
+        (e) => new ToolError({ message: `The working directory ${rules.workingDir} cannot be resolved: ${codeOf(e.cause)}.`, cause: e.cause }),
+      ),
+    );
     const written = resolve(rules.workingDir, input);
-    const writtenWhy = yield* violation(written, rules);
+    const writtenWhy = yield* checked(written);
     if (writtenWhy !== undefined) return yield* refuse(writtenWhy);
-    const folder = yield* realPath(dirname(written)).pipe(Effect.orElseSucceed(() => undefined));
-    if (folder === undefined) {
-      return yield* new ToolError({
-        message: `The local folder ${dirname(written)} does not exist. File transfers do not create local folders: create it first.`,
-      });
-    }
+    const folder = yield* realPath(dirname(written)).pipe(
+      Effect.mapError(
+        (e) =>
+          new ToolError({
+            message: isMissing(e.cause)
+              ? `The local folder ${dirname(written)} does not exist. File transfers do not create local folders: create it first.`
+              : `The local folder ${dirname(written)} cannot be resolved: ${codeOf(e.cause)}.`,
+            cause: e.cause,
+          }),
+      ),
+    );
     const resolved = join(folder, basename(written));
-    const workingDir = yield* realPath(rules.workingDir).pipe(Effect.orElseSucceed(() => rules.workingDir));
     if (!resolved.startsWith(workingDir + sep)) {
       return yield* refuse(`it resolves to ${resolved}, outside the working directory ${workingDir}`);
     }
-    const resolvedWhy = yield* violation(resolved, rules);
+    const resolvedWhy = yield* checked(resolved);
     if (resolvedWhy !== undefined) return yield* refuse(resolvedWhy);
     return resolved;
   });

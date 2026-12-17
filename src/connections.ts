@@ -6,7 +6,7 @@ import { writeAskpassCopy } from "./askpass.ts";
 import type { AllowlistEntry } from "./config.ts";
 import type { ControlDir } from "./control-dir.ts";
 import { type CredentialsOptions, passCommand, readEntry } from "./credentials.ts";
-import { cleanUp, codeOrMessage, nodeError } from "./files.ts";
+import { cleanUp, codeOrMessage } from "./files.ts";
 import { cutForAgent } from "./output.ts";
 import { findPassEntries, passCommandLine } from "./pass-store.ts";
 import { type RunResult, runProcess } from "./run-process.ts";
@@ -364,10 +364,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const connection = open.get(alias);
       open.delete(alias);
       if (connection) {
-        const fs = yield* FileSystem.FileSystem;
-        yield* fs.remove(connection.handle.controlPath, { force: true }).pipe(
-          Effect.catchTag("PlatformError", (e) => Effect.die(nodeError(e))),
-        );
+        yield* cleanUp(connection.handle.controlPath, { recursive: false }, options.warn);
         removeForwards(connection);
       }
     });
@@ -386,7 +383,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   const exitMaster = (handle: ConnectionHandle) =>
     Effect.gen(function* () {
       if (existsSync(handle.controlPath)) {
-        yield* runProcess(SSH_BIN, exitArgs(handle), { env: sshEnv(options.ssh.env), timeoutMs: CONTROL_TIMEOUT_MS });
+        yield* runProcess(SSH_BIN, exitArgs(handle), { env: sshEnv(options.ssh.env), timeoutMs: CONTROL_TIMEOUT_MS, warn: options.warn });
       }
       yield* cleanUp(handle.controlPath, { recursive: false }, options.warn);
     });
@@ -464,6 +461,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const prefix = `ssh-secrets-mcp ${tag} `;
       const result = yield* runProcess(SSH_BIN, masterArgs(handle, login, options.idleTimeout), {
         env,
+        warn: options.warn,
         kill: AbortSignal.any([clock.kill, stop]),
         onStderrLine: (line) => {
           if (!line.startsWith(prefix)) return;
@@ -524,7 +522,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    */
   const loginUserId = (host: string, handle: ConnectionHandle, timeoutMs: number, stop: AbortSignal) =>
     Effect.gen(function* () {
-      const result = yield* runProcess(SSH_BIN, remoteArgs(handle, "id -u"), { env: sshEnv(options.ssh.env), timeoutMs, kill: stop });
+      const result = yield* runProcess(SSH_BIN, remoteArgs(handle, "id -u"), { env: sshEnv(options.ssh.env), timeoutMs, kill: stop, warn: options.warn });
       if (stop.aborted) return yield* stoppedError(host);
       const last = result.out.trimEnd().split("\n").at(-1)?.trim() ?? "";
       if (result.code === 0 && !result.timedOut && /^\d+$/.test(last)) return Number(last);
@@ -685,6 +683,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           const result = yield* runProcess(SSH_BIN, forwardArgs(connection.handle, socket, remote.host, remote.port), {
             env: sshEnv(options.ssh.env),
             timeoutMs: CONTROL_TIMEOUT_MS,
+            warn: options.warn,
           });
           if (yield* vanished(host, connection.handle, result)) return yield* vanishedError(host);
           if (result.code !== 0 || result.timedOut || !existsSync(socket)) {
@@ -730,6 +729,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const result = yield* runProcess(SSH_BIN, remoteArgs(handle, command), {
         env: sshEnv(options.ssh.env),
         timeoutMs,
+        warn: options.warn,
       });
       if (yield* vanished(host, handle, result)) return yield* vanishedError(host);
       const { text, isError } = commandResult(result, timeoutMs);
@@ -790,6 +790,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         env: sshEnv(options.ssh.env),
         timeoutMs,
         input: Buffer.from(`${Redacted.value(password)}\n`),
+        warn: options.warn,
       });
       if (yield* vanished(host, handle, result)) return yield* vanishedError(host);
       const { output, text, isError } = commandResult(result, timeoutMs);

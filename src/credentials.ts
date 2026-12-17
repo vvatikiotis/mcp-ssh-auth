@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { Data, Effect, FileSystem, Redacted } from "effect";
-import { isExecutableFile, nodeError, realPath } from "./files.ts";
+import { checkExecutable, codeOf, isMissing, nodeError, realPath } from "./files.ts";
 import { passCommandLine } from "./pass-store.ts";
 import { runProcess } from "./run-process.ts";
 
@@ -32,6 +32,8 @@ export interface CredentialsOptions {
   readonly searchFolders: ReadonlyArray<string>;
   /** The MCP server's private folder for `gpg` and `gpg2` (GPG_FOLDER in its subfolder of the control socket folder). */
   readonly gpgFolder: string;
+  /** Writes one line to the MCP server's stderr: a failure that does not change the call's result. */
+  readonly warn: (line: string) => void;
 }
 
 /** No Credential can be read, or this one could not be. `message` names the entry, if any, never its contents. */
@@ -43,14 +45,33 @@ export interface PassCommand {
   readonly env: { readonly HOME: string; readonly PATH: string; readonly PASSWORD_STORE_DIR: string };
 }
 
-const find = (name: "pass" | "gpg", configured: string | undefined, folders: ReadonlyArray<string>) => {
-  if (configured !== undefined) return configured;
-  for (const folder of folders) if (isExecutableFile(join(folder, name))) return join(folder, name);
-  return undefined;
-};
-
-const notFound = (name: string, key: string, folders: ReadonlyArray<string>) =>
-  `Cannot read Credentials: ${name} was not found in ${folders.join(", ")}. Install it there, or set ${key} in the config file.`;
+/**
+ * `pass` or `gpg`: the configured path, or else the first program by that name in `folders`. Fails when none is found,
+ * or when a candidate cannot be checked: the search never goes on past it.
+ */
+const find = (name: "pass" | "gpg", key: "pass_path" | "gpg_path", configured: string | undefined, folders: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (configured !== undefined) return configured;
+    for (const folder of folders) {
+      const path = join(folder, name);
+      const check = yield* Effect.sync(() => checkExecutable(path));
+      switch (check._tag) {
+        case "Executable":
+          return path;
+        case "Missing":
+        case "NotExecutable":
+          continue;
+        case "Unchecked":
+          return yield* new CredentialError({
+            message: `Cannot read Credentials: ${path} cannot be checked (${check.code}), so the search for ${name} stops there. The Operator makes it readable by this OS user, or sets ${key} in the config file.`,
+            cause: check.cause,
+          });
+      }
+    }
+    return yield* new CredentialError({
+      message: `Cannot read Credentials: ${name} was not found in ${folders.join(", ")}. Install it there, or set ${key} in the config file.`,
+    });
+  });
 
 /** gpg-agent cannot ask for a passphrase without a terminal through these. */
 const TERMINAL_PINENTRIES = ["pinentry-tty", "pinentry-curses"];
@@ -59,7 +80,18 @@ const TERMINAL_PINENTRIES = ["pinentry-tty", "pinentry-curses"];
 const configuredPinentry = (conf: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const text = yield* fs.readFileString(conf).pipe(Effect.orElseSucceed(() => ""));
+    const text = yield* fs.readFileString(conf).pipe(
+      Effect.catchTag("PlatformError", (e) =>
+        isMissing(e)
+          ? Effect.succeed("")
+          : Effect.fail(
+              new CredentialError({
+                message: `Cannot read Credentials: ${conf} cannot be read (${codeOf(e)}), so the MCP server cannot tell which pinentry gpg-agent uses. The Operator makes it readable by this OS user.`,
+                cause: nodeError(e),
+              }),
+            ),
+      ),
+    );
     let value: string | undefined;
     for (const line of text.split("\n")) {
       const match = /^\s*pinentry-program\s+(.+?)\s*$/.exec(line);
@@ -78,10 +110,31 @@ const terminalPinentry = (home: string, gpg: string) =>
     const conf = join(home, ".gnupg", "gpg-agent.conf");
     const configured = yield* configuredPinentry(conf);
     const program = configured ?? join(dirname(gpg), "pinentry");
-    if (configured === undefined && !isExecutableFile(program)) return undefined;
-    const resolved = yield* realPath(program).pipe(Effect.orElseSucceed(() => program));
-    if (!TERMINAL_PINENTRIES.some((name) => basename(resolved).startsWith(name))) return undefined;
     const where = configured === undefined ? "gpg-agent's default" : `set in ${conf}`;
+    const unknown = (problem: string, cause?: unknown) =>
+      new CredentialError({
+        message: `Cannot read Credentials: the pinentry ${program} (${where}) ${problem}, so the MCP server cannot tell whether it needs a terminal. The Operator fixes it, or sets pinentry-program to pinentry-mac in ${conf}.`,
+        ...(cause === undefined ? {} : { cause }),
+      });
+    if (configured === undefined) {
+      const check = yield* Effect.sync(() => checkExecutable(program));
+      switch (check._tag) {
+        case "Executable":
+          break;
+        case "Missing":
+        case "NotExecutable":
+          return undefined;
+        case "Unchecked":
+          return yield* unknown(`cannot be checked (${check.code})`, check.cause);
+      }
+    }
+    // A missing pinentry is checked by its path as written: there is nothing to resolve.
+    const resolved = yield* realPath(program).pipe(
+      Effect.catchTag("RealPathError", (e) =>
+        isMissing(e.cause) ? Effect.succeed(program) : Effect.fail(unknown(`cannot be resolved (${codeOf(e.cause)})`, e.cause)),
+      ),
+    );
+    if (!TERMINAL_PINENTRIES.some((name) => basename(resolved).startsWith(name))) return undefined;
     return (
       `gpg-agent uses a terminal pinentry (${program}, ${where}), which cannot ask for the gpg passphrase without a terminal. ` +
       `A GUI pinentry is required: set pinentry-program to pinentry-mac in ${conf}.`
@@ -125,10 +178,8 @@ const linkGpg = (folder: string, gpg: string) =>
  */
 export const passCommand = (options: CredentialsOptions): Effect.Effect<PassCommand, CredentialError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
-    const pass = yield* Effect.sync(() => find("pass", options.passPath, options.searchFolders));
-    if (pass === undefined) return yield* new CredentialError({ message: notFound("pass", "pass_path", options.searchFolders) });
-    const gpg = yield* Effect.sync(() => find("gpg", options.gpgPath, options.searchFolders));
-    if (gpg === undefined) return yield* new CredentialError({ message: notFound("gpg", "gpg_path", options.searchFolders) });
+    const pass = yield* find("pass", "pass_path", options.passPath, options.searchFolders);
+    const gpg = yield* find("gpg", "gpg_path", options.gpgPath, options.searchFolders);
     const pinentry = yield* terminalPinentry(options.home, gpg);
     if (pinentry !== undefined) return yield* new CredentialError({ message: pinentry });
     yield* linkGpg(options.gpgFolder, gpg).pipe(
@@ -157,7 +208,7 @@ export const readEntry = (
 ): Effect.Effect<Redacted.Redacted<string>, CredentialError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const { pass, env } = yield* passCommand(options);
-    const result = yield* runProcess(pass, ["show", "--", entry], { env, timeoutMs, stdoutLimit: ENTRY_MAX_BYTES });
+    const result = yield* runProcess(pass, ["show", "--", entry], { env, timeoutMs, stdoutLimit: ENTRY_MAX_BYTES, warn: options.warn });
     const fail = (message: string) => new CredentialError({ message });
     if (result.timedOut) {
       return yield* fail(

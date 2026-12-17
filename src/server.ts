@@ -369,7 +369,7 @@ const errorResult = (message: string): CallToolResult => ({
  */
 export async function startMcpServer(options: McpServerOptions): Promise<McpServerHandle> {
   const controlDirResult = await Effect.runPromise(
-    Effect.result(makeControlDir(options.controlDir, options.env)).pipe(Effect.provide(NodeFileSystem.layer)),
+    Effect.result(makeControlDir(options.controlDir, { env: options.env, warn: options.warn })).pipe(Effect.provide(NodeFileSystem.layer)),
   );
   const started = await Effect.runPromise(
     Effect.result(
@@ -392,6 +392,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
           ...(config.gpgPath === undefined ? {} : { gpgPath: config.gpgPath }),
           searchFolders: options.searchFolders ?? SEARCH_FOLDERS,
           gpgFolder: join(controlDir.subfolder, GPG_FOLDER),
+          warn: options.warn,
         };
         const connections = makeConnections({
           configFile: options.configFile,
