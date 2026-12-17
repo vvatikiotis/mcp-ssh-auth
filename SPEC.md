@@ -534,7 +534,10 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 
 ## Approved, not implemented
 
-None.
+### Running commands with sudo: the SUDO PASSWORD EXPOSED error names the shell files only
+
+- **Given** the SUDO PASSWORD EXPOSED error (see "Running commands with sudo") **Then** its last sentence reads "The Operator checks the Login user's shell files on '<host>' before approving sudo there again (Operator-Guide.md, "Sudo password exposed")."
+  - This replaces "shell files and sudo setup" in that sentence: the section of `Operator-Guide.md` it points to does not cover the sudo setup.
 
 ### Coverage gaps
 
