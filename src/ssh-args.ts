@@ -2,6 +2,9 @@
  * ssh argument lists for a Connection. Every list puts `--` before the alias, so nothing after it (such as a
  * remote command starting with `-`) is read as an ssh option. Options given here override `~/.ssh/config`.
  */
+import { Effect } from "effect";
+import { type RunOptions, type RunResult, runProcess } from "./run-process.ts";
+import { SSH_BIN } from "./ssh-config.ts";
 
 /** What every ssh call for one Connection needs. */
 export interface ConnectionHandle {
@@ -94,6 +97,21 @@ export const remoteArgs = (handle: ConnectionHandle, command: string): string[] 
   ...tail(handle),
   command,
 ];
+
+/** What macOS's ssh prints when the master got the command but not ssh's stdin, stdout and stderr. */
+const SEND_FDS_FAILED = "mux_client_request_session: send fds failed";
+
+/**
+ * Run `command` on the Host through the master. macOS's ssh fails to hand its stdin, stdout and stderr to the master
+ * for commands of some sizes around 8 KB; the master then starts no session, so the command runs once more, with
+ * spaces in front that change its size.
+ */
+export const runRemote = (handle: ConnectionHandle, command: string, options: RunOptions): Effect.Effect<RunResult> =>
+  runProcess(SSH_BIN, remoteArgs(handle, command), options).pipe(
+    Effect.flatMap((result) =>
+      result.stderr.includes(SEND_FDS_FAILED) ? runProcess(SSH_BIN, remoteArgs(handle, `${" ".repeat(256)}${command}`), options) : Effect.succeed(result),
+    ),
+  );
 
 /**
  * What every `ssh -O` command needs. `ControlMaster=no` keeps a `ControlMaster yes` or `ask` in `~/.ssh/config` from

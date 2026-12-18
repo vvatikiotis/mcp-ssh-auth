@@ -18,7 +18,7 @@ import {
   forwardArgs,
   type LoginMethod,
   masterArgs,
-  remoteArgs,
+  runRemote,
   type ConnectionHandle,
 } from "./ssh-args.ts";
 import { sudoCommand } from "./shell.ts";
@@ -623,7 +623,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
    */
   const loginUserId = (host: string, handle: ConnectionHandle, timeoutMs: number, stop: AbortSignal) =>
     Effect.gen(function* () {
-      const result = yield* runProcess(SSH_BIN, remoteArgs(handle, "id -u"), { env: sshEnv(options.ssh.env), timeoutMs, kill: stop, warn: options.warn });
+      const result = yield* runRemote(handle, "id -u", { env: sshEnv(options.ssh.env), timeoutMs, kill: stop, warn: options.warn });
       if (stop.aborted) return yield* stoppedError(host);
       const last = result.out.trimEnd().split("\n").at(-1)?.trim() ?? "";
       if (result.code === 0 && !result.timedOut && /^\d+$/.test(last)) return Number(last);
@@ -870,7 +870,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   const run: Connections["run"] = (host, command, timeoutMs) =>
     Effect.gen(function* () {
       const { handle } = yield* requireOpen(host);
-      const result = yield* runProcess(SSH_BIN, remoteArgs(handle, command), {
+      const result = yield* runRemote(handle, command, {
         env: sshEnv(options.ssh.env),
         timeoutMs,
         warn: options.warn,
@@ -938,7 +938,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         connection: { handle },
         password,
       } = yield* sudo({ entry, host });
-      const result = yield* runProcess(SSH_BIN, remoteArgs(handle, sudoCommand(command)), {
+      const result = yield* runRemote(handle, sudoCommand(command), {
         env: sshEnv(options.ssh.env),
         timeoutMs,
         input: Buffer.from(`${Redacted.value(password)}\n`),

@@ -25,11 +25,10 @@ import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type LocalPathRules, resolveLocalPath } from "./local-paths.ts";
 import { cleanUp, codeOf, errorCode, isMissing, nodeError } from "./files.ts";
 import { randomText } from "./random-text.ts";
-import { runProcess, type RunResult } from "./run-process.ts";
+import type { RunResult } from "./run-process.ts";
 import { shQuote, sudoCommand, sudoThen } from "./shell.ts";
 import { mustWithhold } from "./withheld.ts";
-import { remoteArgs, type ConnectionHandle } from "./ssh-args.ts";
-import { SSH_BIN } from "./ssh-config.ts";
+import { runRemote, type ConnectionHandle } from "./ssh-args.ts";
 
 /** The largest file either tool moves, in bytes (100 MB). */
 export const TRANSFER_MAX_BYTES = 100 * 1024 * 1024;
@@ -621,7 +620,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
 
   /** Run a command built by `shCommand`, `sudoCommand` or `sudoThen` on the Host, as `runScript` does. */
   const runCommand = (handle: ConnectionHandle, command: string, o: RunOptions) =>
-    runProcess(SSH_BIN, remoteArgs(handle, command), {
+    runRemote(handle, command, {
       env: sshEnv(options.env),
       timeoutMs: o.timeoutMs,
       warn: options.warn,
