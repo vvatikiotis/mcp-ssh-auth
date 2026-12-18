@@ -393,7 +393,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
 
     test("runs through sudo with the first line of the Login user's entry", async () => {
       fixture = await startFixture({
-        config: `hosts:\n  example-host-5: { sudo: true }\npass_store: ${passStore.store}\npass_path: /usr/bin/pass\ngpg_path: ${passStore.gpgPath}\n`,
+        config: `hosts:\n  example-host-5: { sudo: true }\npass_store: ${passStore.store}\npass_path: ${passStore.passPath}\ngpg_path: ${passStore.gpgPath}\n`,
         sshConfig: sshd.hostBlock("example-host-5", "pwuser") + onlyTestKey(),
         gpgAgentConf: GUI_PINENTRY,
       });

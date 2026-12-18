@@ -117,7 +117,7 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
 
     test("logs in with the first line of the Login user's entry; the Credential never reaches the agent", async () => {
       fixture = await startFixture({
-        config: `hosts:\n  example-host-5: { sudo: true }\npass_store: ${passStore.store}\npass_path: /usr/bin/pass\ngpg_path: ${passStore.gpgPath}\n`,
+        config: `hosts:\n  example-host-5: { sudo: true }\npass_store: ${passStore.store}\npass_path: ${passStore.passPath}\ngpg_path: ${passStore.gpgPath}\n`,
         sshConfig: sshd.hostBlock("example-host-5", "pwuser") + onlyTestKey(),
         gpgAgentConf: GUI_PINENTRY,
       });
@@ -148,10 +148,10 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
     test("a gpg2 on the fixed PATH is never run: pass runs gpg_path", async () => {
       const decoy = await decoyGpg2();
       fixture = await startFixture({
-        config: `hosts:\n  example-host-5: { sudo: true }\npass_store: ${passStore.store}\npass_path: /usr/bin/pass\ngpg_path: ${passStore.gpgPath}\n`,
+        config: `hosts:\n  example-host-5: { sudo: true }\npass_store: ${passStore.store}\npass_path: ${passStore.passPath}\ngpg_path: ${passStore.gpgPath}\n`,
         sshConfig: sshd.hostBlock("example-host-5", "pwuser") + onlyTestKey(),
         gpgAgentConf: GUI_PINENTRY,
-        searchFolders: [decoy.folder, "/usr/bin", "/bin"],
+        searchFolders: [decoy.folder, dirname(passStore.passPath), "/usr/bin", "/bin"],
       });
       await loginAndSudo(fixture);
       expect(decoy.ran()).toBe(false);
@@ -163,7 +163,7 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
         config: `hosts:\n  example-host-5: { sudo: true }\npass_store: ${passStore.store}\n`,
         sshConfig: sshd.hostBlock("example-host-5", "pwuser") + onlyTestKey(),
         gpgAgentConf: GUI_PINENTRY,
-        searchFolders: [dirname(passStore.gpgPath), decoy.folder, "/usr/bin", "/bin"],
+        searchFolders: [dirname(passStore.gpgPath), decoy.folder, dirname(passStore.passPath), "/usr/bin", "/bin"],
       });
       await loginAndSudo(fixture);
       expect(decoy.ran()).toBe(false);
