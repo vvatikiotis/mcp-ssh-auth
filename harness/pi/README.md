@@ -6,7 +6,7 @@ The shipped pi setup (SPEC.md, "Harness setup" and "Tools and default approvals"
 
 - `ssh-secrets-mcp-approvals.ts`, a pi extension of this project (no third-party permission package). Its `tool_call` handler matches the MCP server's tools as pi names them, `mcp__ssh_secrets_mcp__<tool>`. Before every tool marked "ask" it shows the tool arguments and offers:
   - allow once;
-  - allow this tool for this session (until pi exits);
+  - allow this tool for this session (until pi exits, or until `/reload`);
   - deny.
 
   The `_sudo` tools and `ssh_connect_root` offer only allow once and deny, and the `ssh_connect_root` prompt starts with "ROOT LOGIN: every ssh_run on this Connection runs as root without a prompt." Tools marked "allow" run without a prompt. Any of the MCP server's tools that this extension does not know prompts like an "ask" tool. Without a UI to ask (print or JSON mode), every "ask" tool is blocked.

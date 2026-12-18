@@ -35,7 +35,7 @@ const ALLOW = new Set(["ssh_hosts", "ssh_run", "ssh_close", "api_get"]);
 const ONCE_ONLY = new Set(["ssh_run_sudo", "ssh_put_sudo", "ssh_get_sudo", "ssh_connect_root"]);
 
 export default function approvals(pi: ExtensionAPI) {
-  /** Tools the Operator allowed for this session. In memory only, so it ends when pi exits. */
+  /** Tools the Operator allowed for this session. In memory only, so it ends when pi exits or reloads this extension (`/reload`). */
   const allowedForSession = new Set<string>();
 
   pi.on("tool_call", async (event, ctx) => {
@@ -49,7 +49,7 @@ export default function approvals(pi: ExtensionAPI) {
       };
     }
     const once = "Allow once";
-    const session = `Allow ${tool} for this session (until pi exits)`;
+    const session = `Allow ${tool} for this session (until pi exits or /reload)`;
     const deny = "Deny";
     const warning =
       tool === "ssh_connect_root" ? "ROOT LOGIN: every ssh_run on this Connection runs as root without a prompt.\n\n" : "";
