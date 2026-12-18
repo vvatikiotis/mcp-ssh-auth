@@ -89,7 +89,7 @@ test("the harness's tools and other MCP servers' tools pass through without a pr
 
 test("an ask tool offers allow once, allow for this session and deny", async () => {
   await call("ssh_put", { host: "h", local_path: "a", remote_path: "/b" });
-  expect(prompts[0]!.options).toEqual(["Allow once", "Allow ssh_put for this session (until pi exits)", "Deny"]);
+  expect(prompts[0]!.options).toEqual(["Allow once", "Allow ssh_put for this session (until pi exits or /reload)", "Deny"]);
 });
 
 test("deny, or closing the prompt, blocks the call and tells the agent the Operator denied it", async () => {
@@ -145,5 +145,5 @@ test("with no UI to ask the Operator (print or JSON mode), an ask tool is blocke
 
 test("a tool of the MCP server that the SPEC.md table does not list prompts, so a new tool is never allowed silently", async () => {
   await call("ssh_new_tool", { host: "h" });
-  expect(prompts.map((p) => p.options)).toEqual([["Allow once", "Allow ssh_new_tool for this session (until pi exits)", "Deny"]]);
+  expect(prompts.map((p) => p.options)).toEqual([["Allow once", "Allow ssh_new_tool for this session (until pi exits or /reload)", "Deny"]]);
 });
