@@ -1,44 +1,30 @@
 /**
- * ssh_get, and the refusals of ssh_put that come before the Host is reached, as the Login user. The local test sshd
- * stands in for the Host: its sessions get their own HOME and TMPDIR, and a PATH that starts with a fake `cat`,
- * which a test can switch to slow mode to make a transfer time out. ssh_put on the Host is in transfer-put.test.ts.
+ * The refusals of ssh_put and ssh_get that come before the Host is reached, as the Login user. The local test sshd
+ * stands in for the Host: its sessions get their own HOME and TMPDIR. ssh_put on the Host is in transfer-put.test.ts,
+ * and ssh_get on the Host in transfer-get.test.ts.
  */
-import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { failingFileSystem } from "./failing-file-system.ts";
 import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 let sshd: TestSshd;
-/** The Host's files: its HOME, a folder of fake programs, and a folder the tests write to. */
+/** The Host's files: its HOME, its TMPDIR, and the folders the tests write to. */
 let hostDir: string;
 let hostHome: string;
-let fakeBin: string;
-/** The Host's TMPDIR. */
 let hostTmp: string;
 let remote: string;
-
-/** While this file exists, the fake `cat` sleeps before running the real one when a line names it. */
-const slowFlag = () => join(fakeBin, "slow");
 
 beforeAll(async () => {
   hostDir = await realpath(await mkdtemp("/tmp/sst-host.")); // /private/tmp on macOS
   hostHome = join(hostDir, "home");
-  fakeBin = join(hostDir, "bin");
   hostTmp = join(hostDir, "tmp");
   await mkdir(hostHome);
-  await mkdir(fakeBin);
   await mkdir(hostTmp);
-  // Where the real cat is: /usr/bin/cat on Linux, /bin/cat on macOS.
-  const realCat = execFileSync("/bin/sh", ["-c", "command -v cat"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).trim();
-  await writeFile(join(fakeBin, "cat"), `#!/bin/sh\nif [ -f ${slowFlag()} ] && grep -qxF cat ${slowFlag()}; then sleep 10; fi\nexec ${realCat} "$@"\n`, {
-    mode: 0o755,
-  });
-  sshd = await startSshd({ setEnv: { HOME: hostHome, PATH: `${fakeBin}:/usr/bin:/bin`, TMPDIR: hostTmp } });
+  sshd = await startSshd({ setEnv: { HOME: hostHome, PATH: "/usr/bin:/bin", TMPDIR: hostTmp } });
 });
 afterAll(async () => {
   await sshd?.stop();
@@ -49,12 +35,9 @@ let fixture: Fixture | undefined;
 afterEach(async () => {
   await fixture?.close();
   fixture = undefined;
-  await rm(slowFlag(), { force: true });
   for (const name of await readdir(hostTmp)) await rm(join(hostTmp, name), { recursive: true, force: true });
   if (remote) await rm(remote, { recursive: true, force: true });
 });
-
-const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 
 /** An MCP server with an open Connection to `example-host-4`, and a fresh, empty remote folder. */
 const connected = async (options: Partial<FixtureOptions> = {}) => {
@@ -313,59 +296,6 @@ describe.each(["ssh_put", "ssh_get"] as const)("%s local path rules", (tool) => 
 });
 
 describe("ssh_get", () => {
-  test("downloads a file, showing paths, size and SHA-256 but not the contents", async () => {
-    const f = await connected();
-    const source = join(remote, "app.log");
-    await writeFile(source, "line one\nline two\n");
-    const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "app.log" });
-    expect(result.isError).toBeFalsy();
-    expect(textOf(result)).toBe(
-      `Downloaded example-host-4:${source} as ${sshd.user} to ${join(f.workDir, "app.log")}.\n` +
-        `Size: 18 bytes. SHA-256: ${sha256("line one\nline two\n")}.`,
-    );
-    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("line one\nline two\n");
-    expect(await readdir(f.workDir)).toEqual(["app.log"]);
-  });
-
-  test("refuses an existing local file without overwrite: true, and replaces it with it", async () => {
-    const f = await connected();
-    const source = join(remote, "app.log");
-    await writeFile(source, "new\n");
-    await writeFile(join(f.workDir, "app.log"), "old\n");
-
-    const refused = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "app.log" });
-    expect(refused.isError).toBe(true);
-    expect(textOf(refused)).toBe(
-      `The local file ${join(f.workDir, "app.log")} exists. Set overwrite: true to replace it. Nothing was downloaded.`,
-    );
-    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("old\n");
-
-    const replaced = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "app.log", overwrite: true });
-    expect(replaced.isError).toBeFalsy();
-    expect(textOf(replaced)).toBe(
-      `Downloaded example-host-4:${source} as ${sshd.user} to ${join(f.workDir, "app.log")}, replacing the local file.\n` +
-        `Size: 4 bytes. SHA-256: ${sha256("new\n")}.`,
-    );
-    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("new\n");
-  });
-
-  test("with overwrite: true replaces a hard-linked local file with a new one, so the other link keeps its content", async () => {
-    const f = await connected();
-    const source = join(remote, "app.log");
-    await writeFile(source, "new\n");
-    const other = join(f.dir, "other-link");
-    await writeFile(other, "old\n");
-    await link(other, join(f.workDir, "app.log"));
-
-    const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "app.log", overwrite: true });
-
-    expect(result.isError).toBeFalsy();
-    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("new\n");
-    expect(await readFile(other, "utf8")).toBe("old\n");
-    expect((await stat(other)).nlink).toBe(1);
-    expect((await stat(join(f.workDir, "app.log"))).mode & 0o7777).toBe(0o600);
-  });
-
   test("refuses a local symlink or directory in the way, even with overwrite: true", async () => {
     const f = await connected();
     await writeFile(join(remote, "a"), "x");
@@ -396,21 +326,6 @@ describe("ssh_get", () => {
     expect(await readdir(locked)).toEqual([]);
   });
 
-  test("a partial download that cannot be removed leaves the call's result as it is, and writes one line to stderr", async () => {
-    // Without overwrite, the partial download is linked into place, then removed: only the removal fails.
-    const f = await connected({ fileSystem: failingFileSystem((method, p) => (method === "remove" && p.endsWith(".part") ? "EPERM" : undefined)) });
-    const source = join(remote, "app.log");
-    await writeFile(source, "line one\n");
-    const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "app.log" });
-    expect(textOf(result)).toBe(
-      `Downloaded example-host-4:${source} as ${sshd.user} to ${join(f.workDir, "app.log")}.\n` +
-        `Size: 9 bytes. SHA-256: ${sha256("line one\n")}.`,
-    );
-    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("line one\n");
-    const part = `${f.workDir}/.app.log.ssh-secrets-mcp-[0-9a-f]{12}.part`.replaceAll(".", "\\.");
-    expect(f.warnings).toEqual([expect.stringMatching(new RegExp(`^ssh-secrets-mcp: could not remove ${part}: EPERM$`))]);
-  });
-
   test("does not create a missing local folder", async () => {
     const f = await connected();
     await writeFile(join(remote, "a"), "x");
@@ -421,60 +336,12 @@ describe("ssh_get", () => {
     expect(existsSync(join(f.workDir, "missing"))).toBe(false);
   });
 
-  test.each([
-    ["a remote directory, suggesting ssh_run with tar", () => remote, (p: string) => `${p} is a directory. File transfers copy single files only: pack a folder into an archive with ssh_run and tar, then ssh_get the archive.`],
-    ["a remote file that does not exist", () => join(remote, "nope"), (p: string) => `${p} does not exist.`],
-  ])("refuses %s, leaving the local file unchanged", async (_name, pathOf, message) => {
-    const f = await connected();
-    await writeFile(join(f.workDir, "out"), "keep\n");
-    const path = pathOf();
-    const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: path, local_path: "out", overwrite: true });
-    expect(textOf(result)).toBe(`ssh_get from example-host-4:${path} failed: ${message(path)} The local file was not changed.`);
-    expect(await readFile(join(f.workDir, "out"), "utf8")).toBe("keep\n");
-  });
-
-  test("refuses a remote symlink, naming the real path, and a remote FIFO", async () => {
-    const f = await connected();
-    await writeFile(join(remote, "real"), "x");
-    await symlink(join(remote, "real"), join(remote, "link"));
-    execFileSync("mkfifo", [join(remote, "fifo")]);
-    const viaLink = await f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "link"), local_path: "a" });
-    expect(textOf(viaLink)).toBe(
-      `ssh_get from example-host-4:${join(remote, "link")} failed: REFUSED: ${join(remote, "link")} is a symlink to ${join(remote, "real")}. Give the real path. The local file was not changed.`,
-    );
-    const fifo = await f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "fifo"), local_path: "a" });
-    expect(textOf(fifo)).toBe(
-      `ssh_get from example-host-4:${join(remote, "fifo")} failed: REFUSED: ${join(remote, "fifo")} is not a regular file (a FIFO, device or socket). The local file was not changed.`,
-    );
-    expect(existsSync(join(f.workDir, "a"))).toBe(false);
-  });
-
-  test("refuses a remote file over 100 MB", async () => {
-    const f = await connected();
-    const big = join(remote, "big");
-    await writeFile(big, "");
-    await truncate(big, 100 * 1024 * 1024 + 1);
-    const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: big, local_path: "big" });
-    expect(textOf(result)).toBe(
-      `ssh_get from example-host-4:${big} failed: ${big} is 104857601 bytes, over the 100 MB limit of ssh_get. Split it with ssh_run (split) and get the parts. The local file was not changed.`,
-    );
-    expect(existsSync(join(f.workDir, "big"))).toBe(false);
-  });
-
   test("a relative remote path, without touching the Host", async () => {
     const f = await connected();
     const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: "var/log/x", local_path: "x" });
     expect(textOf(result)).toBe("The remote path 'var/log/x' must be absolute.");
   });
 
-  test("a local path through a symlinked folder inside the working directory is followed", async () => {
-    const f = await connected();
-    await mkdir(join(f.workDir, "real"));
-    await symlink(join(f.workDir, "real"), join(f.workDir, "linked"));
-    const result = await transferWith(f, "ssh_get", "linked/file");
-    expect(result.isError).toBeFalsy();
-    expect(textOf(result)).toContain(join(f.workDir, "real", "file"));
-  });
 });
 
 describe.each(["ssh_put", "ssh_get"] as const)("%s without an open Connection", (tool) => {
@@ -487,86 +354,5 @@ describe.each(["ssh_put", "ssh_get"] as const)("%s without an open Connection", 
     expect(textOf(result)).toBe(
       "No Connection to 'example-host-4' is open. Call ssh_connect (or ssh_connect_root for a root Login user) first.",
     );
-  });
-});
-
-/** Make `program` sleep on the Host, for every call or only when `stdinFile` is its stdin. */
-const slow = (program: string, stdinFile?: string) =>
-  writeFile(slowFlag(), stdinFile === undefined ? `${program}\n` : `${program} ${stdinFile}\n`);
-
-/** Wait until `check` passes, for at most `ms`. */
-const eventuallyWithin = async (ms: number, check: () => Promise<void>) => {
-  for (let i = 0; ; i++) {
-    try {
-      return await check();
-    } catch (error) {
-      if (i >= ms / 100) throw error;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-};
-
-/** Wait until `check` passes, for at most 10 s. */
-const eventually = (check: () => Promise<void>) => eventuallyWithin(10_000, check);
-
-const fast = { transferTimeoutMs: 1500 };
-
-describe("ssh_get stopped half way", () => {
-  test("on timeout, leaves the local file unchanged", async () => {
-    const f = await connected(fast);
-    await writeFile(join(remote, "app.log"), "new\n");
-    await writeFile(join(f.workDir, "app.log"), "old\n");
-    await slow("cat");
-
-    const result = await f.callTool("ssh_get", {
-      host: "example-host-4",
-      remote_path: join(remote, "app.log"),
-      local_path: "app.log",
-      overwrite: true,
-    });
-
-    expect(textOf(result)).toBe(`ssh_get from example-host-4:${join(remote, "app.log")} timed out after 1.5 s. The local file was not changed.`);
-    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("old\n");
-    expect(await readdir(f.workDir)).toEqual(["app.log"]);
-  });
-
-  test("when the tool call is aborted, leaves the local file unchanged", async () => {
-    const f = await connected();
-    await writeFile(join(remote, "app.log"), "new\n");
-    await writeFile(join(f.workDir, "app.log"), "old\n");
-    await slow("cat");
-
-    const abort = new AbortController();
-    const call = f.callTool(
-      "ssh_get",
-      { host: "example-host-4", remote_path: join(remote, "app.log"), local_path: "app.log", overwrite: true },
-      abort.signal,
-    );
-    setTimeout(() => abort.abort(), 500);
-    await expect(call).rejects.toThrow();
-    await new Promise((r) => setTimeout(r, 500));
-    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("old\n");
-    expect(await readdir(f.workDir)).toEqual(["app.log"]);
-  });
-});
-
-describe("ssh_get during the download", () => {
-  test("without overwrite, a local file created during the download is left as it is", async () => {
-    const f = await connected();
-    await writeFile(join(remote, "app.log"), "new\n");
-    await slow("cat");
-
-    const call = f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "app.log"), local_path: "app.log" });
-    // The download has begun once the slowed cat reads this test's file on the Host.
-    await eventually(async () => expect(spawnSync("pgrep", ["-f", `${join(fakeBin, "cat")} -- ${join(remote, "app.log")}`]).status).toBe(0));
-    await writeFile(join(f.workDir, "app.log"), "made meanwhile\n");
-    const result = await call;
-
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `The local file ${join(f.workDir, "app.log")} was created during the download; it was not replaced. Set overwrite: true to replace it.`,
-    );
-    expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("made meanwhile\n");
-    expect(await readdir(f.workDir)).toEqual(["app.log"]);
   });
 });

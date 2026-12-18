@@ -146,7 +146,7 @@ If Claude Code already has `ssh-secrets-mcp` registered with this clone's `src/m
 
 ### M1. The repository's checks
 
-- [ ] With Docker running, build the test image: `pnpm test:image`. Without it, the tests on the Docker sshd, a Linux Host (`ssh_put` on the Host, the sudo tools, password login and root login), are skipped, not failed.
+- [ ] With Docker running, build the test image: `pnpm test:image`. Without it, the tests on the Docker sshd, a Linux Host (`ssh_put` and `ssh_get` on the Host, the sudo tools, password login and root login), are skipped, not failed.
 - [ ] `pnpm test`, `pnpm typecheck`, `pnpm lint` and `pnpm docs:check` pass. Record any test that fails, with its output: the tests were written on Linux. Record the skipped count too.
 
 ### M2. GUI pinentry

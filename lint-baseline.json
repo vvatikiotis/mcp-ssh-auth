@@ -157,7 +157,6 @@
     "effecttsgo(node-builtin-import)": 2
   },
   "test/transfer.test.ts": {
-    "effecttsgo(global-timers)": 3,
     "effecttsgo(node-builtin-import)": 2
   }
 }
