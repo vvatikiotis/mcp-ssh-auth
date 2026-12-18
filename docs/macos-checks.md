@@ -9,6 +9,7 @@ Version 1 runs on macOS, and the tests (`pnpm test`) run on Linux and macOS. The
 - "Reading Credentials": gpg-agent asking through `pinentry-mac`, and the read then succeeding (M2); the search folders `/opt/homebrew/bin` and `/usr/local/bin` (M3a; the tests use substitute folders); with Homebrew's GnuPG, `pass` running the chosen `gpg` through the private `gpg` and `gpg2` links (M3).
 - "Control socket folder": the 104-byte path limit (M4a; the tests cover path lengths, the limit itself only exists on macOS); `/tmp` being `/private/tmp` (M5a to M5c, R2, R3); a listening socket still answering after its subfolder is renamed into place (M4b).
 - "Connecting", with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, and the error lines kept under `LogLevel=ERROR` (M6); the `Including file` and `Reading configuration data` lines of `ssh -vvv -G` (M7a).
+- "Running commands", with macOS's own `ssh`: a command run once more when `ssh` cannot hand its stdin, stdout and stderr to the master (M1: `pnpm test` on macOS; the failure does not occur on Linux).
 - "Tools and default approvals", with macOS's own `ssh`: the line `ssh -O check` prints for a master that is gone, which tells a vanished Connection from a command that exits with 255 (M6f).
 - "Process and lifetime": a busy process not taken for ended, a full listen queue refusing the check (M4c, M4d; the tests cover the retries on Linux).
 - "Harness setup guarantees": that Claude Code (Seatbelt) and pi enforce the shipped settings (the release check).

@@ -315,6 +315,7 @@ The approval prompt is drawn by the harness and shows only the tool name and arg
 - Timeout: `timeout` is in seconds, 60 by default, up to 120. **Given** a value above 120, or one that is not a positive whole number, **Then** the call fails without running, naming the allowed range. On timeout the local client is killed; the remote process may keep running. Longer jobs are started in the background (for example with `nohup … &`) and checked on later.
 - Output: the agent gets the last 2000 lines or the last 50 KB, whichever is smaller; the MCP server keeps at most the last 1 MB in memory. A cut never splits a character. Truncation is stated at the start of the result.
   - **Given** the limit on output kept in memory is below 0 (a bug in the MCP server: every such limit is the fixed 1 MB) **Then** none of the output is kept and the result states that it was truncated; the call does not crash.
+- **Given** macOS's own `ssh` cannot hand its stdin, stdout and stderr to the master of the Connection, and prints `mux_client_request_session: send fds failed` (it does for commands of some sizes around 8 KB) **Then** the master started no session, so nothing ran on the Host, and the MCP server runs the command once more, with 256 spaces in front of it. The spaces change its size, not what the Host's shell runs. This holds for every command the MCP server runs on a Host through a Connection: `ssh_run`, `ssh_run_sudo`, the transfer tools, and `id -u` after login (see "Connecting"). No other failure is run again.
 
 ### Running commands with sudo
 
