@@ -129,8 +129,12 @@ const PROC_STAT = `procstat() {
 }
 `;
 
-/** The line `undoScript` prints when it did not undo: a process of the write may still run. */
-const NOT_UNDONE = "ssh-secrets-mcp-not-undone";
+/**
+ * The last line `undoScript` prints when it did not undo, a process of the write may still run: this prefix, then
+ * `killed` (the group still ran 5 s after `SIGKILL`), `record` (the record is not a group of 2 or more) or `leader`
+ * (the leader ended while the group runs).
+ */
+const NOT_UNDONE = "ssh-secrets-mcp-not-undone-";
 
 /**
  * Through sudo, the command of `putScript` that copies the upload into `$w/data`: it reads `<upload>/data` as the
@@ -314,27 +318,26 @@ const writeVanished = (o: {
 
 /**
  * After a timeout or abort: stop every process of the `ssh_put` script's process group, if its leader still runs with
- * the recorded start time, then `undo` unless it was done. Prints what it did, or only `NOT_UNDONE` after removing the
- * work folder when the group still runs 5 s after `SIGKILL`, the record is not a group of 2 or more, or the leader
- * ended while the group runs.
+ * the recorded start time, then `undo` unless it was done. Prints what it did, or, after removing the work folder, a
+ * `NOT_UNDONE` line naming why it did not undo.
  */
 const undoScript = (file: string, work: string) => `t=${shQuote(file)}; w=${work}
 if [ ! -d "$w" ] || [ -L "$w" ] || [ ! -O "$w" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; exit 0; fi
-not_undone() { rm -rf -- "$w"; echo ${NOT_UNDONE}; exit 0; }
+not_undone() { rm -rf -- "$w"; echo ${NOT_UNDONE}$1; exit 0; }
 ${PROC_STAT}if [ -f "$w/group" ]; then
   g=; start=
   read -r g start < "$w/group"
-  case $g in ''|*[!0-9]*) not_undone;; esac
-  case $start in ''|*[!0-9]*) not_undone;; esac
-  [ "$g" -ge 2 ] 2>/dev/null || not_undone
+  case $g in ''|*[!0-9]*) not_undone record;; esac
+  case $start in ''|*[!0-9]*) not_undone record;; esac
+  [ "$g" -ge 2 ] 2>/dev/null || not_undone record
   leader=$(procstat "$g") || leader=
   if [ -n "$leader" ] && [ "\${leader#* }" = "$start" ]; then
     kill -KILL -"$g" 2>/dev/null
     n=0; while kill -0 -"$g" 2>/dev/null; do
-      [ $n -lt 50 ] || not_undone
+      [ $n -lt 50 ] || not_undone killed
       sleep 0.1; n=$((n + 1))
     done
-  elif kill -0 -"$g" 2>/dev/null; then not_undone
+  elif kill -0 -"$g" 2>/dev/null; then not_undone leader
   fi
 fi
 ${UNDO}if [ -f "$w/done" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; else undo; fi
@@ -561,11 +564,25 @@ const getSuccessText = (o: {
     `Size: ${o.data.length} bytes. SHA-256: ${sha256(o.data)}.`,
   ].join("\n");
 
-/** What undoing a stopped `ssh_put` or `ssh_put_sudo` said (`text`), and what the Host printed (`out`). */
+/**
+ * What undoing a stopped `ssh_put` or `ssh_put_sudo` said (`text`), and what the Host printed (`out`). `notUndone`:
+ * it did not undo, as a process of the write may still run.
+ */
 interface Undone {
   readonly text: string;
   readonly out: string;
+  readonly notUndone: boolean;
 }
+
+/** The "Not undone" text for the last line `undoScript` printed, or `undefined` when that line is no `NOT_UNDONE` line. */
+const notUndoneText = (line: string | undefined, path: string): string | undefined =>
+  line === `${NOT_UNDONE}killed`
+    ? `Not undone: a process of the write on the Host still ran 5 s after undoing killed it, so it could still change ${path}.`
+    : line === `${NOT_UNDONE}record`
+      ? `Not undone: the record of the write's process group on the Host is damaged, so undoing could not stop the write, and it could still change ${path}.`
+      : line === `${NOT_UNDONE}leader`
+        ? `Not undone: the process that started the write on the Host ended while other processes of the write still run, so they could still change ${path}.`
+        : undefined;
 
 interface RunOptions {
   readonly password?: Redacted.Redacted<string> | undefined;
@@ -629,16 +646,15 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         if (r.code !== 0 || r.timedOut) {
           return {
             out: r.out,
+            notUndone: false,
             text: `Undoing the write failed (${r.timedOut ? "timed out" : sshReason(r.stderr) || `exit ${r.code}`}); check ${o.remotePath} and the backups in ${(o.password === undefined ? USER_BACKUPS : SUDO_BACKUPS).shown} on the Host.`,
           };
         }
         const text = r.out.trim();
-        return text.split("\n").at(-1) === NOT_UNDONE
-          ? {
-              out: r.out,
-              text: `Not undone: a process of the write on the Host still ran 5 s after undoing killed it, so it could still change ${o.remotePath}. ${o.outcome}`,
-            }
-          : { out: r.out, text };
+        const notUndone = notUndoneText(text.split("\n").at(-1), o.remotePath);
+        return notUndone === undefined
+          ? { out: r.out, notUndone: false, text }
+          : { out: r.out, notUndone: true, text: `${notUndone} ${o.outcome}` };
       }),
     );
 
@@ -758,7 +774,11 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             timeoutMs: Math.max(1, deadline - (yield* Clock.currentTimeMillis)),
           }).pipe(
             // An aborted call: the ssh client is gone, but the script may still be writing on the Host.
-            Effect.onInterrupt(() => undoPut(undoing)),
+            Effect.onInterrupt(() =>
+              undoPut(undoing).pipe(
+                Effect.tap((u) => (u.notUndone ? Effect.sync(() => options.warn(`ssh-secrets-mcp: ${tool} to ${where} was aborted. ${u.text}`)) : Effect.void)),
+              ),
+            ),
           );
           const undone = result.timedOut ? yield* undoPut(undoing) : undefined;
           return { result, undone };

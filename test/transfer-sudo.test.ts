@@ -804,7 +804,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
       expect(textOf(result)).toBe(
         `ssh_put_sudo to example-host-5:${target} timed out after 4 s. ` +
-          `Not undone: a process of the write on the Host still ran 5 s after undoing killed it, so it could still change ${target}. ` +
+          `Not undone: the process that started the write on the Host ended while other processes of the write still run, so they could still change ${target}. ` +
           `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
           `If it existed before, its old content is in the backup /var/backups/ssh-secrets-mcp/${stamp}${target} ` +
           `or /var/backups/ssh-secrets-mcp/${stamp}-temporary-${id}${target}.`,
@@ -832,12 +832,72 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
       expect(textOf(result)).toBe(
         `ssh_put_sudo to example-host-5:${target} timed out after 4 s. ` +
-          `Not undone: a process of the write on the Host still ran 5 s after undoing killed it, so it could still change ${target}. ` +
+          `Not undone: the record of the write's process group on the Host is damaged, so undoing could not stop the write, and it could still change ${target}. ` +
           `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
           `If it existed before, its old content is in the backup /var/backups/ssh-secrets-mcp/${stamp}${target} ` +
           `or /var/backups/ssh-secrets-mcp/${stamp}-temporary-${id}${target}.`,
       );
       expect(textOf(await f.callTool("ssh_run", { host: "example-host-5", command: "true" }))).toBe("[exit 0]");
+      await eventuallyWithin(20_000, () => noScriptLeft());
+    }, 40_000);
+
+    test("when the tool call is aborted and undoing does not undo, ssh_put_sudo writes the Not undone text as one line to stderr", async () => {
+      const { f } = await connected();
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      slow(`sha256sum ${target}`);
+
+      const abort = new AbortController();
+      const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target }, abort.signal);
+      await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
+      const id = sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-put-'").trim().replace(/^ssh-secrets-mcp-put-/, "");
+      sshd.exec(`printf '1 %s\\n' "$(cut -d' ' -f22 /proc/1/stat)" > /tmp/ssh-secrets-mcp-put-${id}/group`);
+      abort.abort();
+      await expect(call).rejects.toThrow();
+
+      const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
+      await eventually(() =>
+        expect(f.warnings).toEqual([
+          `ssh-secrets-mcp: ssh_put_sudo to example-host-5:${target} was aborted. ` +
+            `Not undone: the record of the write's process group on the Host is damaged, so undoing could not stop the write, and it could still change ${target}. ` +
+            `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
+            `If it existed before, its old content is in the backup /var/backups/ssh-secrets-mcp/${stamp}${target} ` +
+            `or /var/backups/ssh-secrets-mcp/${stamp}-temporary-${id}${target}.`,
+        ]),
+      );
+      expect(remoteFile(target).contents).toBe("new\n");
+      await eventuallyWithin(20_000, () => noScriptLeft());
+    }, 40_000);
+
+    test("when the tool call is aborted after the leader of the script's process group ended while the group runs, ssh_put_sudo writes that Not undone text as one line to stderr", async () => {
+      const { f } = await connected();
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      slow(`sha256sum ${target}`);
+
+      const abort = new AbortController();
+      const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target }, abort.signal);
+      await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
+      const id = sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-put-'").trim().replace(/^ssh-secrets-mcp-put-/, "");
+      // The leader is the Login user's /bin/sh that started sudo; sudo and root's script go on without it.
+      sshd.exec("kill -KILL \"$(pgrep -o -u pwuser -f '^/bin/sh -c .*/usr/bin/sudo')\"");
+      abort.abort();
+      await expect(call).rejects.toThrow();
+
+      const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
+      await eventually(() =>
+        expect(f.warnings).toEqual([
+          `ssh-secrets-mcp: ssh_put_sudo to example-host-5:${target} was aborted. ` +
+            `Not undone: the process that started the write on the Host ended while other processes of the write still run, so they could still change ${target}. ` +
+            `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
+            `If it existed before, its old content is in the backup /var/backups/ssh-secrets-mcp/${stamp}${target} ` +
+            `or /var/backups/ssh-secrets-mcp/${stamp}-temporary-${id}${target}.`,
+        ]),
+      );
+      expect(remoteFile(target).contents).toBe("new\n");
+      expect(remoteFile(`/var/backups/ssh-secrets-mcp/${stamp}${target}`).contents).toBe("old\n");
       await eventuallyWithin(20_000, () => noScriptLeft());
     }, 40_000);
 
