@@ -4,7 +4,7 @@ A local **MCP server** that lets an agent run commands on remote **Hosts**, tran
 
 Terms in bold are defined in `GLOSSARY.md`. Decisions that are hard to reverse are recorded in `docs/adr/`.
 
-Status: implemented; version 1 runs on macOS. Two proposals are open (see "Proposed").
+Status: implemented; version 1 runs on macOS. Three proposals are open (see "Proposed").
 
 ## Design rule: API-agnostic
 
@@ -28,6 +28,7 @@ Status: implemented; version 1 runs on macOS. Two proposals are open (see "Propo
 - Each **Operator** installs the MCP server on their own machine. One **Operator** uses it from pi and Claude Code; the other **Operators** use it from Claude Code only.
 - pi and Claude Code use the same MCP server, not one extension per harness. See ADR 0005.
 - The other **Operators** run Linux and Windows, so they start using it in the next version (see "Linux and Windows" under "Proposed").
+- The intended **Hosts** run Linux or Windows. Version 1 supports Hosts that run Linux only; Hosts that run Windows are a proposal (see "Windows Hosts" under "Proposed").
 
 ### Process and lifetime
 
@@ -655,7 +656,7 @@ What the shipped settings (see "Harness setup") make the harness's tools and the
 - A long-running or central MCP server; an MCP server on the remote Hosts.
 - MCP elicitation.
 - Blocking the harness's tools from inside the MCP server.
-- Interactive commands (TTY), folder transfer, aliases not in the Allowlist, Windows Hosts.
+- Interactive commands (TTY), folder transfer, aliases not in the Allowlist.
 - Local machines other than macOS (see "Linux and Windows" under "Proposed").
 - Harnesses other than pi and Claude Code: the MCP server would run in them, but nothing would keep the harness's tools away from Credentials.
 - Running the MCP server as a separate OS user (may be revisited).
@@ -679,6 +680,16 @@ Local support for Claude Code on Linux and Windows, for the other **Operators**,
 - the folders searched for `pass` and `gpg`, and the GUI pinentry to require;
 - which Secrets store Operators on Windows have, since `pass` is rare there;
 - the harness setup, and its harness setup guarantees (see "Harness setup guarantees"), redone for each operating system.
+
+### Windows Hosts
+
+Hosts that run Windows are, with Hosts that run Linux, the intended **Hosts**. Version 1 supports Hosts that run Linux only. Support for Windows needs its own design.
+
+Open questions:
+
+- Which `sshd` and shell does a Windows Host run (OpenSSH for Windows, with `cmd.exe` or PowerShell), and how do `ssh_run` and `ssh_hosts` behave there?
+- How do the file transfer tools check and write a file on a Windows Host? Today they need GNU coreutils and `/proc` (see "Transferring files").
+- What takes the place of `sudo` for `ssh_run_sudo`, `ssh_get_sudo` and `ssh_put_sudo`, or are these tools refused on a Windows Host?
 
 ### KeePass as a second Secrets store
 
