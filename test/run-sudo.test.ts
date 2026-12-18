@@ -304,7 +304,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
      */
     const startFailingAfterRead = async (code: FailingCode) => {
       let runs = "";
-      const readDone = () => runs !== "" && spawnSync("/usr/bin/test", ["-e", runs]).status === 0;
+      const readDone = () => runs !== "" && spawnSync("test", ["-e", runs]).status === 0;
       const fileSystem = failingFileSystem((method, p) => (method === "access" && basename(p).startsWith("ctl-") && readDone() ? code : undefined));
       const { f, pass } = await start({ fileSystem });
       await connect(f);
