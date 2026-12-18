@@ -59,7 +59,7 @@ Host example-host-2
 | `keys` | No `pass` entry for the Host and its Login user, so no password is offered and the sudo tools fail. | Add the entry with the command `login_note` gives, `PASSWORD_STORE_DIR=<pass store> pass insert <alias>/<login-user>`, with the Login user's password as its first line. |
 | `keys then password` | Keys first, then the password from the `pass` entry. | Nothing to change. |
 
-If `pass_entry` is `ambiguous`, `pass_entries` lists the matching entries. Keep one of them, or `ssh_connect` and the sudo tools refuse the Host.
+If `pass_entry` is `ambiguous`, `pass_entries` lists the matching entries. Keep one of them, or the sudo tools refuse the Host, and so does `ssh_connect` unless the Host is key-only.
 
 ### `Keyword=value` lines
 
