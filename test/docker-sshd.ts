@@ -1,8 +1,9 @@
 /**
- * A throwaway sshd in Docker, for what the local test sshd cannot do: log in with a password. Uses the image
- * `ssh-secrets-mcp-test-sshd` (Debian sshd; `pwuser` with password `Pw-Test-123`, `keyuser` key-only, and `toor`,
- * user id 0 but not named root), started with `--rm` on a random 127.0.0.1 port. The client key logs in as
- * `keyuser`, `root` and `toor` (whose home is `/root`). The image is not built here: tests that need it are skipped without it.
+ * A throwaway sshd in Docker, for what the local test sshd cannot do: log in with a password or as root, and be a Linux
+ * Host on every machine. Uses the image `ssh-secrets-mcp-test-sshd` (Debian sshd; `pwuser` with password `Pw-Test-123`,
+ * `keyuser` key-only, and `toor`, user id 0 but not named root), started with `--rm` on a random 127.0.0.1 port. The
+ * client key logs in as `keyuser`, `root` and `toor` (whose home is `/root`). `pnpm test:image` builds the image from
+ * `test/docker/Dockerfile`; tests that need it are skipped without it.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -75,10 +76,6 @@ const runContainer = (dir: string): string => {
         name,
         "-p",
         "127.0.0.1::22",
-        "-v",
-        `${join(dir, "clientkey.pub")}:/home/keyuser/.ssh/authorized_keys:ro`,
-        "-v",
-        `${join(dir, "clientkey.pub")}:/root/.ssh/authorized_keys:ro`,
         DOCKER_IMAGE,
       ],
       { encoding: "utf8" },
@@ -92,11 +89,15 @@ const runContainer = (dir: string): string => {
   }
 };
 
+/** Installs the copied client key for `root` (and so `toor`) and `keyuser`, owned as sshd requires. */
+const AUTHORIZE_CLIENT_KEY =
+  "install -o root -g root -m 0644 /tmp/clientkey.pub /root/.ssh/authorized_keys && " +
+  "install -o keyuser -g keyuser -m 0644 /tmp/clientkey.pub /home/keyuser/.ssh/authorized_keys && rm /tmp/clientkey.pub";
+
 export async function startDockerSshd(): Promise<DockerSshd> {
   const dir = await mkdtemp("/tmp/sst-docker.");
   await chmod(dir, 0o700);
   execFileSync("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "clientkey")]);
-  await chmod(join(dir, "clientkey.pub"), 0o644);
   let id: string;
   try {
     id = runContainer(dir);
@@ -105,6 +106,8 @@ export async function startDockerSshd(): Promise<DockerSshd> {
     throw error;
   }
   try {
+    docker("cp", join(dir, "clientkey.pub"), `${id}:/tmp/clientkey.pub`);
+    docker("exec", id, "sh", "-c", AUTHORIZE_CLIENT_KEY);
     const port = Number(/:(\d+)\s*$/m.exec(docker("port", id, "22/tcp"))?.[1]);
     let ready = false;
     for (let i = 0; i < 100 && !ready; i++) {

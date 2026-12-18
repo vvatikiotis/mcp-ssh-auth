@@ -158,7 +158,6 @@
   },
   "test/transfer.test.ts": {
     "effecttsgo(global-timers)": 3,
-    "effecttsgo(node-builtin-import)": 2,
-    "typescript(no-non-null-assertion)": 3
+    "effecttsgo(node-builtin-import)": 2
   }
 }
