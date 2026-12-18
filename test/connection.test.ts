@@ -791,6 +791,20 @@ describe("ssh_run", () => {
     expect(textOf(result)).toBe("out\nerr\n[exit 3]");
   });
 
+  test("runs a command of any size around 8 KB exactly once, though macOS's ssh fails to start some of them", async () => {
+    const f = await start();
+    await connect(f);
+    const ran = join(f.dir, "ran");
+    const sizes = Array.from({ length: 51 }, (_, i) => 7990 + 4 * i);
+    const failed: string[] = [];
+    for (const size of sizes) {
+      const text = textOf(await run(f, `printf x >> ${ran}; : ${"x".repeat(size)}; echo ok`));
+      if (text !== "ok\n[exit 0]") failed.push(`${size}: ${text}`);
+    }
+    expect(failed).toEqual([]);
+    expect(await readFile(ran, "utf8")).toBe("x".repeat(sizes.length));
+  });
+
   test("output with no final newline still ends with [exit N] on its own line", async () => {
     const f = await start();
     await connect(f);
