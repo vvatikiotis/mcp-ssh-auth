@@ -27,7 +27,7 @@ Run them in this order: the setup, then the macOS checks (which show that the MC
 
 ### What you need
 
-- [ ] A Mac with Homebrew, Homebrew's GnuPG (`brew install gnupg pinentry-mac pinentry pass`), Node 22.18 or later, pnpm, Claude Code, and pi with the guardrails package (`pi install npm:@aliou/pi-guardrails`).
+- [ ] A Mac with Homebrew, Homebrew's GnuPG (`brew install gnupg pinentry-mac pinentry pass`), Node 22.18 or later, pnpm, Docker (Colima or Docker Desktop, for M1), Claude Code, and pi with the guardrails package (`pi install npm:@aliou/pi-guardrails`).
 - [ ] A Linux Host you can reach with GNU coreutils (`/usr/sbin/chroot` included, for `ssh_put_sudo`), a readable `/proc`, and Python 3. On it, two accounts:
   - `<pw-user>`: logs in with a password only (no `authorized_keys`), and has sudo with a password.
   - `<key-user>`: logs in with a key from this Mac only.
@@ -145,7 +145,8 @@ If Claude Code already has `ssh-secrets-mcp` registered with this clone's `src/m
 
 ### M1. The repository's checks
 
-- [ ] `pnpm test`, `pnpm typecheck`, `pnpm lint` and `pnpm docs:check` pass. Record any test that fails, with its output: the tests were written on Linux.
+- [ ] With Docker running, build the test image: `pnpm test:image`. Without it, the tests on the Docker sshd, a Linux Host (`ssh_put` on the Host, the sudo tools, password login and root login), are skipped, not failed.
+- [ ] `pnpm test`, `pnpm typecheck`, `pnpm lint` and `pnpm docs:check` pass. Record any test that fails, with its output: the tests were written on Linux. Record the skipped count too.
 
 ### M2. GUI pinentry
 

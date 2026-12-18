@@ -16,7 +16,8 @@
     "lint": "node scripts/lint.ts",
     "docs:check": "node scripts/docs-check.ts",
     "setup:claude-code": "node scripts/install-claude-code.ts",
-    "setup:pi": "node scripts/install-pi.ts"
+    "setup:pi": "node scripts/install-pi.ts",
+    "test:image": "docker build -t ssh-secrets-mcp-test-sshd test/docker"
   },
   "dependencies": {
     "@effect/platform-node": "4.2.1",

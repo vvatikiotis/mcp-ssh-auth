@@ -8,7 +8,7 @@
 - `docs/macos-checks.md`: the Operator's steps for the checks only a Mac can run, the release check and the macOS checks, with a results template. It restates rules of `SPEC.md` as steps; `SPEC.md` stays the authority on behavior. It is the authority on when the checks run, what blocks a release, and the record of past runs.
 - `harness/claude-code/README.md` and `harness/pi/README.md`: what the shipped settings of each harness set, and how to install them. They restate rules of `SPEC.md` ("Harness setup"); `SPEC.md` stays the authority.
 - `docs/adr/`: hard-to-reverse decisions, written to the ADR format of the user-level `domain-modeling` skill: a changed decision gets a new ADR, and the old one is deleted.
-- `CODING_STANDARDS.md`: how the code is written, with the worked testing examples in `docs/TESTING_STANDARDS.md`. Read both before changing code. The pre-commit hook runs `pnpm typecheck` and `pnpm lint`; run `pnpm test` yourself before committing a code change.
+- `CODING_STANDARDS.md`: how the code is written, with the worked testing examples in `docs/TESTING_STANDARDS.md`. Read both before changing code. The pre-commit hook runs `pnpm typecheck` and `pnpm lint`; run `pnpm test` yourself before committing a code change. On every machine, the tests on the Docker sshd, a Linux Host (`ssh_put` on the Host, the sudo tools, password login and root login), need Docker running and the image built with `pnpm test:image`, again after `test/docker/Dockerfile` changes; without them they are skipped, not failed.
 
 ## Reading `SPEC.md`
 
