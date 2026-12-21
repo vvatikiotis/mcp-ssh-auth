@@ -2,7 +2,7 @@
 
 ## Docs
 
-- `SPEC.md`: the authoritative behavior spec. Load the `behavior-specification` skill before editing it.
+- `SPEC.md`: the authoritative behavior spec. Load the `behavior-specification` skill before editing it. `SPEC.md` is frozen until #116 closes: record behaviour changes on #116.
 - `GLOSSARY.md`: domain terms and their definitions. Versions, support status and storage rules go in `SPEC.md`.
 - `Operator-Guide.md`: what the Operator sets up by hand (the home folder, `~/.ssh/config`), and what to do when the MCP server refuses a Host. It restates rules of `SPEC.md` for the Operator; `SPEC.md` stays the authority.
 - `docs/macos-checks.md`: the Operator's steps for the checks only a Mac can run, the release check and the macOS checks, with a results template. It restates rules of `SPEC.md` as steps; `SPEC.md` stays the authority on behavior. It is the authority on when the checks run, what blocks a release, and the record of past runs.
