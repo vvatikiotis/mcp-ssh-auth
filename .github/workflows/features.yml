@@ -18,7 +18,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Check for duplicate scenario IDs
         run: |
-          dups=$(grep -rho '@id-[a-z0-9-]*' features/ | sort | uniq -d)
+          dups=$( (grep -rho '@id-[a-z0-9-]*' features/ || true) | sort | uniq -d)
           if [ -n "$dups" ]; then echo "Duplicate scenario IDs:"; echo "$dups"; exit 1; fi
       - name: Run the scenarios
         run: pnpm test:features
