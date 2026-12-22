@@ -1,0 +1,24 @@
+name: Features
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check for duplicate scenario IDs
+        run: |
+          dups=$(grep -rho '@id-[a-z0-9-]*' features/ | sort | uniq -d)
+          if [ -n "$dups" ]; then echo "Duplicate scenario IDs:"; echo "$dups"; exit 1; fi
+      - name: Run the scenarios
+        run: pnpm test:features
