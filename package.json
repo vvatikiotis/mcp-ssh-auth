@@ -11,7 +11,8 @@
   "scripts": {
     "prepare": "git config core.hooksPath scripts/git-hooks && effect-tsgo patch --typescript --skip-missing --log-level warn",
     "start": "node src/main.ts",
-    "test": "vitest run",
+    "test": "FEATURES_SKIP_TAGS=@approved,@proposed vitest run",
+    "test:features": "FEATURES_SKIP_TAGS=@approved,@proposed vitest run --project features --passWithNoTests",
     "typecheck": "effect-tsgo tsc --noEmit",
     "lint": "node scripts/lint.ts",
     "docs:check": "node scripts/docs-check.ts",
@@ -31,6 +32,7 @@
     "@types/node": "^24.19.5",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
+    "quickpickle": "1.11.2",
     "typescript": "^7.0.2",
     "vitest": "5.1.2"
   }

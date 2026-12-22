@@ -66,7 +66,8 @@
       "files": [
         "src/main.ts",
         "scripts/install-claude-code.ts",
-        "scripts/install-pi.ts"
+        "scripts/install-pi.ts",
+        "vitest.config.ts"
       ],
       "rules": {
         "effecttsgo/process-env": "off"
