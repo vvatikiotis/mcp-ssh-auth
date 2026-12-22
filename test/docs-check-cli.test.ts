@@ -30,11 +30,12 @@ test("prints one line per finding, with file, line and reason, and exits non-zer
   await writeFile(join(root, "SPEC.md"), "# Spec\n\nA **Host** (see \"Nowhere\").\n");
   await writeFile(join(root, "Operator-Guide.md"), "# Operator guide\n\nAsk the daemon.\n");
   await writeFile(join(root, "CODING_STANDARDS.md"), "# Coding standards\n\nA **rule**.\n");
+  await writeFile(join(root, "IMPLEMENTATION_STANDARDS.md"), "# Implementation standards\n\nAsk the daemon.\n");
   await writeFile(join(root, "docs", "TESTING_STANDARDS.md"), "# Testing standards\n\nAsk the daemon.\n");
   await writeFile(join(root, "harness", "claude-code", "README.md"), "# Claude Code\n\nAsk the daemon.\n");
   await writeFile(join(root, "harness", "pi", "README.md"), "# pi\n\nA **rule**.\n");
   await writeFile(join(root, "docs", "adr", "0001-x.md"), "# X\n\nThe server is **local**.\n");
-  // Not a checked doc: only SPEC.md, GLOSSARY.md, AGENTS.md, Operator-Guide.md, the two standards files, the two
+  // Not a checked doc: only SPEC.md, GLOSSARY.md, AGENTS.md, Operator-Guide.md, the three standards files, the two
   // harness READMEs and docs/adr/ are.
   await writeFile(join(root, "docs", "agents", "notes.md"), "The server.\n");
   const result = run();
@@ -42,6 +43,7 @@ test("prints one line per finding, with file, line and reason, and exits non-zer
     `SPEC.md:3: section "Nowhere" does not exist`,
     `Operator-Guide.md:3: banned phrase "daemon": say "MCP server"`,
     `CODING_STANDARDS.md:3: bold "rule" is not a GLOSSARY.md term`,
+    `IMPLEMENTATION_STANDARDS.md:3: banned phrase "daemon": say "MCP server"`,
     `docs/TESTING_STANDARDS.md:3: banned phrase "daemon": say "MCP server"`,
     `harness/claude-code/README.md:3: banned phrase "daemon": say "MCP server"`,
     `harness/pi/README.md:3: bold "rule" is not a GLOSSARY.md term`,

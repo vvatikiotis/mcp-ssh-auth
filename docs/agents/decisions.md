@@ -1,6 +1,6 @@
 # Decisions to confirm
 
-A decision to confirm is any choice an agent made that `SPEC.md`, `GLOSSARY.md` and `docs/adr/` do not back (a limit, a default, an error message, a check beyond the spec), and any edit to those docs, `Operator-Guide.md`, `CODING_STANDARDS.md` or `docs/TESTING_STANDARDS.md` that the Operator has not approved.
+A decision to confirm is any choice an agent made that `SPEC.md`, `GLOSSARY.md` and `docs/adr/` do not back (a limit, a default, an error message, a check beyond the spec), and any edit to those docs, `Operator-Guide.md`, `CODING_STANDARDS.md`, `IMPLEMENTATION_STANDARDS.md` or `docs/TESTING_STANDARDS.md` that the Operator has not approved.
 
 ## Recording
 
