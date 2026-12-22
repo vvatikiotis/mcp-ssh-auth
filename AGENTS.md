@@ -44,14 +44,14 @@ Issues live in GitHub Issues on `vvatikiotis/mcp-ssh-auth`, managed with the `gh
 
 ### Triage labels
 
-The five default labels, each named after its role: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix`. See `docs/agents/triage-labels.md`.
+The default labels, each named after its role. See `docs/agents/triage-labels.md`.
 
 ### Spec
 
 The spec is the Gherkin scenarios in `features/`. Untagged scenarios must pass. `@approved` (agreed, not passing yet) and `@proposed` (not agreed yet) are skipped in CI.
 
 - Run the scenarios as CI does: `pnpm test:features`
-- Run one scenario by ID, skipped tags included: `pnpm vitest run --project features -t '@id-<area>-<slug>'`
+- Run one scenario by ID, skipped tags included: `pnpm vitest run --project features -t '@id-<area>-<slug>[ )]'`
 
 ### Domain docs
 
