@@ -19,6 +19,10 @@ jobs:
       - name: Check for duplicate scenario IDs
         run: |
           dups=$( (grep -rho '@id-[a-z0-9-]*' features/ || true) | sort | uniq -d)
-          if [ -n "$dups" ]; then echo "Duplicate scenario IDs:"; echo "$dups"; exit 1; fi
+          if [ -n "$dups" ]; then
+            echo "Duplicate scenario IDs. A reference written with @ also counts: write it in backticks."
+            for id in $dups; do grep -rnE -- "${id}([^a-z0-9-]|\$)" features/; done
+            exit 1
+          fi
       - name: Run the scenarios
         run: pnpm test:features
