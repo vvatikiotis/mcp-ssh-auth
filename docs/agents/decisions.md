@@ -1,6 +1,6 @@
 # Decisions to confirm
 
-A decision to confirm is any choice an agent made that `SPEC.md`, `GLOSSARY.md` and `docs/adr/` do not back (a limit, a default, an error message, a check beyond the spec), and any edit to those docs, `Operator-Guide.md`, `CODING_STANDARDS.md`, `IMPLEMENTATION_STANDARDS.md` or `docs/TESTING_STANDARDS.md` that the Operator has not approved.
+A decision to confirm is any choice an agent made that `features/`, `GLOSSARY.md` and `docs/adr/` do not back (a limit, a default, an error message, a check beyond the spec), and any edit to those docs, `Operator-Guide.md`, `CODING_STANDARDS.md`, `IMPLEMENTATION_STANDARDS.md` or `docs/TESTING_STANDARDS.md` that the Operator has not approved.
 
 ## Recording
 
@@ -14,6 +14,6 @@ A decision to confirm is any choice an agent made that `SPEC.md`, `GLOSSARY.md` 
 
 - The PR body has `Closes #<n>` for each ticket it finishes. Tickets close when the Operator merges the PR. Agents close no ticket themselves; the one exception is a wayfinding ticket whose answer needs no decision from the Operator (see **Resolve** in `docs/agents/issue-tracker.md`).
 - The Operator rules on each item in the PR. Before the merge, on the same branch:
-  - Accepted: write it into `SPEC.md` with the `behavior-specification` skill loaded, or into a new ADR if it is hard to reverse. Mark the item accepted, with that commit.
+  - Accepted: write it into `features/` with the `behavior-specification` skill loaded. If it is hard to reverse, the Operator runs `/grill-with-docs`, which writes the ADR. Mark the item accepted, with that commit.
   - Rejected: revert or change the code as the Operator says, or open a ticket for it. Mark the item rejected.
 - The PR is ready to merge when every item is marked.

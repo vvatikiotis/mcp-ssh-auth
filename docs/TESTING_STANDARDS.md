@@ -6,7 +6,7 @@ The worked examples behind the testing rules in [`CODING_STANDARDS.md`](../CODIN
 
 The rule: a test must be able to fail for a plausible real bug in behaviour an agent, the Operator or a caller observes.
 
-Worth a test: the rules of `SPEC.md`; parsers (the config file, `ssh -G` output, API paths); every refusal and every withheld result; regressions for a real past bug (a test from a `fix:` commit stays); guard and convention tests such as `test/docs-check.test.ts` and `test/lint-baseline.test.ts`.
+Worth a test: the rules of `features/`; parsers (the config file, `ssh -G` output, API paths); every refusal and every withheld result; regressions for a real past bug (a test from a `fix:` commit stays); guard and convention tests such as `test/docs-check.test.ts` and `test/lint-baseline.test.ts`.
 
 Not worth a test:
 

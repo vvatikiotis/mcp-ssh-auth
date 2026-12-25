@@ -1,16 +1,16 @@
 # Claude Code setup
 
-`settings.json` here is the shipped Claude Code setup (SPEC.md, "Harness setup" and "Tools and default approvals"). It goes in the Operator's user-level `~/.claude/settings.json`, never in a project's `.claude/`, so it applies in every working directory.
+`settings.json` here is the shipped Claude Code setup (`features/harness-setup.feature` and `features/tools.feature`). It goes in the Operator's user-level `~/.claude/settings.json`, never in a project's `.claude/`, so it applies in every working directory.
 
 What it sets:
 
-- `permissions.allow` / `permissions.ask`: one rule for each of the MCP server's tools, `mcp__ssh-secrets-mcp__<tool>`, as in the approvals table. The `ask` rules prompt on every call, even if an `allow` rule is saved later in any settings file.
+- `permissions.allow` / `permissions.ask`: one rule for each of the MCP server's tools, `mcp__ssh-secrets-mcp__<tool>`, as in the approvals table (`id-tools-list` in `features/tools.feature`). The `ask` rules prompt on every call, even if an `allow` rule is saved later in any settings file.
 - `sandbox.enabled`: Bash commands run in the sandbox.
 - `sandbox.allowUnsandboxedCommands: false`: a Bash command can never run outside the sandbox.
 - `sandbox.failIfUnavailable: true`: Bash fails rather than running without the sandbox when it cannot start.
 - `sandbox.filesystem.denyRead` on `~/.password-store`, `~/.gnupg` and all of `~/.ssh`; `Read` and `Edit` deny rules on the same places, which Claude Code also applies to file paths in Bash commands. Nothing under `~/.ssh`, `~/.ssh/config` included, reaches the agent; it learns the Hosts from `ssh_hosts`.
 - `sandbox.filesystem.denyWrite` and `Edit` deny rules on `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`.
-- No rule on `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path`: keeping the OS and its programs safe, `pass` and `gpg` included, is up to you (SPEC.md, "Threat model").
+- No rule on `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path`: keeping the OS and its programs safe, `pass` and `gpg` included, is up to you (ADR 0007).
 - `Edit` deny rules on the control socket folder, `/tmp/ssh-secrets-mcp-*` and macOS's `/private/tmp/ssh-secrets-mcp-*`, so the file tools cannot add a program to the private folder of `gpg` links there. Its name holds the uid, so the installer adds your own folder, in both spellings, to `sandbox.filesystem.denyWrite`.
 - No `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`: Unix sockets stay blocked, so the harness's tools cannot reach the MCP server's control sockets.
 
@@ -38,4 +38,4 @@ Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP se
 
 Run the installer again after changing `pass_store`. It only adds rules: remove a rule for an old path from `~/.claude/settings.json` yourself. Settings from an earlier version also lock `/opt/homebrew`, `/usr/local` and the folders of `pass_path` and `gpg_path`: to unlock them, remove `Edit(//opt/homebrew/**)`, `Edit(//usr/local/**)` and the `Edit` rules for those folders from `permissions.deny`, and the same folders from `sandbox.filesystem.denyWrite`.
 
-What these settings guarantee is in SPEC.md ("Harness setup guarantees"). The release check in `docs/macos-checks.md` tries it on macOS. It runs again, in both harnesses, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`, and any file they import), before the next release; `docs/macos-checks.md` has the steps and the rules for when it runs.
+What these settings guarantee is in `features/harness-guarantees.feature`. The release check in `docs/macos-checks.md` tries it on macOS. It runs again, in both harnesses, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`, and any file they import), before the next release; `docs/macos-checks.md` has the steps and the rules for when it runs.

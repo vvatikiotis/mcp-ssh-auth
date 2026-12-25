@@ -1,6 +1,6 @@
 # pi setup
 
-The shipped pi setup (SPEC.md, "Harness setup" and "Tools and default approvals"). It goes in the Operator's user-level pi folder `~/.pi/agent/extensions/`, never in a project's `.pi/`, so it applies in every working directory.
+The shipped pi setup (`features/harness-setup.feature` and `features/tools.feature`). It goes in the Operator's user-level pi folder `~/.pi/agent/extensions/`, never in a project's `.pi/`, so it applies in every working directory.
 
 ## What it sets
 
@@ -26,7 +26,7 @@ The `pass` pattern treats a backtick, `;`, `&` or `|` before the word `pass` as 
 
 Known gap: guardrails matches text. A script assembled at run time can still ask gpg-agent to decrypt.
 
-Nothing locks `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path`: keeping the OS and its programs safe, `pass` and `gpg` included, is up to you (SPEC.md, "Threat model"). Running the installer again drops the rules for them that an earlier version installed.
+Nothing locks `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path`: keeping the OS and its programs safe, `pass` and `gpg` included, is up to you (ADR 0007). Running the installer again drops the rules for them that an earlier version installed.
 
 ## Install
 
@@ -58,4 +58,4 @@ Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP se
 
 Run the installer again after changing `pass_store`: it replaces the rule for the old path.
 
-What this setup guarantees is in SPEC.md ("Harness setup guarantees"). The release check in `docs/macos-checks.md` tries it on macOS. It runs again, in both harnesses, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`, and any file they import), before the next release; `docs/macos-checks.md` has the steps and the rules for when it runs.
+What this setup guarantees is in `features/harness-guarantees.feature`. The release check in `docs/macos-checks.md` tries it on macOS. It runs again, in both harnesses, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`, and any file they import), before the next release; `docs/macos-checks.md` has the steps and the rules for when it runs.
