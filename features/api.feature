@@ -6,6 +6,13 @@ Feature: Calling a REST API
 
   Without an open Connection to the profile's Host, `id-tools-no-connection` applies.
 
+  Design rule: API-agnostic.
+
+  - The MCP server has no code, tools or rules for a specific product: no Keycloak tools, only `api_get` and `api_write`.
+  - Every authentication method is a generic scheme that the API profile configures (bearer token, a token in a named header, basic auth, OAuth2 grants), never one vendor's scheme.
+  - Everything specific to one API (base URL, token path, client id, header name, user name, blocked paths) is in its API profile in the config file.
+  - More APIs are expected soon, so the profile's `auth.type` names the method and new methods are new types.
+
   @id-api-profile-unknown @approved
   Scenario: A `profile` that is not in the config file
     Given `profile` is not in the config file
@@ -51,6 +58,8 @@ Feature: Calling a REST API
 
   @id-api-new-forward-socket-unchecked @approved
   Scenario: The socket of a new forward cannot be checked
+    Known limit: the master keeps the forward until it exits.
+
     Given `ssh -O forward` succeeded
     When the new forward socket exists but cannot be checked
     Then the call fails, nothing is sent, the MCP server removes the socket file, and the forward does not count as open
@@ -146,6 +155,8 @@ Feature: Calling a REST API
   Scenario: `bearer` authentication
     The supported authentication of version 1 has one `auth.type` per way of sending the Credential: `id-api-auth-bearer`, `id-api-auth-header`, `id-api-auth-basic` and `id-api-auth-client-credentials`.
 
+    Other authentication methods (the `password` grant, refresh tokens, session cookies) are added only when an API needs them.
+
     Given a `bearer` profile
     Then the entry holds the Credential, sent as `Authorization: Bearer <Credential>`
 
@@ -198,6 +209,8 @@ Feature: Calling a REST API
 
   @id-api-token-client-secret-basic @approved
   Scenario: The client authenticates with `client_secret_basic`
+    `client_secret_post` is added only when an API's provider needs it.
+
     Given a `client_credentials` profile needs an Access token
     Then the client authenticates with `client_secret_basic` only: `Authorization: Basic base64(urlencode(client_id):urlencode(secret))`, as RFC 6749 section 2.3.1 requires
 
@@ -425,6 +438,8 @@ Feature: Calling a REST API
 
     @id-api-response-headers @approved
     Scenario: Response headers never reach the agent
+      Known limits: after a `201` or a `3xx` the agent does not see `Location`, and it does not see paging headers such as `Link`. Specific headers are returned only when an API needs them.
+
       Given an API response
       Then its headers never reach the agent
 

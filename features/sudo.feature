@@ -6,6 +6,8 @@ Feature: Running commands with sudo
 
   Without an open Connection, `id-tools-no-connection` applies.
 
+  Known limit: a Misled agent that changed the Login user's shell files with `ssh_run` can make approving sudo reveal the password. `NOPASSWD`, or a password used only on that Host, is the real fix.
+
   @id-sudo-limits-as-run @approved
   Scenario: Result, timeout and output limits as for `ssh_run`
     Given `ssh_run_sudo` runs a command

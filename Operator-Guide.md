@@ -136,3 +136,7 @@ A tool call fails with "Cannot tell whether the Connection to '<host>' …", or 
 3. Retry the call. Once the check passes, the Connection works again; close it with `ssh_close` if it is no longer needed.
 
 If the check still fails, restart the harness. The master closes at its 30-minute idle limit at the latest.
+
+## ssh-pass
+
+The MCP server will replace the pi extension `ssh-pass` (`~/.pi/agent/extensions/ssh-pass`) once the MCP server is stable; the MCP server works in pi and Claude Code. Until it is stable, keep using ssh-pass in pi, but never in the same pi session as the MCP server.

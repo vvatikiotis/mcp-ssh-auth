@@ -6,6 +6,8 @@ Feature: Transferring files
 
   Without an open Connection, `id-tools-no-connection` applies.
 
+  Out of scope: folder transfer.
+
   @id-transfer-regular-files-only @approved
   Scenario: Single regular files only
     Given a file transfer
@@ -49,6 +51,8 @@ Feature: Transferring files
 
   @id-transfer-linux-host @approved
   Scenario: Transfers need a Linux Host
+    Known limit: on any other Host, transfers fail.
+
     Given a file transfer
     Then it needs a Linux Host with GNU coreutils (`sha256sum`, `readlink -f`, `stat -c`; for `ssh_put_sudo`, `chroot --userspec` at `/usr/sbin/chroot`) and a readable `/proc`
     And on a Host whose `stat` takes neither `-c` (GNU) nor `-f` (BSD), `ssh_put` to `/srv/app.conf` on example-host-2 fails before writing, with:
@@ -131,6 +135,8 @@ Feature: Transferring files
   Scenario: The script's first step
     The upload step of `ssh_put_sudo` is not covered: it runs as the Login user, and its `cat` ends by itself when the ssh client ends.
 
+    Known limit: a stall before root's script starts (inside sudo) is not stopped.
+
     Given the Host's script of `ssh_put` or `ssh_put_sudo` starts
     Then it creates its private work folder and records its process group as its first step, before the checks of the remote path, so undoing can stop it at any point
     And so "Cannot create the private temporary folder <work folder> on the Host." and the `/proc` error of `id-transfer-proc-unreadable` come before the error on `stat`, and before every refusal of the remote path
@@ -204,6 +210,8 @@ Feature: Transferring files
 
   @id-transfer-script-signals @approved
   Scenario: The signals the Host's script handles
+    Known limit: the script sees that the Connection vanished only when it next prints a line, at the latest once the file is written and checked; until then it keeps writing. A Connection lost without the Host seeing it (no TCP close), or a script killed with SIGKILL, leaves the file and the copies on the Host as they are.
+
     Given the Host's script that writes the file (all of `ssh_put`; the write step of `ssh_put_sudo`)
     Then it ignores SIGPIPE
     And it exits on SIGHUP, SIGINT and SIGTERM, and when it cannot print a line of output, as after the Connection vanished
@@ -406,6 +414,10 @@ Feature: Transferring files
   Scenario: The upload step ends before it names its folder, or the upload is changed
     The MCP server cannot see that removal, nor the one by the Login user's `/bin/sh` after the write step.
 
+    Known limit: a Connection lost without the Host seeing it (no TCP close) keeps the folder until sshd ends the session after its own timeout.
+
+    Known limit: a Connection that vanishes between the two steps leaves the folder with a full copy of the file.
+
     Given the upload step of `ssh_put_sudo` ends before it gives the MCP server the folder's name (the Connection vanished, or the call timed out or was aborted), or the uploaded file's SHA-256 differs from the local file's
     Then the Host's script removes the folder itself, when sshd ends the session
     And the sentence "A copy of the file may be left on the Host, …" stays
@@ -467,6 +479,8 @@ Feature: Transferring files
 
   @id-transfer-backup-never-replaced @approved
   Scenario: A backup in the Connection's folder is never replaced
+    Known limit: the MCP server does not record an aborted upload. When an aborted upload of `ssh_put` or `ssh_put_sudo` kept a backup of the file, and the other tool then uploads the file on that Connection, it looks for the first backup only in its own `<root>`, and keeps a second backup there.
+
     Given a backup of the file is already in the Connection's folder (an aborted upload made it)
     Then it counts as the first backup
     And it is never replaced

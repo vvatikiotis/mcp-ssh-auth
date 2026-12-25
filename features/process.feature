@@ -6,6 +6,8 @@ Feature: Process and lifetime
 
   See ADR 0002.
 
+  Version 1 runs on macOS only.
+
   @id-process-local-stdio @approved
   Scenario: The MCP server runs locally over stdio
     Given a harness starts the MCP server
@@ -131,6 +133,8 @@ Feature: Process and lifetime
 
   @id-process-clean-up-ended @approved
   Scenario: The next MCP server process closes the Connections of an ended one
+    Known limit: until an MCP server process next starts, or until the 30-minute idle limit (see `id-connect-idle-close`), the Connections of a killed process stay open.
+
     Given an MCP server process ended without closing its Connections (it was killed with `SIGKILL`, or crashed)
     When an MCP server process next starts
     Then it closes those Connections and removes their sockets

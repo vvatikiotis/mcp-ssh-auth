@@ -6,6 +6,8 @@ Feature: Listing Hosts
 
   @id-hosts-entry-per-alias @approved
   Scenario: One entry per Allowlist alias
+    Known limit: when a Connection's ssh master process alone was killed, `ssh_hosts` reports the Connection open until the next call on that Host finds it gone. Checking sooner would mean contacting the master, which restarts its idle time.
+
     When `ssh_hosts` is called
     Then it returns one entry per Allowlist alias, with the values `ssh -G` reports: the Login user, `address` as `hostname:port`, and `via` (the `ProxyJump` or `ProxyCommand`, absent when unset or `none`)
     And each entry says whether sudo is allowed (from the Allowlist), the login method, and whether a Connection is open

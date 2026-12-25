@@ -195,6 +195,8 @@ Feature: Config file
   Scenario: An API profile entry
     An API profile entry holds the Host it is reached from, the base URL as seen from that Host, the authentication method, the `pass` entry of its Credential, a list of blocked paths (`deny_paths`, required), and for `https` only an optional `ca_file` (see `features/api.feature`).
 
+    A token endpoint on another Host or URL is not supported until an API needs it.
+
     Given the config file holds:
       """yaml
       api:
