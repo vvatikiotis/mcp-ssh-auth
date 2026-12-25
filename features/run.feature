@@ -6,6 +6,8 @@ Feature: Running commands
 
   Without an open Connection, `id-tools-no-connection` applies.
 
+  Out of scope: interactive commands (TTY).
+
   @id-run-dash-command @approved
   Scenario: A command starting with `-`
     Given a command starting with `-`

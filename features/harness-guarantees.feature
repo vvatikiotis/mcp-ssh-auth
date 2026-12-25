@@ -22,7 +22,7 @@ Feature: Harness setup guarantees
 
     @id-harness-guarantees-pi-decrypt @approved
     Scenario: pi: decrypting a `pass` entry with the `bash` tool
-      Only guardrails' text rules stop them: see the known gap in pi.
+      Only guardrails' text rules stop them: see the known gap in pi in `id-harness-setup-pi-auto-deny`.
 
       Given a pi session
       When the agent runs `pass show` on a `pass` entry, or `gpg -d` on its file, with the `bash` tool
@@ -46,7 +46,7 @@ Feature: Harness setup guarantees
 
     @id-harness-guarantees-write-control-socket-folder @approved
     Scenario: Writing a file in the control socket folder
-      In Claude Code the agent therefore cannot change the links `pass` runs `gpg` through. In pi only guardrails' `readOnly` rules stop it: see the known gap in pi.
+      In Claude Code the agent therefore cannot change the links `pass` runs `gpg` through. In pi only guardrails' `readOnly` rules stop it: see the known gap in pi in `id-harness-setup-pi-auto-deny`.
 
       Given a Claude Code or pi session
       When the agent writes a file in the control socket folder, or in the private folder of `gpg` links in its subfolder (see `id-credentials-private-gpg-folder`), from the shell or with the harness's file tools (Claude Code's Write tool, pi's `write` tool), the file tools also by its `/private/tmp` path

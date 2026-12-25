@@ -8,6 +8,8 @@ Feature: Connecting
 
   A root Login user is one named `root`, or one whose user id is 0.
 
+  Known limit: on a Connection with a root Login user, `ssh_run` runs as root without a prompt, and in pi the Operator can allow `ssh_put` and `ssh_get` for the session.
+
   Every scenario from `id-connect-not-allowlisted` on applies to both tools; in them, "`ssh_connect`" means either.
 
   @id-connect-root-check @approved

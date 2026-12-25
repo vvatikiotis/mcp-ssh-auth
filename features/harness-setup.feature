@@ -6,6 +6,8 @@ Feature: Harness setup
 
   The project ships settings for both harnesses; installing them is part of installing the MCP server.
 
+  Out of scope: harnesses other than pi and Claude Code. The MCP server would run in them, but nothing would keep the harness's tools away from Credentials.
+
   The shipped settings keep the harness's tools away from Credentials, private SSH keys and the MCP server's sockets: the scenarios from `id-harness-setup-claude-code-sandbox` to `id-harness-setup-pi-dir-env`.
 
   @id-harness-setup-user-level @approved
@@ -203,6 +205,8 @@ Feature: Harness setup
 
   @id-harness-setup-pi-auto-deny @approved
   Scenario: pi: the auto-deny patterns
+    Known gap in pi: guardrails matches text, so a script assembled at run time can still ask gpg-agent to decrypt. Running the MCP server as a separate OS user would close it; deferred.
+
     Given the shipped settings for pi are installed
     Then bash commands that run `pass`, decrypt with `gpg`, or whose text matches the regex `ssh-secrets-mcp-[0-9]` are denied automatically (the control socket folder `/tmp/ssh-secrets-mcp-<uid>`; unanchored, so it also matches the macOS `/private/tmp` path, but not `~/.ssh-secrets-mcp-backups`)
 
@@ -254,6 +258,8 @@ Feature: Harness setup
 
   @id-harness-setup-pi-own-files-read-only @approved
   Scenario: pi: its extensions and settings are read-only for pi's tools
+    Known side effects: in a pi session started inside one of these folders, bash commands naming files there are refused; in a pi session started in the home folder, all of `~/.pi` is a `.pi` folder under the working directory, so pi's tools cannot change any of it (pi itself still writes its sessions).
+
     Given the shipped settings for pi are installed
     Then `~/.pi/agent/extensions/` (this project's approval extension and `guardrails.json`), `~/.pi/agent/settings.json`, `~/.pi/agent/mcp.json` (where the MCP server is registered) and every `.pi/` folder under the working directory are read-only for pi's tools (guardrails `readOnly` rules)
     And so the agent cannot switch off the approval prompts or the rules, or override a rule by its id from a project's `.pi/extensions/guardrails.json`
