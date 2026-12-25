@@ -1,7 +1,8 @@
 /**
- * Docs drift check: flags wording in SPEC.md, GLOSSARY.md, AGENTS.md, Operator-Guide.md, CODING_STANDARDS.md,
+ * Docs drift check: flags wording in features/, GLOSSARY.md, AGENTS.md, Operator-Guide.md, CODING_STANDARDS.md,
  * IMPLEMENTATION_STANDARDS.md, docs/TESTING_STANDARDS.md, harness/claude-code/README.md, harness/pi/README.md and
- * docs/adr/ that breaks the rules in AGENTS.md ("Writing the docs").
+ * docs/adr/ that breaks the rules in AGENTS.md ("Writing the docs"). In those and in docs/macos-checks.md, it also
+ * flags a scenario ID or feature file that does not exist.
  *
  * Usage: node scripts/docs-check.ts [repo root]. Prints `file:line: reason` per finding; exits 1 if any.
  */
@@ -93,8 +94,6 @@ function proseLines(text: string): ProseLine[] {
   return lines;
 }
 
-const keywords = ["Given", "When", "Then", "And"];
-
 /** The terms GLOSSARY.md defines: each definition starts with a line `**Term**:`. */
 function glossaryTerms(docs: ReadonlyArray<Doc>): Set<string> {
   const glossary = docs.find((doc) => doc.path === "GLOSSARY.md");
@@ -144,15 +143,49 @@ function checkLink(doc: Doc, target: string, byPath: ReadonlyMap<string, Doc>): 
  */
 const sectionReference = /\b(?:see|in|under|of|to) ((?:"[^"]+"(?:,? (?:and|or) |, )?)+)/gi;
 
+const isFeature = (doc: Doc) => doc.path.startsWith("features/");
+
+/** Holds commands and results, not prose under the wording rules: only the names in it are checked. */
+const MACOS_CHECKS = "docs/macos-checks.md";
+
+/** The scenario IDs and feature files that a doc names in code spans, such as `id-run-output` and `run.feature`. */
+function checkNames(docs: ReadonlyArray<Doc>): Finding[] {
+  const features = docs.filter(isFeature);
+  const ids = new Set(features.flatMap((doc) => [...doc.text.matchAll(/@(id-[a-z0-9-]+)/g)].map((match) => match[1])));
+  const files = new Set(features.map((doc) => doc.path));
+  return docs.flatMap((doc) =>
+    proseLines(doc.text).flatMap(({ line, raw }) =>
+      [...raw.matchAll(/(`+)([^`]*?)\1/g)].flatMap(([, , span = ""]) => {
+        if (/^id-[a-z0-9-]+$/.test(span) && !ids.has(span)) {
+          return [{ file: doc.path, line, reason: `scenario \`${span}\` does not exist` }];
+        }
+        const file = /^(?:features\/)?([a-z0-9-]+\.feature)$/.exec(span)?.[1];
+        if (file !== undefined && !files.has(`features/${file}`)) {
+          return [{ file: doc.path, line, reason: `feature file \`${span}\` does not exist` }];
+        }
+        return [];
+      }),
+    ),
+  );
+}
+
 export function checkDocs(docs: ReadonlyArray<Doc>): Finding[] {
+  const order = new Map(docs.map((doc, index) => [doc.path, index]));
+  const position = (finding: Finding) => order.get(finding.file) ?? 0;
+  return [...checkWording(docs.filter((doc) => doc.path !== MACOS_CHECKS)), ...checkNames(docs)].sort(
+    (a, b) => position(a) - position(b) || a.line - b.line,
+  );
+}
+
+function checkWording(docs: ReadonlyArray<Doc>): Finding[] {
   const findings: Finding[] = [];
   const sections = new Set(docs.flatMap(headings));
-  const allowedBold = new Set([...glossaryTerms(docs), ...keywords]);
+  const allowedBold = glossaryTerms(docs);
   const byPath = new Map(docs.map((doc) => [doc.path, doc]));
   for (const doc of docs) {
     for (const { line, text } of proseLines(doc.text)) {
-      // A glossary _Avoid_ line lists the banned words on purpose.
-      if (text.startsWith("_Avoid_:")) continue;
+      // A glossary _Avoid_ line lists the banned words on purpose; a tag line of a feature file holds IDs, not prose.
+      if (text.startsWith("_Avoid_:") || (isFeature(doc) && /^\s*@/.test(text))) continue;
       for (const banned of bannedPhrases) {
         for (const _ of text.matchAll(phrasePattern(banned))) {
           findings.push({ file: doc.path, line, reason: `banned phrase "${banned.phrase}": say ${banned.instead}` });
@@ -167,9 +200,9 @@ export function checkDocs(docs: ReadonlyArray<Doc>): Finding[] {
         const reason = checkLink(doc, target, byPath);
         if (reason !== undefined) findings.push({ file: doc.path, line, reason });
       }
-      // SPEC.md states behavior and its status only; when something happened lives in issues, PRs and commits.
-      for (const [date] of doc.path === "SPEC.md" ? text.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g) : []) {
-        findings.push({ file: doc.path, line, reason: `date "${date}": SPEC.md states behavior, not when something happened` });
+      // features/ states behavior and its status only; when something happened lives in issues, PRs and commits.
+      for (const [date] of isFeature(doc) ? text.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g) : []) {
+        findings.push({ file: doc.path, line, reason: `date "${date}": features/ states behavior, not when something happened` });
       }
       for (const [, run = ""] of text.matchAll(sectionReference)) {
         for (const [, section = ""] of run.matchAll(/"([^"]+)"/g)) {
@@ -182,23 +215,28 @@ export function checkDocs(docs: ReadonlyArray<Doc>): Finding[] {
 }
 
 /**
- * The checked docs under `root`: SPEC.md, GLOSSARY.md, AGENTS.md, Operator-Guide.md, CODING_STANDARDS.md,
- * IMPLEMENTATION_STANDARDS.md, docs/TESTING_STANDARDS.md, harness/claude-code/README.md, harness/pi/README.md and
- * docs/adr/*.md, whichever exist.
+ * The checked docs under `root`: features/*.feature, GLOSSARY.md, AGENTS.md, Operator-Guide.md, CODING_STANDARDS.md,
+ * IMPLEMENTATION_STANDARDS.md, docs/TESTING_STANDARDS.md, docs/macos-checks.md, harness/claude-code/README.md,
+ * harness/pi/README.md and docs/adr/*.md, whichever exist.
  */
 export async function readDocs(root: string): Promise<Doc[]> {
-  const adrs = await readdir(join(root, "docs", "adr")).catch(() => []);
+  const filesIn = async (folder: string, extension: string) =>
+    (await readdir(join(root, folder)).catch(() => []))
+      .filter((name) => name.endsWith(extension))
+      .sort()
+      .map((name) => `${folder}/${name}`);
   const paths = [
-    "SPEC.md",
+    ...(await filesIn("features", ".feature")),
     "GLOSSARY.md",
     "AGENTS.md",
     "Operator-Guide.md",
     "CODING_STANDARDS.md",
     "IMPLEMENTATION_STANDARDS.md",
     "docs/TESTING_STANDARDS.md",
+    MACOS_CHECKS,
     "harness/claude-code/README.md",
     "harness/pi/README.md",
-    ...adrs.filter((name) => name.endsWith(".md")).sort().map((name) => `docs/adr/${name}`),
+    ...(await filesIn("docs/adr", ".md")),
   ];
   const docs = await Promise.all(
     paths.map(async (path) => {

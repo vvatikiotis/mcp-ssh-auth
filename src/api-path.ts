@@ -1,5 +1,5 @@
 /**
- * Path checks for the `api_*` tools (SPEC.md "Path checks"): every check runs before anything is sent.
+ * Path checks for the `api_*` tools ("Path checks" in features/api.feature): every check runs before anything is sent.
  */
 import type { ApiProfile } from "./api-profiles.ts";
 

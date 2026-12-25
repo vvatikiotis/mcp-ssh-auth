@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { approvalsTable } from "./approvals-table.ts";
 
 const root = join(import.meta.dirname, "..");
 
@@ -18,26 +19,15 @@ interface Settings {
 const shipped = async (): Promise<Settings> =>
   JSON.parse(await readFile(join(root, "harness", "claude-code", "settings.json"), "utf8")) as Settings;
 
-/** The rows of the table in SPEC.md "Tools and default approvals": tool name and default approval. */
-async function approvalsTable(): Promise<Array<{ tool: string; approval: string }>> {
-  const spec = await readFile(join(root, "SPEC.md"), "utf8");
-  const section = spec.split("### Tools and default approvals")[1]?.split("\n### ")[0] ?? "";
-  const rows = section
-    .split("\n")
-    .map((line) => /^\| `([a-z_]+)[(`].*\| (allow|ask) \|$/.exec(line))
-    .filter((m) => m !== null);
-  return rows.map((m) => ({ tool: m[1]!, approval: m[2]! }));
-}
-
 const ruleFor = (tool: string) => `mcp__ssh-secrets-mcp__${tool}`;
 const ours = (rules: string[] | undefined) => (rules ?? []).filter((r) => r.startsWith("mcp__ssh-secrets-mcp"));
 
-test("the SPEC.md approvals table lists the twelve tools", async () => {
-  // Guards the parser below: if the table's layout changes, this fails instead of the next test passing on nothing.
+test("the approvals table of features/tools.feature lists the twelve tools", async () => {
+  // Guards the parser: if the table's layout changes, this fails instead of the next test passing on nothing.
   expect((await approvalsTable()).length).toBe(12);
 });
 
-test("each tool has exactly the allow or ask rule that the SPEC.md approvals table gives it", async () => {
+test("each tool has exactly the allow or ask rule that the approvals table gives it", async () => {
   const table = await approvalsTable();
   const { permissions } = await shipped();
   expect(ours(permissions?.allow).sort()).toEqual(table.filter((r) => r.approval === "allow").map((r) => ruleFor(r.tool)).sort());

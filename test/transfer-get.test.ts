@@ -1,5 +1,5 @@
 /**
- * ssh_get as the Login user, on the Docker sshd: a Linux Host, as SPEC.md requires for file transfers. `keyuser` logs
+ * ssh_get as the Login user, on the Docker sshd: a Linux Host, as `id-transfer-linux-host` requires. `keyuser` logs
  * in with the test key. A fake `cat` in /usr/local/bin comes before the real one on the Login user's PATH; while
  * /opt/sst/slow names it, it sleeps first. Tests read and write the Host's files as `keyuser` with `docker exec`,
  * outside any Connection. The refusals that come before the Host is reached are in transfer.test.ts.

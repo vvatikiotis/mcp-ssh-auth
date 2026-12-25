@@ -1,5 +1,5 @@
 /**
- * SPEC.md "Tools and default approvals": a Connection that vanished fails the call, and ssh does not log in again by
+ * `id-tools-vanished` in features/tools.feature: a Connection that vanished fails the call, and ssh does not log in again by
  * any method. Every ssh call that is not the master goes through the master's control socket; when the socket is gone,
  * ssh would fall back to a connection of its own. These calls must not reach the Host, or a jump host, at all.
  */
