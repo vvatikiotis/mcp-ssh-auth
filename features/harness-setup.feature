@@ -247,7 +247,7 @@ Feature: Harness setup
     What the MCP server's own file transfer tools do is the MCP server's to decide.
 
     Given the shipped settings for either harness are installed
-    Then `/opt/homebrew`, `/usr/local` and the folders of `pass_path` and `gpg_path` are not locked (see the threat model), so the agent can install programs there (`brew install`, `npm install -g`)
+    Then `/opt/homebrew`, `/usr/local` and the folders of `pass_path` and `gpg_path` are not locked (see ADR 0007), so the agent can install programs there (`brew install`, `npm install -g`)
     And the MCP server's own file transfer tools still refuse local paths there (see `id-transfer-local-path-places`)
 
   @id-harness-setup-earlier-lock-removed @approved
