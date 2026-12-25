@@ -22,11 +22,11 @@ The reading is done when every scenario and section holding a hit has been read.
 
 ## Writing the docs
 
-- Use each concept's glossary term, every time, in every doc. Bold marks glossary terms only, plus the **Given**/**When**/**Then**/**And** keywords that the `behavior-specification` skill asks for.
+- Use each concept's glossary term, every time, in every doc. Bold marks glossary terms only.
 - Name tools as the threat model (ADR 0007) does: _the MCP server's tools_ and _the harness's tools_.
 - `features/` states behavior and its status only: no dates, runs, test counts, branches or harness versions; that history lives in issues, PRs and commits.
 - Every approved change ripples. When the **Operator** approves a change to a rule, name or value, find every passage in `features/`, `GLOSSARY.md`, `Operator-Guide.md`, `docs/macos-checks.md`, `harness/claude-code/README.md`, `harness/pi/README.md`, `docs/adr/`, `CODING_STANDARDS.md`, `IMPLEMENTATION_STANDARDS.md`, `docs/TESTING_STANDARDS.md` and this file that restates or depends on it, and update them in the same edit. The edit is done when a search of all of them for the old wording finds only what you meant to keep.
-- Before committing a change to these docs, run `pnpm docs:check` (it does not scan `docs/macos-checks.md`, nor `docs/agents/`, whose bold marks workflow steps such as Resolve, not glossary terms). It reports, with file and line, the banned phrases listed in `scripts/docs-check.ts`, bold words that are neither glossary terms nor the keywords above, links or quoted section names (`see "Heading"`, `in "Heading"`) that match no heading, and a date (`YYYY-MM-DD`) in `SPEC.md`. The pre-commit hook (`scripts/git-hooks/pre-commit`, installed by `pnpm install`) runs it before every commit that touches these docs.
+- Before committing a change to these docs, run `pnpm docs:check`. It reports, with file and line, the banned phrases listed in `scripts/docs-check.ts`, bold words that are not glossary terms, links or quoted section names (`see "Heading"`, `in "Heading"`) that match no heading, scenario IDs (`id-<area>-<slug>`) and feature files that do not exist, and a date (`YYYY-MM-DD`) in `features/`. In `docs/macos-checks.md` it checks only the scenario IDs and feature files, and it does not scan `docs/agents/`, whose bold marks workflow steps such as Resolve, not glossary terms. The pre-commit hook (`scripts/git-hooks/pre-commit`, installed by `pnpm install`) runs it before every commit that touches these docs.
 
 ## Decisions
 

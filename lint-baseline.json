@@ -59,8 +59,7 @@
   },
   "test/claude-code-settings.test.ts": {
     "effecttsgo(node-builtin-import)": 1,
-    "typescript(consistent-type-assertions)": 1,
-    "typescript(no-non-null-assertion)": 2
+    "typescript(consistent-type-assertions)": 1
   },
   "test/connect-root.test.ts": {
     "effecttsgo(global-timers)": 1,
@@ -116,9 +115,8 @@
     "typescript(no-non-null-assertion)": 2
   },
   "test/pi-approvals.test.ts": {
-    "effecttsgo(node-builtin-import)": 1,
     "typescript(consistent-type-assertions)": 1,
-    "typescript(no-non-null-assertion)": 10
+    "typescript(no-non-null-assertion)": 8
   },
   "test/pi-guardrails.test.ts": {
     "effecttsgo(node-builtin-import)": 1,

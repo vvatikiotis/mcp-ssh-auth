@@ -1,20 +1,6 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { beforeEach, expect, test } from "vitest";
 import approvals from "../harness/pi/ssh-secrets-mcp-approvals.ts";
-
-const root = join(import.meta.dirname, "..");
-
-/** The rows of the table in SPEC.md "Tools and default approvals": tool name and default approval. */
-async function approvalsTable(): Promise<Array<{ tool: string; approval: string }>> {
-  const spec = await readFile(join(root, "SPEC.md"), "utf8");
-  const section = spec.split("### Tools and default approvals")[1]?.split("\n### ")[0] ?? "";
-  const rows = section
-    .split("\n")
-    .map((line) => /^\| `([a-z_]+)[(`].*\| (allow|ask) \|$/.exec(line))
-    .filter((m) => m !== null);
-  return rows.map((m) => ({ tool: m[1]!, approval: m[2]! }));
-}
+import { approvalsTable } from "./approvals-table.ts";
 
 /** pi's name for a tool of the MCP server. */
 const piName = (tool: string) => `mcp__ssh_secrets_mcp__${tool}`;
@@ -66,12 +52,12 @@ test("an ask tool prompts the Operator, showing its arguments, and runs when all
   expect(prompts[0]!.blockedKind).toBe("permission");
 });
 
-test("the SPEC.md approvals table lists the twelve tools", async () => {
+test("the approvals table of features/tools.feature lists the twelve tools", async () => {
   // Guards the parser: if the table's layout changes, this fails instead of the next tests passing on nothing.
   expect((await approvalsTable()).length).toBe(12);
 });
 
-test("every tool the SPEC.md table marks ask prompts; every tool it marks allow runs without a prompt", async () => {
+test("every tool the approvals table marks ask prompts; every tool it marks allow runs without a prompt", async () => {
   answer = pick("Allow once");
   for (const { tool, approval } of await approvalsTable()) {
     prompts = [];
@@ -143,7 +129,7 @@ test("with no UI to ask the Operator (print or JSON mode), an ask tool is blocke
   expect(prompts).toEqual([]);
 });
 
-test("a tool of the MCP server that the SPEC.md table does not list prompts, so a new tool is never allowed silently", async () => {
+test("a tool of the MCP server that the approvals table does not list prompts, so a new tool is never allowed silently", async () => {
   await call("ssh_new_tool", { host: "h" });
   expect(prompts.map((p) => p.options)).toEqual([["Allow once", "Allow ssh_new_tool for this session (until pi exits or /reload)", "Deny"]]);
 });

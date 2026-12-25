@@ -1,6 +1,6 @@
 /**
- * pi extension: asks the Operator before every tool of the MCP server that SPEC.md marks "ask"
- * ("Tools and default approvals", "Harness setup"). Installed at user level by scripts/install-pi.ts.
+ * pi extension: asks the Operator before every tool of the MCP server that features/tools.feature marks "ask"
+ * (`id-tools-list`; see also features/harness-setup.feature). Installed at user level by scripts/install-pi.ts.
  */
 
 /** The parts of pi's extension API that this extension uses (`@earendil-works/pi-coding-agent`). */
@@ -26,8 +26,8 @@ interface ExtensionAPI {
 const PREFIX = "mcp__ssh_secrets_mcp__";
 
 /**
- * The tools SPEC.md marks "allow". Every other tool of the MCP server prompts: the eight marked "ask", and any tool
- * a later version adds before this list knows it.
+ * The tools `id-tools-list` marks "allow". Every other tool of the MCP server prompts: the eight marked "ask", and any
+ * tool a later version adds before this list knows it.
  */
 const ALLOW = new Set(["ssh_hosts", "ssh_run", "ssh_close", "api_get"]);
 
