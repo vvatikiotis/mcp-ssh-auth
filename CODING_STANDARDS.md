@@ -1,6 +1,6 @@
 # Coding standards
 
-The rules to hold while writing and reviewing code in `src/`, `scripts/`, `harness/` and `test/`. `SPEC.md` says what the MCP server does; this file says how its code is written. Where they disagree, `SPEC.md` wins. The worked examples behind the testing rules are in [`docs/TESTING_STANDARDS.md`](./docs/TESTING_STANDARDS.md).
+The rules to hold while writing and reviewing code in `src/`, `scripts/`, `harness/` and `test/`. The scenarios in `features/` say what the MCP server does; this file says how its code is written. Where they disagree, `features/` wins. The worked examples behind the testing rules are in [`docs/TESTING_STANDARDS.md`](./docs/TESTING_STANDARDS.md).
 
 ## Checks
 
@@ -15,7 +15,7 @@ The rules to hold while writing and reviewing code in `src/`, `scripts/`, `harne
 
 ## Credentials stay out of every result
 
-The threat model in `SPEC.md` is the reason this code exists. Its rules come before every other rule here.
+The threat model (ADR 0007) is the reason this code exists. Its rules come before every other rule here.
 
 - Hold a Credential or Access token as `Redacted.Redacted<string>` from the moment it is read. Call `Redacted.value` only to send it (an HTTP header, a program's stdin), to build another form of it that is again `Redacted` (`basicForm` in `src/api.ts`), or to search output for it (`src/withheld.ts`). Never to log it or put it in text the agent sees.
 - Every result of the MCP server's tools (output, response body, error text) passes the check in `src/withheld.ts` against every Credential and Access token used in that call. A new tool, or a new path out of an existing one, gets that check and a test that leaks a Credential through it.
@@ -116,7 +116,7 @@ Prefer deep modules: small interface, deep implementation. Avoid shallow modules
 
 ## Comments
 
-Only entry-point interface JSDoc: a comment on an exported function, type or constant, saying what a caller needs to know. ADRs in `docs/adr/` hold decisions, and `SPEC.md` holds the rules and the attacks they stop. No lint rule enforces this yet: hold new code to it. When you touch a file whose comments hold reasoning that `SPEC.md` and `docs/adr/` lack, propose that reasoning as a change to them (a decision to confirm, see `AGENTS.md`), and delete the comment once the Operator approves it.
+Only entry-point interface JSDoc: a comment on an exported function, type or constant, saying what a caller needs to know. ADRs in `docs/adr/` hold decisions, and `features/` holds the rules and the attacks they stop. No lint rule enforces this yet: hold new code to it. When you touch a file whose comments hold reasoning that `features/` and `docs/adr/` lack, propose that reasoning as a change to them (a decision to confirm, see `AGENTS.md`), and delete the comment once the Operator approves it.
 
 ## Testing
 

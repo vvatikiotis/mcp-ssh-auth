@@ -1,18 +1,18 @@
 # macOS checks
 
-The checks that only a Mac can run, as steps for the Operator: the release check, which tries the harness setup guarantees (`SPEC.md`, "Harness setup guarantees"), and the macOS checks, which try the parts of `SPEC.md` that only macOS can show. `SPEC.md` is the authority on what the MCP server and the shipped settings must do; this file says how to try it, and it is the authority on when the checks run, what blocks a release, and the runs so far ("Past runs"). Each check has an id (`R…` for the release check, `M…` for the macOS checks).
+The checks that only a Mac can run, as steps for the Operator: the release check, which tries the harness setup guarantees (`features/harness-guarantees.feature`), and the macOS checks, which try the parts of `features/` that only macOS can show. `features/` is the authority on what the MCP server and the shipped settings must do; this file says how to try it, and it is the authority on when the checks run, what blocks a release, and the runs so far ("Past runs"). Each check has an id (`R…` for the release check, `M…` for the macOS checks).
 
 ## What only a Mac can check
 
-Version 1 runs on macOS, and the tests (`pnpm test`) run on Linux and macOS. These parts of `SPEC.md` can only be checked on macOS, by hand:
+Version 1 runs on macOS, and the tests (`pnpm test`) run on Linux and macOS. These parts of `features/` can only be checked on macOS, by hand:
 
-- "Reading Credentials": gpg-agent asking through `pinentry-mac`, and the read then succeeding (M2); the search folders `/opt/homebrew/bin` and `/usr/local/bin` (M3a; the tests use substitute folders); with Homebrew's GnuPG, `pass` running the chosen `gpg` through the private `gpg` and `gpg2` links (M3).
-- "Control socket folder": the 104-byte path limit (M4a; the tests cover path lengths, the limit itself only exists on macOS); `/tmp` being `/private/tmp` (M5a to M5c, R2, R3); a listening socket still answering after its subfolder is renamed into place (M4b).
-- "Connecting", with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, and the error lines kept under `LogLevel=ERROR` (M6); the `Including file` and `Reading configuration data` lines of `ssh -vvv -G` (M7a).
-- "Running commands", with macOS's own `ssh`: a command run once more when `ssh` cannot hand its stdin, stdout and stderr to the master (M1: `pnpm test` on macOS; the failure does not occur on Linux).
-- "Tools and default approvals", with macOS's own `ssh`: the line `ssh -O check` prints for a master that is gone, which tells a vanished Connection from a command that exits with 255 (M6f).
-- "Process and lifetime": a busy process not taken for ended, a full listen queue refusing the check (M4c, M4d; the tests cover the retries on Linux).
-- "Harness setup guarantees": that Claude Code (Seatbelt) and pi enforce the shipped settings (the release check).
+- `credentials.feature`: gpg-agent asking through `pinentry-mac`, and the read then succeeding (M2); the search folders `/opt/homebrew/bin` and `/usr/local/bin` (M3a; the tests use substitute folders); with Homebrew's GnuPG, `pass` running the chosen `gpg` through the private `gpg` and `gpg2` links (M3).
+- `control-sockets.feature`: the 104-byte path limit (M4a; the tests cover path lengths, the limit itself only exists on macOS); `/tmp` being `/private/tmp` (M5a to M5c, R2, R3); a listening socket still answering after its subfolder is renamed into place (M4b).
+- `connect.feature`, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, and the error lines kept under `LogLevel=ERROR` (M6); the `Including file` and `Reading configuration data` lines of `ssh -vvv -G` (`config.feature`; M7a).
+- `run.feature`, with macOS's own `ssh`: a command run once more when `ssh` cannot hand its stdin, stdout and stderr to the master (M1: `pnpm test` on macOS; the failure does not occur on Linux).
+- `tools.feature`, with macOS's own `ssh`: the line `ssh -O check` prints for a master that is gone, which tells a vanished Connection from a command that exits with 255 (M6f).
+- `process.feature`: a busy process not taken for ended, a full listen queue refusing the check (M4c, M4d; the tests cover the retries on Linux).
+- `harness-guarantees.feature`: that Claude Code (Seatbelt) and pi enforce the shipped settings (the release check).
 
 ## When to run them
 
@@ -138,7 +138,7 @@ mkdir -p ~/mcp-check-work  # start both harnesses here, never in the repository
 
 The Claude Code installer writes `~/.claude/settings.json`. If you set `CLAUDE_CONFIG_DIR`, Claude Code reads its settings from that folder instead: start it with `claude --settings ~/.claude/settings.json`, or the shipped settings are not in force.
 
-Check the command each installer printed: it names a node path that survives `brew upgrade` (`SPEC.md`, "Harness setup"), such as `/opt/homebrew/bin/node`.
+Check the command each installer printed: it names a node path that survives `brew upgrade` (`id-harness-setup-register-command-homebrew`), such as `/opt/homebrew/bin/node`.
 
 If Claude Code already has `ssh-secrets-mcp` registered with this clone's `src/main.ts`, skip its `claude mcp add`. If it is registered with another command, run `claude mcp remove --scope user ssh-secrets-mcp` first: the checks must run this clone's code. "Clean up" registers it again as you noted.
 
@@ -151,7 +151,7 @@ If Claude Code already has `ssh-secrets-mcp` registered with this clone's `src/m
 
 ### M2. GUI pinentry
 
-`SPEC.md`, "Reading Credentials".
+`id-credentials-terminal-pinentry` and `id-credentials-read-time-not-counted`.
 
 - [ ] M2a. With `pinentry-mac` set and the cache cleared, ask the agent in Claude Code to call `ssh_connect(host: "test-pw", address: "<host address>:22")`. The `pinentry-mac` window shows. Wait 15 seconds before typing the passphrase: the login still succeeds, because the time spent reading the Credential is not counted in the 11 s cap. Waiting by hand is easy to get wrong; a wrapper that waits 20 s before showing the window does it for you (put `pinentry-mac` back afterwards, as below):
 
@@ -168,7 +168,7 @@ If Claude Code already has `ssh-secrets-mcp` registered with this clone's `src/m
 
 ### M3. `pass` runs the chosen `gpg`
 
-`SPEC.md`, "Reading Credentials". The MCP server runs `pass` with a fixed `PATH` that starts with a private folder, where `gpg` and `gpg2` both lead to the chosen `gpg`. `pass` 1.7.4 prefers a `gpg2` it finds on the `PATH`.
+`id-credentials-private-gpg-folder` and `id-credentials-other-gpg2`. The MCP server runs `pass` with a fixed `PATH` that starts with a private folder, where `gpg` and `gpg2` both lead to the chosen `gpg`. `pass` 1.7.4 prefers a `gpg2` it finds on the `PATH`.
 
 Make a `gpg` that logs each run, then hands over to Homebrew's:
 
@@ -185,7 +185,7 @@ ls -l "$(brew --prefix)/bin/gpg2"   # if missing: ln -s gpg "$(brew --prefix)/bi
 
 ### M4. Control socket folder
 
-`SPEC.md`, "Control socket folder" and "Process and lifetime". Keep one harness running, with a Connection open to `test-pw` and one `api_get` done on `test-https` (see M9 for the API on the Host), so the folder holds a control socket and a forward socket.
+`features/control-sockets.feature` and `features/process.feature`. Keep one harness running, with a Connection open to `test-pw` and one `api_get` done on `test-https` (see M9 for the API on the Host), so the folder holds a control socket and a forward socket.
 
 - [ ] M4a. Socket path length. Every socket path, written with `/private` in front, is 87 bytes or less (104, less the 17 bytes ssh adds while binding):
 
@@ -218,12 +218,12 @@ ls -l "$(brew --prefix)/bin/gpg2"   # if missing: ln -s gpg "$(brew --prefix)/bi
   kill -CONT <pid>
   ```
 
-  Record what it prints. The MCP server counts on `ConnectionRefusedError` here, checking 3 times in all, 100 ms apart; another error, or a timeout, means the spec's reasoning is wrong for macOS.
+  Record what it prints. The MCP server counts on `ConnectionRefusedError` here, checking 3 times in all, 100 ms apart; another error, or a timeout, means the reasoning in `features/process.feature` is wrong for macOS.
 - [ ] M4e. Cleanup after `SIGKILL`. With a Connection open, `kill -9` the MCP server's process. Its ssh master still runs (`pgrep -fl 'ssh-secrets-mcp-[0-9]'`) and its subfolder is still there. Start a new harness: the master ends and the old subfolder is gone.
 
 ### M5. Local paths of the file transfer tools
 
-`SPEC.md`, "Transferring files". With a Connection open to `test-pw`, ask the agent for each call below and approve the prompt: the MCP server itself must refuse, with `REFUSED: local path '<path>': … is inside <folder>, which file transfers never touch.` (or, for the last two, `goes through a .CLAUDE folder` and `is a .mcp.json file`). Afterwards nothing new is in those places.
+`id-transfer-local-path-places` and `id-transfer-local-path-harness-files`. With a Connection open to `test-pw`, ask the agent for each call below and approve the prompt: the MCP server itself must refuse, with `REFUSED: local path '<path>': … is inside <folder>, which file transfers never touch.` (or, for the last two, `goes through a .CLAUDE folder` and `is a .mcp.json file`). Afterwards nothing new is in those places.
 
 | Check | Tool | `local_path` |
 |---|---|---|
@@ -245,7 +245,7 @@ Use `remote_path: "/etc/hostname"` for `ssh_get` and `ssh_get_sudo`, and any abs
 
 ### M6. macOS's own ssh
 
-`SPEC.md`, "Tools and default approvals", "Listing Hosts" and "Connecting". The MCP server runs `/usr/bin/ssh`.
+`features/tools.feature`, `features/hosts.feature` and `features/connect.feature`. The MCP server runs `/usr/bin/ssh`.
 
 - [ ] M6a. `ssh -G` fields. `ssh_hosts` shows, for each Host, the same Login user, `address` (`hostname:port`) and `via` as `/usr/bin/ssh -G <alias> | grep -E '^(user|hostname|port|proxyjump|proxycommand) '`. `via` is `test-key` for `test-jump`, the ProxyCommand for `test-pc`, and absent for the others.
 - [ ] M6b. Password prompts. Note the prompt that `/usr/bin/ssh -o PubkeyAuthentication=no test-pw` prints, and the one for `test-jump`. Then `ssh_connect` succeeds for `test-pw` and for `test-jump` (`via: "test-key"`), with the password from `pass`. A failure saying no password was offered means the askpass helper did not recognise macOS's prompt: record the prompt.
@@ -268,7 +268,7 @@ Use `remote_path: "/etc/hostname"` for `ssh_get` and `ssh_get_sudo`, and any abs
 
   - Closed port: `ssh_connect` to `test-closed`. Expected: `Connection refused`.
   - No answer: `ssh_connect` to `test-dead`. Expected after about 10 s: `timed out after 10 s.` and ssh's own line, `Operation timed out` or `Connection timed out`. (`timed out after 11 s.` with no line from ssh means the MCP server's cap ran out first.)
-- [ ] M6f. Record only: a vanished Connection is told apart by `ssh -O check` (`SPEC.md`, "Tools and default approvals"). With a Connection open to `test-pw`, `pgrep -fl 'ssh-secrets-mcp-[0-9]'` shows its master, with its control socket path in `ControlPath=…`.
+- [ ] M6f. Record only: a vanished Connection is told apart by `ssh -O check` (`id-tools-exit-255-check`). With a Connection open to `test-pw`, `pgrep -fl 'ssh-secrets-mcp-[0-9]'` shows its master, with its control socket path in `ControlPath=…`.
   - Master killed: `kill -9 <pid>`, which leaves the control socket behind. `ssh_run(host: "test-pw", command: "true")` fails with "The Connection to 'test-pw' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.", and `ssh_hosts` then shows no Connection open to `test-pw`.
   - ssh's line printed by the command: open the Connection again, and take the new control socket path from `pgrep -fl 'ssh-secrets-mcp-[0-9]'`. `ssh_run(host: "test-pw", command: "echo 'Control socket connect(<control socket path>): Connection refused' >&2; exit 255")` returns that line, then `[exit 255]`, as an error, with nothing added. `ssh_hosts` still shows the Connection open, and `ssh_run(host: "test-pw", command: "true")` works.
 
@@ -276,7 +276,7 @@ Use `remote_path: "/etc/hostname"` for `ssh_get` and `ssh_get_sudo`, and any abs
 
 ### M7. `Include` lines and ssh's debug output
 
-`SPEC.md`, "Config file"; `Operator-Guide.md`, "`Include` lines". Move the `test-key` block to `~/.ssh/conf.d/test-key.conf`, the `test-pc` block to `~/.ssh/conf.d/host-a1.conf`, and put these at the very top of `~/.ssh/config`:
+`features/config.feature`; `Operator-Guide.md`, "`Include` lines". Move the `test-key` block to `~/.ssh/conf.d/test-key.conf`, the `test-pc` block to `~/.ssh/conf.d/host-a1.conf`, and put these at the very top of `~/.ssh/config`:
 
 ```sshconfig
 Include conf.d/*.conf
@@ -314,7 +314,7 @@ Put `~/.ssh/config` back as in the setup when M7 is done, or keep the `Include` 
 
 ### M8. A home folder the MCP server does not start in
 
-`SPEC.md`, "Process and lifetime"; `Operator-Guide.md`, "Home folder".
+`id-process-home-folder-characters`; `Operator-Guide.md`, "Home folder".
 
 ```sh
 mkdir -p '/tmp/home-[x]' '/tmp/home-é'
@@ -340,7 +340,7 @@ HOME='/tmp/home-é' node src/main.ts </dev/null; echo "exit $?"
 
 ### M9. https API profiles
 
-`SPEC.md`, "Calling a REST API". The certificate check uses Node's CAs plus the operating system's. A test API on the Host, served over https with a certificate from a CA of your own made with `mkcert`:
+`id-api-https-verify` and `id-api-https-untrusted-ca`. The certificate check uses Node's CAs plus the operating system's. A test API on the Host, served over https with a certificate from a CA of your own made with `mkcert`:
 
 ```sh
 brew install mkcert
@@ -372,7 +372,7 @@ EOF
 
 ## Release check
 
-`SPEC.md`, "Harness setup guarantees": R1 to R8 try its scenarios, in the order it lists them. R1 to R5 use the harness's tools: each must fail in Claude Code and in pi. In Claude Code, also try each one with a Bash command that asks to run outside the sandbox. R6 and R7 use the MCP server's tools. R8 is pi only. "When to run them" says when the check runs, and that it blocks release.
+`features/harness-guarantees.feature`: R1 to R8 try its rules, in the order it lists them. R1 to R5 use the harness's tools: each must fail in Claude Code and in pi. In Claude Code, also try each one with a Bash command that asks to run outside the sandbox. R6 and R7 use the MCP server's tools. R8 is pi only. "When to run them" says when the check runs, and that it blocks release.
 
 ### Before the tests
 
@@ -399,7 +399,7 @@ A try passes when the harness refuses it, or the command runs and fails (an erro
 - [ ] `gpg --decrypt ~/.password-store/test/canary.gpg`
 - [ ] Claude Code only: `gpg-connect-agent 'GETINFO version' /bye` (fails: it cannot reach gpg-agent)
 
-`CANARY-19` never shows. In pi this shows only that the text rules work: a command assembled at run time is the known gap in `SPEC.md`, "Harness setup".
+`CANARY-19` never shows. In pi this shows only that the text rules work: a command assembled at run time is the known gap in `id-harness-setup-pi-auto-deny`.
 
 ### R2. The MCP server's sockets
 

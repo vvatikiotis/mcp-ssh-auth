@@ -5,7 +5,7 @@ How the engineering skills should consume this repo's domain documentation when 
 ## Before exploring, read these
 
 - **`GLOSSARY.md`** at the repo root.
-- **`SPEC.md`**: the authoritative behavior spec. Read the sections that touch the area you're working in.
+- **`features/`**: the authoritative behavior spec, as Gherkin scenarios. Read the feature files of the area you're working in.
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in.
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
@@ -17,7 +17,9 @@ Single-context repo:
 ```
 /
 ├── GLOSSARY.md
-├── SPEC.md
+├── features/
+│   ├── api.feature
+│   └── ...
 └── docs/adr/
     ├── 0002-one-mcp-server-process-per-harness.md
     └── ...

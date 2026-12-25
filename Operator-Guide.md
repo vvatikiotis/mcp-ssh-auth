@@ -1,10 +1,10 @@
 # Operator Guide
 
-What the Operator sets up by hand for the MCP server to work, and what to do when it refuses a Host. `SPEC.md` is the authority on behavior; this guide says how to meet it. Installing the harness setup is in `harness/claude-code/README.md` and `harness/pi/README.md`.
+What the Operator sets up by hand for the MCP server to work, and what to do when it refuses a Host. The scenarios in `features/` are the authority on behavior; this guide says how to meet it. A name such as `id-process-home-mismatch` is a scenario there. Installing the harness setup is in `harness/claude-code/README.md` and `harness/pi/README.md`.
 
 ## Home folder
 
-The MCP server does not start when the path of `$HOME`, or of the home folder of the Operator's account, holds `*`, `?`, `[`, a backslash, or a character outside ASCII (an accented letter, for example): ssh expands `~` under that folder, and globs read such characters differently from platform to platform (SPEC.md, "Process and lifetime"). The harness then shows the MCP server as failed, and its log holds one line:
+The MCP server does not start when the path of `$HOME`, or of the home folder of the Operator's account, holds `*`, `?`, `[`, a backslash, or a character outside ASCII (an accented letter, for example): ssh expands `~` under that folder, and globs read such characters differently from platform to platform (`id-process-home-folder-characters`). The harness then shows the MCP server as failed, and its log holds one line:
 
 ```text
 ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é', a character outside ASCII, which ssh may expand differently from platform to platform. Use an account whose home folder path holds none of *, ?, [, a backslash or a character outside ASCII, and leave HOME set to it (Operator-Guide.md, "Home folder").
@@ -12,7 +12,7 @@ ssh-secrets-mcp cannot run with the home folder /Users/josé: its path holds 'é
 
 Neither absolute paths nor plain `Include` paths get around it. Use an account whose home folder path holds none of these characters, and leave `HOME` set to it.
 
-The MCP server does not start either when `HOME` is set to another folder than the home folder of the Operator's account: it would read the config file and the `pass` store under `HOME`, but `~/.ssh/config`, `~/.gnupg` and the folders file transfers never touch under the account's home folder (SPEC.md, "Process and lifetime"). A trailing slash does not count, but a `HOME` that is a link to the account's home folder does. Its log then holds one line:
+The MCP server does not start either when `HOME` is set to another folder than the home folder of the Operator's account: it would read the config file and the `pass` store under `HOME`, but `~/.ssh/config`, `~/.gnupg` and the folders file transfers never touch under the account's home folder (`id-process-home-mismatch`). A trailing slash does not count, but a `HOME` that is a link to the account's home folder does. Its log then holds one line:
 
 ```text
 ssh-secrets-mcp cannot run with HOME=/tmp/other: the home folder of the Operator's account is /Users/example-user. ssh, pass and the MCP server would read some files under one and some under the other. Leave HOME set to /Users/example-user (Operator-Guide.md, "Home folder").
@@ -22,7 +22,7 @@ Leave `HOME` set to the home folder of the account.
 
 ## `~/.ssh/config`
 
-The MCP server takes each Host's address, port, Login user and Route from `~/.ssh/config`, through `ssh -G` (SPEC.md, "Connecting"). It also reads the file itself, with every file it includes, to see which Host blocks set `User` and `IdentityFile` (SPEC.md, "Config file"). When it cannot be sure what ssh reads, it refuses the Host rather than guess: `ssh_hosts` shows the problem in that Host's entry, and `ssh_connect` fails with it. Only the Operator edits `~/.ssh/config`; the harness setup keeps the agent from changing it.
+The MCP server takes each Host's address, port, Login user and Route from `~/.ssh/config`, through `ssh -G` (`features/connect.feature`). It also reads the file itself, with every file it includes, to see which Host blocks set `User` and `IdentityFile` (`id-config-include-follows-ssh`). When it cannot be sure what ssh reads, it refuses the Host rather than guess: `ssh_hosts` shows the problem in that Host's entry, and `ssh_connect` fails with it. Only the Operator edits `~/.ssh/config`; the harness setup keeps the agent from changing it.
 
 ### Every Host needs a `User`
 
@@ -40,7 +40,7 @@ Host example-host
 
 ### Key-only Hosts
 
-A Host whose own block sets `IdentityFile` is key-only: password login is off, and its `pass` entry is never read for login. An `IdentityFile` in a `Host *` block does not count. Every other Host tries keys first, then the password from its `pass` entry, if it has one (SPEC.md, "Connecting"). `ssh_hosts` names each Host's login method, as the next section shows.
+A Host whose own block sets `IdentityFile` is key-only: password login is off, and its `pass` entry is never read for login. An `IdentityFile` in a `Host *` block does not count. Every other Host tries keys first, then the password from its `pass` entry, if it has one (`id-connect-key-only-login`, `id-connect-other-login`). `ssh_hosts` names each Host's login method, as the next section shows.
 
 ```sshconfig
 Host example-host-2
@@ -51,7 +51,7 @@ Host example-host-2
 
 ### Login methods in `ssh_hosts`
 
-`ssh_hosts` gives each Host a `login_method`, and for `key-only` and `keys` a `login_note` that says why and what to change (SPEC.md, "Listing Hosts").
+`ssh_hosts` gives each Host a `login_method`, and for `key-only` and `keys` a `login_note` that says why and what to change (`features/hosts.feature`).
 
 | `login_method` | Meaning | To change it |
 |---|---|---|
@@ -117,19 +117,19 @@ Each message names the Host. Those about an `Include` line end with the file and
 
 ## Sudo password exposed
 
-A `_sudo` tool fails with "SUDO PASSWORD EXPOSED: …" when the output of sudo on a Host contained the sudo password used in that call (SPEC.md, "Running commands with sudo"). The MCP server withheld that output and closed the Connection, but something on the Host may have captured the password. Before approving sudo on that Host again:
+A `_sudo` tool fails with "SUDO PASSWORD EXPOSED: …" when the output of sudo on a Host contained the sudo password used in that call (`id-sudo-password-exposed`). The MCP server withheld that output and closed the Connection, but something on the Host may have captured the password. Before approving sudo on that Host again:
 
 1. Check the Login user's shell files on the Host (`.bashrc`, `.bash_profile`, `.profile`, `.zshrc`, and the files they read) for anything that changes how the commands the MCP server sends are run there, such as an alias or a function.
 2. Change the password wherever else it is used, and update its `pass` entry.
 3. The real fix: `NOPASSWD` for the Login user, or a password used only on that Host.
 
-`ssh_put_sudo` also sends you to step 1, when it fails with "… The upload step named a folder other than this call's ssh-secrets-mcp-up-<id> …": the last line `upload <folder>` of its upload step named another folder (SPEC.md, "Transferring files"). sudo did not run, so the password was not sent. Something in the Login user's shell files prints lines of its own: in step 1, look also for anything that prints, or that rewrites what the commands print.
+`ssh_put_sudo` also sends you to step 1, when it fails with "… The upload step named a folder other than this call's ssh-secrets-mcp-up-<id> …": the last line `upload <folder>` of its upload step named another folder (`id-transfer-upload-folder-name`). sudo did not run, so the password was not sent. Something in the Login user's shell files prints lines of its own: in step 1, look also for anything that prints, or that rewrites what the commands print.
 
 A downloaded file that only holds the sudo password is different: `ssh_get_sudo` fails with "Output withheld: …", writes nothing locally, and keeps the Connection open. The file holds the password; nothing shows that the Host captured it.
 
 ## A control socket cannot be checked
 
-A tool call fails with "Cannot tell whether the Connection to '<host>' …", or with "… cannot be checked: <code>" naming a socket, when the MCP server cannot check a socket in its subfolder of the control socket folder (SPEC.md, "A file or folder that exists but cannot be read"). `ssh_hosts` gives the same text in the Host's `problem`. `EACCES` means a folder above the socket refuses search. For a Connection that is already open, the MCP server still counts it as open, so `ssh_connect` does not open a second one. When `ssh_connect` fails with "Login to '<host>' … succeeded, but the control socket … of the new Connection cannot be checked", no Connection is open: the MCP server sent the new master `ssh -O exit`, and `ssh_connect` can be retried once the check passes. Only the Operator can fix this: the harness's tools cannot write to the folder.
+A tool call fails with "Cannot tell whether the Connection to '<host>' …", or with "… cannot be checked: <code>" naming a socket, when the MCP server cannot check a socket in its subfolder of the control socket folder (`id-unreadable-control-socket-unchecked`). `ssh_hosts` gives the same text in the Host's `problem`. `EACCES` means a folder above the socket refuses search. For a Connection that is already open, the MCP server still counts it as open, so `ssh_connect` does not open a second one. When `ssh_connect` fails with "Login to '<host>' … succeeded, but the control socket … of the new Connection cannot be checked", no Connection is open: the MCP server sent the new master `ssh -O exit`, and `ssh_connect` can be retried once the check passes. Only the Operator can fix this: the harness's tools cannot write to the folder.
 
 1. Run the `ls -ld` command the error gives. Both folders should be `drwx------` and owned by your OS user.
 2. If a mode is wrong, set it back with `chmod 700 <folder>`.
