@@ -12,12 +12,28 @@ export interface ScenarioWorld {
   readonly context: TestContext;
 }
 
-const shared = <S extends { readonly stop: () => Promise<void> }>(start: () => Promise<S>): (() => Promise<S>) => {
-  let started: Promise<S> | undefined;
-  afterAll(async () => {
-    await (await started)?.stop();
-  });
-  return () => (started ??= start());
+interface Server {
+  readonly stop: () => Promise<void>;
+}
+
+const started: Promise<Server>[] = [];
+
+afterAll(async () => {
+  const servers = (await Promise.allSettled(started)).filter((start) => start.status === "fulfilled").map((start) => start.value);
+  const stops = await Promise.allSettled(servers.map((server) => server.stop()));
+  const errors = stops.filter((stop) => stop.status === "rejected").map((stop): unknown => stop.reason);
+  if (errors.length > 0) throw new AggregateError(errors, "a server of the steps did not stop");
+});
+
+const shared = <S extends Server>(start: () => Promise<S>): (() => Promise<S>) => {
+  let server: Promise<S> | undefined;
+  return () => {
+    if (server === undefined) {
+      server = start();
+      started.push(server);
+    }
+    return server;
+  };
 };
 
 /** The local test sshd: a key-only Host, whose loopback is this machine's. */

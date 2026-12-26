@@ -5,11 +5,11 @@ import { defineConfig } from "vitest/config";
  * Two projects: `unit` runs the tests in `test/`, `features` runs the Gherkin scenarios in `features/` with QuickPickle.
  * FEATURES_SKIP_TAGS (comma-separated, e.g. `@approved,@proposed`) adds tags to skip; the `test` and `test:features`
  * scripts set it, so a run without it, such as one scenario by ID, also runs the skipped tags.
+ * A step may take SCENARIO_TIMEOUT: the first step that needs a server, such as the Docker sshd, waits for its start.
  * In CI (`CI=true`) the Docker image must be there; elsewhere the tests that need it are skipped without it.
  */
 const skipTags = ["@skip", ...(process.env["FEATURES_SKIP_TAGS"]?.split(",").filter((tag) => tag !== "") ?? [])];
 
-/** The first step that needs a server waits for its start, such as the Docker sshd's. */
 const SCENARIO_TIMEOUT = 60_000;
 
 export default defineConfig({

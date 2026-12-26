@@ -7,7 +7,6 @@ import { PWUSER_PASSWORD } from "../docker-sshd.ts";
 import { type Fixture, startFixture, textOf } from "../fixture.ts";
 import { dockerSshd, localSshd, type ScenarioWorld, testApi } from "./servers.ts";
 
-/** One call whose raw result held `leaked`, or began with `leaked` after the cut. */
 interface Tried {
   readonly name: string;
   readonly leaked: string;
@@ -19,16 +18,13 @@ interface World extends ScenarioWorld {
 }
 
 const CLIENT_SECRET = "Client-Secret-77";
-/** base64 of "ssh-secrets-mcp:Client-Secret-77", as the token request sends it. */
-const CLIENT_SECRET_BASIC = "c3NoLXNlY3JldHMtbWNwOkNsaWVudC1TZWNyZXQtNzc=";
+const CLIENT_ID_AND_SECRET_BASE64 = "c3NoLXNlY3JldHMtbWNwOkNsaWVudC1TZWNyZXQtNzc=";
 const ACCESS_TOKEN = "Access-Token-1";
 
-/** Printed around each leak: a result with either one carries a part of the raw result. */
-const LEFT = "text-on-the-left";
-const RIGHT = "text-on-the-right";
-const around = (leaked: string) => `${LEFT} ${leaked} ${RIGHT}`;
+const TEXT_BEFORE_LEAK = "text-ahead-of-it";
+const TEXT_AFTER_LEAK = "text-behind-it";
+const around = (leaked: string) => `${TEXT_BEFORE_LEAK} ${leaked} ${TEXT_AFTER_LEAK}`;
 
-/** Runs `use` with the MCP server `f`, then closes it. */
 const closing = async <A>(f: Fixture, use: (f: Fixture) => Promise<A>): Promise<A> => {
   try {
     return await use(f);
@@ -43,13 +39,11 @@ interface SudoCase {
   readonly command: string;
 }
 
-/** Runs each command with `ssh_run_sudo` on the Docker sshd. A leak closes the Connection, so each opens it when it is not open. */
 const trySudo = async (world: World, cases: ReadonlyArray<SudoCase>): Promise<Tried[]> => {
   const sshd = await dockerSshd(world);
   return withFakePass(`${PWUSER_PASSWORD}\n`, async (passPath) => {
     const fixture = await startFixture({
       config: `hosts:\n  example-host-5: { sudo: true }\npass_path: ${passPath}\n`,
-      // pwuser accepts no key, so the login uses the password. `Host *`: the test key, never one of ~/.ssh or an agent.
       sshConfig: `${sshd.hostBlock("example-host-5", "pwuser")}Host *\n  IdentityFile ${sshd.clientKey}\n  IdentitiesOnly yes\n`,
       passEntries: ["example-host-5/pwuser"],
       gpgAgentConf: GUI_PINENTRY,
@@ -58,7 +52,7 @@ const trySudo = async (world: World, cases: ReadonlyArray<SudoCase>): Promise<Tr
       const tried: Tried[] = [];
       for (const { name, leaked, command } of cases) {
         const connected = await f.callTool("ssh_connect", { host: "example-host-5", address: sshd.address });
-        expect(textOf(connected)).toMatch(/^(Connected|REFUSED: a Connection) to 'example-host-5'/);
+        expect(textOf(connected), `${name}: a leak before it closed the Connection`).toMatch(/^Connected to 'example-host-5'/);
         tried.push({ name, leaked, result: await f.callTool("ssh_run_sudo", { host: "example-host-5", command }) });
       }
       return tried;
@@ -69,13 +63,11 @@ const trySudo = async (world: World, cases: ReadonlyArray<SudoCase>): Promise<Tr
 interface ApiCase {
   readonly name: string;
   readonly leaked: string;
-  /** Which request gets the `status` and `body`; the token request otherwise succeeds. */
   readonly from: "token endpoint" | "API";
   readonly status: number;
   readonly body: string;
 }
 
-/** Calls the API once for each case, each with its own `client_credentials` API profile: a leak blocks the profile. */
 const tryApi = async (cases: ReadonlyArray<ApiCase>): Promise<Tried[]> => {
   const [sshd, api] = await Promise.all([localSshd(), testApi()]);
   const profiles = cases.map(
@@ -124,7 +116,7 @@ Given(
     const body = (name: string, leaked: string): ApiCase => ({ name, leaked, from: "API", status: 200, body: around(leaked) });
     const fromApi = await tryApi([
       body("a response body with the client secret", CLIENT_SECRET),
-      body("a response body with the client secret's base64 form", CLIENT_SECRET_BASIC),
+      body("a response body with the client secret's base64 form", CLIENT_ID_AND_SECRET_BASE64),
       body("a response body with the Access token", ACCESS_TOKEN),
       { ...body("the error text of the API", ACCESS_TOKEN), status: 403 },
       { ...body("the error text of the token endpoint", CLIENT_SECRET), from: "token endpoint", status: 400 },
@@ -146,14 +138,12 @@ Then(
 
 Then("the Credential or Access token is never replaced by a placeholder or removed silently", (world: World) => {
   for (const tried of world.tried) {
-    // A placeholder or a silent removal leaves the text around the leak.
-    expect(textOf(tried.result), tried.name).not.toContain(LEFT);
-    expect(textOf(tried.result), tried.name).not.toContain(RIGHT);
+    expect(textOf(tried.result), tried.name).not.toContain(TEXT_BEFORE_LEAK);
+    expect(textOf(tried.result), tried.name).not.toContain(TEXT_AFTER_LEAK);
     expectWithheld(tried);
   }
 });
 
-/** The agent gets the last 50 KB of the output, or the last 2000 lines: in both, the cut leaves `suffix` first. */
 const KEPT_BYTES = 51_200;
 const sudoCutBefore = (suffix: string) => `printf 'zzzz${suffix}'; head -c ${KEPT_BYTES - suffix.length} /dev/zero | tr '\\0' y`;
 const bodyCutBefore = (suffix: string) => `cut away\n${suffix}${Array.from({ length: 2000 }, (_, i) => `line ${i}`).join("\n")}`;
