@@ -277,6 +277,11 @@ Feature: Connecting
     Given `ssh_connect` logs in to a Host
     And `id -u` fails or prints no number
     Then the error gives only its exit status
+    And when the local ssh client cannot start for `id -u`, there is no exit status, and the error gives the reason instead
+    And for example-host-2 as example-user, the error is then:
+      """
+      Could not check whether the Login user 'example-user' of 'example-host-2' is root: 'id -u' failed: the local ssh client did not start: spawn /usr/bin/ssh EAGAIN. Closed the new Connection.
+      """
 
   @id-connect-timeouts @approved
   Scenario: The timeouts of `ssh_connect`
