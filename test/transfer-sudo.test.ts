@@ -1109,7 +1109,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         process.kill(Number(/pid=(\d+)/.exec(check.stderr)?.[1]), "SIGKILL");
       };
       /** Stop the MCP server's running ssh client, not its master, with a signal that the MCP server did not send. */
-      const killClient = (f: Fixture) => spawnSync("pkill", ["-KILL", "-f", `ControlMaster=no.*ControlPath=${f.socketDir}/`]);
+      const killClient = (f: Fixture, signal: "KILL" | "TERM") => spawnSync("pkill", [`-${signal}`, "-f", `ControlMaster=no.*ControlPath=${f.socketDir}/`]);
       /** While this file exists, rm refuses to remove the Login user's upload folder. */
       const RM_FAILS = "/run/sst-rm-fails";
       beforeAll(() => {
@@ -1228,7 +1228,11 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         );
       });
 
-      test("when a signal stops the local ssh client during the write through sudo, the error says what the file may be, and names root's copy", async () => {
+      // ssh catches SIGTERM and exits with 255.
+      test.each([
+        ["KILL", "the local ssh client was stopped by a signal"],
+        ["TERM", "exit 255"],
+      ] as const)("when SIG%s stops the local ssh client during the write through sudo, the error says what the file may be, and names root's copy", async (signal, reason) => {
         const { f } = await connected();
         const target = join(remote, "app.conf");
         sshd.exec(`echo old > ${target}`);
@@ -1238,12 +1242,12 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
         await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
         const id = uploadFolder().replace(/^ssh-secrets-mcp-up-/, "");
-        killClient(f);
+        killClient(f, signal);
         const result = await call;
 
         const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
         expect(textOf(result)).toBe(
-          `ssh_put_sudo to example-host-5:${target} failed: the local ssh client was stopped by a signal. ` +
+          `ssh_put_sudo to example-host-5:${target} failed: ${reason}. ` +
             `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
             `If it existed before, its old content is in the backup /var/backups/ssh-secrets-mcp/${stamp}${target} ` +
             `or /var/backups/ssh-secrets-mcp/${stamp}-temporary-${id}${target}.\n` +
@@ -1262,7 +1266,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
 
         const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
         await eventually(() => expect(uploadFolder()).not.toBe(""));
-        killClient(f);
+        killClient(f, "KILL");
         const result = await call;
 
         expect(textOf(result)).toBe(

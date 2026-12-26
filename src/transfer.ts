@@ -722,7 +722,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
 
   /**
    * Turn the result of a write that did not succeed into the call's failure: withheld first, then not started, timed
-   * out, vanished, stopped by a signal, or failed.
+   * out, vanished, stopped by a signal, exit 255, or failed.
    */
   const checkWriteSucceeded = (o: {
     readonly tool: string;
@@ -758,12 +758,15 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           cause: undefined,
         });
       }
-      if (result.code !== 0) {
+      const reason = sshReason(result.stderr) || `exit ${result.code}`;
+      // The script never exits with 255: ssh failed, or caught a signal such as SIGTERM, and the write may go on.
+      if (result.code === 255) {
         return yield* new ToolError({
-          message: `${tool} to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code}`}`,
+          message: `${tool} to ${where} failed: ${reason.replace(/\.$/, "")}. ${vanish.outcome}\n${vanish.copy}`,
           cause: undefined,
         });
       }
+      if (result.code !== 0) return yield* new ToolError({ message: `${tool} to ${where} failed: ${reason}`, cause: undefined });
     });
 
   /** What the Host reported of a write that succeeded; fails when it did not confirm the SHA-256, or report the owner, group and mode. */
