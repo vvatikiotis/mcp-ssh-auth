@@ -4,6 +4,7 @@
  * /opt/sst/slow names it, it sleeps first. Tests read and write the Host's files as `keyuser` with `docker exec`,
  * outside any Connection. The refusals that come before the Host is reached are in transfer.test.ts.
  */
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -270,6 +271,23 @@ describe.skipIf(!dockerImageAvailable())("ssh_get on a Linux Host (Docker sshd)"
       expect(textOf(result)).toBe(`ssh_get from example-host-4:${join(remote, "app.log")} timed out after 1.5 s. The local file was not changed.`);
       expect(await local.read(join(f.workDir, "app.log"))).toBe("old\n");
       expect(await local.list(f.workDir)).toEqual(["app.log"]);
+    });
+
+    test("when a signal stops the local ssh client, says so and leaves the local file unchanged", async () => {
+      const f = await connected();
+      host.write(join(remote, "app.log"), "new\n");
+      await local.write(join(f.workDir, "app.log"), "old\n");
+      slowCat();
+
+      const call = f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "app.log"), local_path: "app.log", overwrite: true });
+      await eventually(() => expect(slowedCats()).not.toBe(""));
+      // The MCP server's running ssh client, not its master.
+      spawnSync("pkill", ["-KILL", "-f", `ControlMaster=no.*ControlPath=${f.socketDir}/`]);
+
+      expect(textOf(await call)).toBe(
+        `ssh_get from example-host-4:${join(remote, "app.log")} failed: the local ssh client was stopped by a signal. The local file was not changed.`,
+      );
+      expect(await local.read(join(f.workDir, "app.log"))).toBe("old\n");
     });
 
     test("when the tool call is aborted, leaves the local file unchanged", async () => {

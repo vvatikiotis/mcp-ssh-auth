@@ -509,6 +509,9 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
     process.kill(Number(/pid=(\d+)/.exec(check.stderr)?.[1]), "SIGKILL");
   };
 
+  /** Stop the MCP server's running ssh client, not its master, with a signal that the MCP server did not send. */
+  const killClient = (f: Fixture) => spawnSync("pkill", ["-KILL", "-f", `ControlMaster=no.*ControlPath=${f.socketDir}/`]);
+
   /** The fake programs running on the Host, one per line. */
   const slowedPrograms = () => sshd.exec("pgrep -a -f '^/bin/sh /usr/local/bin/' || true").trim();
 
@@ -773,6 +776,26 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       expect(textOf(result)).toBe(
         `The Connection to 'example-host-4' vanished while ${target} was being written, and ssh did not log in again. ${writeOutcome(target, id)} ` +
           `Call ssh_connect to open a new Connection.\n${copyLeft(id)}`,
+      );
+    });
+
+    test("when a signal stops the local ssh client during the write, the error says what the file may be, and names the copy on its own line", async () => {
+      const f = await connected({ clock: testClock() });
+      const target = join(remote, "app.conf");
+      host.write(target, "old\n");
+      await local.write(join(f.workDir, "app.conf"), "new\n");
+      slow("sha256sum", target);
+
+      const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+      await eventually(() => expect(host.read(target)).toBe("new\n"));
+      const { id } = workFolder();
+      killClient(f);
+      const result = await call;
+      wakeSlowed();
+      await eventually(() => noScriptLeft());
+
+      expect(textOf(result)).toBe(
+        `ssh_put to example-host-4:${target} failed: the local ssh client was stopped by a signal. ${writeOutcome(target, id)}\n${copyLeft(id)}`,
       );
     });
 
