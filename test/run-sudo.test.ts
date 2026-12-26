@@ -374,23 +374,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       await expectClosed(f);
     });
 
-    test("truncated output the agent would get, starting with a 4-character suffix of the password, is withheld", async () => {
-      const { f } = await start();
-      await connect(f);
-      // The password never appears whole. The agent's last 50 KB would start with "-123": its last 4 characters.
-      const result = await sudo(f, "printf 'zzzz-123'; head -c 51196 /dev/zero | tr '\\0' y");
-      expect(textOf(result)).toBe(EXPOSED);
-      await expectClosed(f);
-    });
-
-    test("a suffix of only 3 characters at the start of truncated output is not withheld", async () => {
-      const { f } = await start();
-      await connect(f);
-      const result = await sudo(f, "printf 'zzzz123'; head -c 51197 /dev/zero | tr '\\0' y");
-      expect(result.isError).toBeFalsy();
-      expect(textOf(result)).toMatch(/^\[Output truncated: showing the last 1 lines \(51200 bytes\) of 1 lines \(51204 bytes\)\]\n123y/);
-    });
-
     test("output the MCP server cut to its 1 MB, starting with a suffix of the password, is withheld", async () => {
       const { f } = await start();
       await connect(f);

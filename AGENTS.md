@@ -8,7 +8,7 @@
 - `docs/macos-checks.md`: the Operator's steps for the checks only a Mac can run, the release check and the macOS checks, with a results template. It restates rules of `features/` as steps; `features/` stays the authority on behavior. It is the authority on when the checks run, what blocks a release, and the record of past runs.
 - `harness/claude-code/README.md` and `harness/pi/README.md`: what the shipped settings of each harness set, and how to install them. They restate rules of `features/harness-setup.feature`, which stays the authority.
 - `docs/adr/`: hard-to-reverse decisions, written to the ADR format of the user-level `domain-modeling` skill: a changed decision gets a new ADR, and the old one is deleted.
-- `CODING_STANDARDS.md`: how the code is written, with the worked testing examples in `docs/TESTING_STANDARDS.md`. Read both before changing code. The pre-commit hook runs `pnpm typecheck` and `pnpm lint`; run `pnpm test` yourself before committing a code change. On every machine, the tests on the Docker sshd, a Linux Host (`ssh_put` and `ssh_get` on the Host, the sudo tools, password login and root login), need Docker running and the image built with `pnpm test:image`, again after `test/docker/Dockerfile` changes; without them they are skipped, not failed.
+- `CODING_STANDARDS.md`: how the code is written, with the worked testing examples in `docs/TESTING_STANDARDS.md`. Read both before changing code. The pre-commit hook runs `pnpm typecheck` and `pnpm lint`; run `pnpm test` yourself before committing a code change. On every machine, the tests on the Docker sshd, a Linux Host (`ssh_put` and `ssh_get` on the Host, the sudo tools, password login and root login), need Docker running and the image built with `pnpm test:image`, again after `test/docker/Dockerfile` changes; without them they are skipped, not failed. In CI, a missing image fails the run.
 - `IMPLEMENTATION_STANDARDS.md`: the few rules the agent that writes the code must know before it starts. `tdd` reads it before it writes code, and the code review checks it.
 
 ## Reading `features/`
@@ -48,9 +48,10 @@ The default labels, each named after its role. See `docs/agents/triage-labels.md
 
 ### Spec
 
-The spec is the Gherkin scenarios in `features/`. Untagged scenarios must pass. `@approved` (agreed, not passing yet) and `@proposed` (not agreed yet) are skipped in CI.
+The spec is the Gherkin scenarios in `features/`. Untagged scenarios must pass. `@approved` (agreed, not passing yet) and `@proposed` (not agreed yet) are skipped in CI. An `@approved` scenario that is also `@manual` is one only a check by hand can try: `docs/macos-checks.md` is its check, and it keeps both tags.
 
-- Run the scenarios as CI does: `pnpm test:features`
+- Run the unit tests and the scenarios as CI does: `pnpm test`
+- Run only the scenarios, with the same tags skipped: `pnpm test:features`
 - Run one scenario by ID, skipped tags included: `pnpm vitest run --project features -t '@id-<area>-<slug>[ )]'`
 
 ### Domain docs
