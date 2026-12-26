@@ -245,6 +245,17 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       expect(textOf(result)).toBe("[timed out after 1 s; the local ssh client was killed, the remote command may still be running]");
     });
 
+    test("a signal that stops the local ssh client is an error, saying the remote command may still be running", async () => {
+      const { f } = await start();
+      await connect(f);
+      const running = sudo(f, "touch /tmp/signal-begun; sleep 5");
+      await expect.poll(() => remoteFileExists(f, "example-host-5", "/tmp/signal-begun"), { timeout: 5_000 }).toBe(true);
+      expect(spawnSync("/usr/bin/pkill", ["-KILL", "-f", "--", `${f.socketDir}/ctl-.*sudo.*signal-begun`]).status).toBe(0);
+      const result = await running;
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe("[exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]");
+    });
+
     test("long output is cut to the last 2000 lines, with a notice first", async () => {
       const { f } = await start();
       await connect(f);
