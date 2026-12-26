@@ -655,7 +655,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       }
       if (uid !== 0 && root) {
         return yield* new ToolError({
-          message: `'${host}' logs in as '${handle.loginUser}', whose user id is ${uid}, not root. Closed the new Connection: use ssh_connect for a Login user that is not root.`,
+          message: `'${host}' logs in as '${handle.loginUser}', whose user id is not 0, so it is not root. Closed the new Connection: use ssh_connect for a Login user that is not root.`,
           cause: undefined,
         });
       }
