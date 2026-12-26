@@ -628,11 +628,18 @@ const notUndoneText = (line: string | undefined, path: string): string | undefin
         ? `Not undone: the process that started the write on the Host ended while other processes of the write still run, so they could still change ${path}.`
         : undefined;
 
+/** What an error says when a signal that the MCP server did not send stopped the local ssh client, without its period. */
+const STOPPED_BY_SIGNAL = "the local ssh client was stopped by a signal";
+
+/** True if a signal stopped the local ssh client. The MCP server sends one itself after a timeout, or past `stdoutLimit`. */
+const stoppedBySignal = (result: RunResult) =>
+  result.code === null && result.notStarted === undefined && !result.timedOut && result.stdoutOverLimit !== true;
+
 /** Why a command that did not end with exit status 0 failed, without text that the Host printed. */
 const failureWithoutOutput = (result: RunResult) => {
   if (result.timedOut) return "timed out";
   if (result.notStarted !== undefined) return "the local ssh client did not start";
-  return result.code === null ? "the local ssh client was stopped by a signal" : `exit ${result.code}`;
+  return result.code === null ? STOPPED_BY_SIGNAL : `exit ${result.code}`;
 };
 
 interface RunOptions {
@@ -711,24 +718,21 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     );
 
   /**
-   * Turn the write's result into the call's failure: withheld first, then timed out, vanished, failed, the SHA-256
-   * not confirmed, or the owner, group and mode not reported. Otherwise, what the Host reported.
+   * Turn the result of a write that did not succeed into the call's failure: withheld first, then timed out, vanished,
+   * stopped by a signal, or failed.
    */
-  const checkPutResult = (o: {
+  const checkWriteSucceeded = (o: {
     readonly tool: string;
     readonly host: string;
     readonly where: string;
     readonly handle: ConnectionHandle;
     readonly password: Redacted.Redacted<string> | undefined;
-    readonly hash: string;
     readonly result: RunResult;
     readonly undone: Undone | undefined;
-    readonly printed: PutOutput;
-    readonly note: BackupNote | undefined;
     readonly vanish: ReturnType<typeof writeVanished>;
   }) =>
     Effect.gen(function* () {
-      const { tool, host, where, handle, password, hash, result, undone, printed, note, vanish } = o;
+      const { tool, host, where, handle, password, result, undone, vanish } = o;
       if (password !== undefined && (holdsPassword(result, password) || (undone !== undefined && holdsPassword(undone.result, password)))) {
         return yield* connections.withhold(host, "sudo");
       }
@@ -739,12 +743,30 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         .vanished(host, handle, result, vanish.outcome)
         .pipe(Effect.mapError((e) => new ToolError({ message: `${e.message}\n${vanish.copy}`, cause: e.cause })));
       if (gone) return yield* new ToolError({ message: `${vanish.vanished}\n${vanish.copy}`, cause: undefined });
+      if (stoppedBySignal(result)) {
+        return yield* new ToolError({
+          message: `${tool} to ${where} failed: ${STOPPED_BY_SIGNAL}. ${vanish.outcome}\n${vanish.copy}`,
+          cause: undefined,
+        });
+      }
       if (result.code !== 0) {
         return yield* new ToolError({
           message: `${tool} to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`}`,
           cause: undefined,
         });
       }
+    });
+
+  /** What the Host reported of a write that succeeded; fails when it did not confirm the SHA-256, or report the owner, group and mode. */
+  const checkPutReport = (o: {
+    readonly tool: string;
+    readonly where: string;
+    readonly hash: string;
+    readonly printed: PutOutput;
+    readonly note: BackupNote | undefined;
+  }) =>
+    Effect.gen(function* () {
+      const { tool, where, hash, printed, note } = o;
       if (printed.checked !== hash) {
         return yield* new ToolError({
           message: `${tool} to ${where}: the Host did not confirm the SHA-256 ${hash}.${printed.backup ? ` Backup of the old file: ${printed.backup}.` : ""}`,
@@ -845,7 +867,8 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           const printed = parsePutOutput(result.out);
           const note = backupNote(printed, recorded);
           const first = note === undefined ? undefined : firstBackupOf(note);
-          const report = yield* checkPutResult({ tool, host, where, handle, password, hash, result, undone, printed, note, vanish }).pipe(
+          const report = yield* checkWriteSucceeded({ tool, host, where, handle, password, result, undone, vanish }).pipe(
+            Effect.andThen(checkPutReport({ tool, where, hash, printed, note })),
             Effect.onExit((exit) =>
               first === undefined || (first._tag === "Created" && exit._tag === "Failure") ? Effect.void : record(first),
             ),
@@ -867,6 +890,12 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           if (yield* connections.vanished(host, handle, up, `The upload to a temporary folder may or may not have run; ${remotePath} was not changed.`)) {
             return yield* new ToolError({
               message: `The Connection to '${host}' vanished during the upload to a temporary folder, before ${remotePath} was written: ${remotePath} was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection.`,
+              cause: undefined,
+            });
+          }
+          if (stoppedBySignal(up)) {
+            return yield* new ToolError({
+              message: `${tool} to ${where} failed: ${STOPPED_BY_SIGNAL}. ${remotePath} was not changed.`,
               cause: undefined,
             });
           }
@@ -1028,6 +1057,12 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         });
       }
       if (yield* connections.vanished(host, handle, result, COMMAND_OUTCOME_UNKNOWN)) return yield* vanishedError(host);
+      if (stoppedBySignal(result)) {
+        return yield* new ToolError({
+          message: `${tool} from ${where} failed: ${STOPPED_BY_SIGNAL}. The local file was not changed.`,
+          cause: undefined,
+        });
+      }
       if (result.code !== 0) {
         return yield* new ToolError({
           message: `${tool} from ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`} The local file was not changed.`,

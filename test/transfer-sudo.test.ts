@@ -1056,6 +1056,8 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         const check = spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${join(f.socketDir, socket ?? "")}`, "x"], { encoding: "utf8" });
         process.kill(Number(/pid=(\d+)/.exec(check.stderr)?.[1]), "SIGKILL");
       };
+      /** Stop the MCP server's running ssh client, not its master, with a signal that the MCP server did not send. */
+      const killClient = (f: Fixture) => spawnSync("pkill", ["-KILL", "-f", `ControlMaster=no.*ControlPath=${f.socketDir}/`]);
       /** While this file exists, rm refuses to remove the Login user's upload folder. */
       const RM_FAILS = "/run/sst-rm-fails";
       beforeAll(() => {
@@ -1172,6 +1174,51 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
             `A copy of the file may be left on the Host, in a folder only root can read. Remove it with ssh_run_sudo: rm -rf -- /tmp/ssh-secrets-mcp-put-${id}\n` +
             copyLeft(folder),
         );
+      });
+
+      test("when a signal stops the local ssh client during the write through sudo, the error says what the file may be, and names root's copy", async () => {
+        const { f } = await connected();
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        slow(`sha256sum ${target}`);
+
+        const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+        await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
+        const id = uploadFolder().replace(/^ssh-secrets-mcp-up-/, "");
+        killClient(f);
+        const result = await call;
+
+        const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
+        expect(textOf(result)).toBe(
+          `ssh_put_sudo to example-host-5:${target} failed: the local ssh client was stopped by a signal. ` +
+            `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
+            `If it existed before, its old content is in the backup /var/backups/ssh-secrets-mcp/${stamp}${target} ` +
+            `or /var/backups/ssh-secrets-mcp/${stamp}-temporary-${id}${target}.\n` +
+            `A copy of the file may be left on the Host, in a folder only root can read. Remove it with ssh_run_sudo: rm -rf -- /tmp/ssh-secrets-mcp-put-${id}`,
+        );
+        wakeSlowed();
+        await eventually(() => noScriptLeft());
+      });
+
+      test("when a signal stops the local ssh client during the upload as the Login user, the write step does not run", async () => {
+        const { f } = await connected();
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        slow("cat");
+
+        const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+        await eventually(() => expect(uploadFolder()).not.toBe(""));
+        killClient(f);
+        const result = await call;
+
+        expect(textOf(result)).toBe(
+          `ssh_put_sudo to example-host-5:${target} failed: the local ssh client was stopped by a signal. ${target} was not changed.`,
+        );
+        sshd.exec(`rm -f ${SLOW}`);
+        expect(remoteFile(target).contents).toBe("old\n");
+        expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
       });
 
       test("during the write through sudo, the Host removes the new file, root's work folder and the upload folder", async () => {
