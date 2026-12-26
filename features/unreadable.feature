@@ -4,6 +4,8 @@ Feature: A file or folder that exists but cannot be read
   I want a call to fail, naming the path and the error code, when a file or folder it needs exists but cannot be read
   So that I see which path to fix, and a permission problem never makes the MCP server guess what the file holds, act as if it were missing or empty, or fall back to a default, without my knowing
 
+  These scenarios are about files and folders on the local machine. `features/transfer.feature` covers a file or folder on the Host that the Login user cannot open.
+
   This is the rule the `pass` store already follows (see `id-credentials-store-unreadable`), made the rule for every file; the scenarios after `id-unreadable-cannot-read` follow from it.
 
   The other cases where a socket cannot be checked follow from `id-unreadable-control-socket-unchecked`: ssh exiting with 255 (`id-tools-exit-255-socket-unchecked`), a new Connection (`id-connect-new-socket-unchecked`), an API forward (`id-api-forward-socket-unchecked`, `id-api-new-forward-socket-unchecked`), `ssh_hosts` (`id-hosts-socket-unchecked`), a sudo leak (`id-sudo-password-exposed-socket-unchecked`), and closing a master (`id-process-close-unchecked-socket`).

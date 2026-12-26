@@ -172,7 +172,7 @@ Feature: Process and lifetime
 
   @id-process-clean-up-fails @approved
   Scenario: A clean-up fails
-    Given a clean-up fails (removing a control socket, the askpass helper's temporary folder, or an ended process's subfolder)
+    Given a clean-up fails (removing a control socket, a forward socket, the askpass helper's temporary folder, or an ended process's subfolder)
     Then the call's result does not change, and the MCP server keeps running
     And it writes one line to stderr naming the path and the error code:
       """

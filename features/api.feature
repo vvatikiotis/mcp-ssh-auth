@@ -50,11 +50,11 @@ Feature: Calling a REST API
     Given the profile's forward is open and its socket exists but cannot be checked
     Then the call fails before the Credential is read, nothing is sent, and no second forward is added
     And the error names the forward socket and the error code
-    And on example-host-2, with the error code `EACCES`, the error starts:
+    And on example-host-2, with the error code `EACCES`, the error is:
       """
-      The forward socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/fwd-Qr78St90Uv12Wx34 on the Connection to 'example-host-2' cannot be checked: EACCES. Nothing was sent.
+      The forward socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/fwd-Qr78St90Uv12Wx34 on the Connection to 'example-host-2' cannot be checked: EACCES. Nothing was sent. The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld /tmp/ssh-secrets-mcp-501 /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78' (Operator-Guide.md, "A control socket cannot be checked").
       """
-    And it goes on with the sentence on what the Operator checks (see `features/unreadable.feature`)
+    And it ends with the sentence on what the Operator checks (see `id-unreadable-operator-check-sentence`)
 
   @id-api-new-forward-socket-unchecked @approved
   Scenario: The socket of a new forward cannot be checked
@@ -63,11 +63,11 @@ Feature: Calling a REST API
     Given `ssh -O forward` succeeded
     When the new forward socket exists but cannot be checked
     Then the call fails, nothing is sent, the MCP server removes the socket file, and the forward does not count as open
-    And for the forward to localhost:8080 on example-host-2, with the error code `EACCES`, the error starts:
+    And for the forward to localhost:8080 on example-host-2, with the error code `EACCES`, the error is:
       """
-      Added the forward to localhost:8080 on the Connection to 'example-host-2', but its socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/fwd-Qr78St90Uv12Wx34 cannot be checked: EACCES. Nothing was sent.
+      Added the forward to localhost:8080 on the Connection to 'example-host-2', but its socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/fwd-Qr78St90Uv12Wx34 cannot be checked: EACCES. Nothing was sent. The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld /tmp/ssh-secrets-mcp-501 /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78' (Operator-Guide.md, "A control socket cannot be checked").
       """
-    And it goes on with the sentence on what the Operator checks (see `features/unreadable.feature`)
+    And it ends with the sentence on what the Operator checks (see `id-unreadable-operator-check-sentence`)
 
   @id-api-host-header @approved
   Scenario: The `Host` header and the TLS SNI value
@@ -146,9 +146,9 @@ Feature: Calling a REST API
     Given `ca_file` has no value (`ca_file:`, or an unquoted `ca_file: ~`, which YAML reads as no value)
     Then the profile is bad, also on an `http` base URL
     And the error says it is empty and names the three forms
-    And for the API profile `example-host-2-app` the error ends:
+    And for the API profile `example-host-2-app` the error is:
       """
-      : api.example-host-2-app.ca_file: is empty (YAML reads a bare ~ as empty); write it as an absolute path, a path starting with ~/, or a path relative to /Users/example-user/.config/ssh-secrets-mcp. Fix the file and restart the MCP server.
+      API profile 'example-host-2-app' is not usable: /Users/example-user/.config/ssh-secrets-mcp/config.yaml: api.example-host-2-app.ca_file: is empty (YAML reads a bare ~ as empty); write it as an absolute path, a path starting with ~/, or a path relative to /Users/example-user/.config/ssh-secrets-mcp. Fix the file and restart the MCP server.
       """
 
   @id-api-auth-bearer @approved
@@ -192,6 +192,17 @@ Feature: Calling a REST API
 
     Given a `basic` profile whose `user` contains `:`
     Then the profile is bad
+
+  @id-api-credential-header-character @approved
+  Scenario: A Credential with a character that an HTTP header cannot carry
+    `basic` and `client_credentials` profiles can send any character: they encode the Credential.
+
+    Given a `bearer` or `header` profile whose Credential holds a character that an HTTP header cannot carry, such as a control character
+    Then the call fails and nothing is sent
+    And for the API profile `example-host-2-app` with the entry `example-user/example-host-2/api/example-host-2-app` the error is:
+      """
+      The Credential of API profile 'example-host-2-app' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent. The Operator checks the first line of pass entry example-user/example-host-2/api/example-host-2-app.
+      """
 
   @id-api-auth-client-credentials @approved
   Scenario: `client_credentials` authentication
@@ -249,6 +260,28 @@ Feature: Calling a REST API
     Given the token request fails
     Then the API call fails with the token endpoint's HTTP status
     And the response body is subject to `features/withheld.feature`
+
+  @id-api-token-no-access-token @approved
+  Scenario: A successful token response without a usable `access_token`
+    Given the token endpoint answers with success
+    And the `access_token` in its response is missing, empty, not text, or holds a space or a character outside printable ASCII
+    Then the API call fails, and the API request is not sent
+    And for the API profile `example-host-2-keycloak` and the HTTP status 200 the error is:
+      """
+      The token endpoint of API profile 'example-host-2-keycloak' answered HTTP 200 without a usable access_token; its response is not shown.
+      """
+
+  @id-api-token-type-other @approved
+  Scenario: A successful token response with a `token_type` other than Bearer
+    Letter case is ignored, and a missing `token_type` counts as Bearer.
+
+    Given the token endpoint answers with success and a usable `access_token`
+    And the `token_type` in its response is not `Bearer`
+    Then the API call fails, and the API request is not sent
+    And for the API profile `example-host-2-keycloak` and the HTTP status 200 the error is:
+      """
+      The token endpoint of API profile 'example-host-2-keycloak' answered HTTP 200 with a token_type other than Bearer; its response is not shown.
+      """
 
   @id-api-agent-sets-only @approved
   Scenario: What the agent can set
@@ -326,6 +359,8 @@ Feature: Calling a REST API
   Scenario: An `api_write` request fails after it may have reached the API
     Given an `api_write` request fails after it may have reached the API (it timed out, the connection dropped, or the Connection vanished)
     Then the error says the API may still have applied the change
+    And it does not say so when the MCP server is sure that the request was not sent, for example when the check of the API's certificate failed
+    And in case of doubt, it says so
 
   @id-api-write-aborted-warning @approved
   Scenario: An `api_write` call is aborted

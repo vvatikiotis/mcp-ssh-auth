@@ -33,10 +33,15 @@ Feature: Harness setup
 
   @id-harness-setup-pi-choices @approved
   Scenario: The choices of the approval prompt
-    The `_sudo` tools (`ssh_run_sudo`, `ssh_put_sudo`, `ssh_get_sudo`) and `ssh_connect_root` offer only allow once and deny (see `id-tools-pi-session-allow`).
-
-    Given the approval extension of the shipped pi settings asks the Operator
+    Given the approval extension of the shipped pi settings asks the Operator before a tool other than those of `id-harness-setup-pi-choices-no-session`
     Then the choices are: allow once; allow this tool for this session (kept in memory only, until pi exits, which is also the MCP server's lifetime, or until `/reload`); deny
+
+  @id-harness-setup-pi-choices-no-session @approved
+  Scenario: The choices of the approval prompt for the `_sudo` tools and `ssh_connect_root`
+    See `id-tools-pi-session-allow`.
+
+    Given the approval extension of the shipped pi settings asks the Operator before `ssh_run_sudo`, `ssh_put_sudo`, `ssh_get_sudo` or `ssh_connect_root`
+    Then the choices are: allow once; deny
 
   @id-harness-setup-pi-no-screen @approved
   Scenario: pi runs with no interactive screen
@@ -49,7 +54,7 @@ Feature: Harness setup
     Given the approval extension of the shipped pi settings asks before `ssh_connect_root`
     Then the prompt starts with a prominent warning:
       """
-      ROOT LOGIN: every `ssh_run` on this Connection runs as root without a prompt.
+      ROOT LOGIN: every ssh_run on this Connection runs as root without a prompt.
       """
 
   @id-harness-setup-claude-code-approvals @approved
@@ -96,8 +101,12 @@ Feature: Harness setup
   @id-harness-setup-claude-code-undo-shipped-rule @approved
   Scenario: Claude Code settings that would undo a shipped rule
     Given the Claude Code installer runs
-    And the existing settings would undo a shipped rule: Unix-socket options, an `allowRead` that re-opens a denied place (an `allowRead` of `~/.ssh/config`, which earlier versions shipped, included), or `sandbox.allowUnsandboxedCommands` or `sandbox.failIfUnavailable` set otherwise
+    And the existing settings would undo a shipped rule: Unix-socket options, an `allowRead` that re-opens a denied place (an `allowRead` of `~/.ssh/config`, which earlier versions shipped, included), entries in `sandbox.excludedCommands`, or `sandbox.allowUnsandboxedCommands` or `sandbox.failIfUnavailable` set otherwise
     Then the installer stops and names the entry
+    And for entries in `sandbox.excludedCommands` the error is:
+      """
+      Nothing installed. /Users/example-user/.claude/settings.json: sandbox.excludedCommands must be empty: Claude Code runs the commands in it outside the sandbox. Remove its entries and run this again.
+      """
 
   @id-harness-setup-pi-undo-shipped-rule @approved
   Scenario: pi settings that would undo a shipped rule
@@ -115,6 +124,33 @@ Feature: Harness setup
     And the config file has a key the MCP server does not know (see `id-config-unknown-key`)
     Then the installer stops too, naming the key
 
+  @id-harness-setup-installer-config-not-yaml @approved
+  Scenario: The config file is not valid YAML, or not a mapping
+    An empty config file is accepted.
+
+    Given an installer runs
+    And the config file is not valid YAML, or it is not a YAML mapping (for example a list)
+    Then the installer stops and writes nothing
+    And for a file that is not valid YAML the error is "Nothing installed. <file>: not valid YAML: <problem>. Fix the file and run this again."
+    And for a list in `~/.config/ssh-secrets-mcp/config.yaml` the error is:
+      """
+      Nothing installed. /Users/example-user/.config/ssh-secrets-mcp/config.yaml: the file must be a YAML mapping. Fix the file and run this again.
+      """
+
+  @id-harness-setup-installer-settings-not-json @approved
+  Scenario: The harness's settings are not valid JSON, or not an object
+    Given an installer runs
+    And the settings file it adds to (`~/.claude/settings.json`, or pi's `guardrails.json`) is not valid JSON, or it is not a JSON object (for example a list)
+    Then the installer stops and writes nothing
+    And for a `~/.claude/settings.json` that is not valid JSON the error is:
+      """
+      Nothing installed. /Users/example-user/.claude/settings.json: not valid JSON. Fix the file and run this again.
+      """
+    And for a list in `~/.claude/settings.json` the error is:
+      """
+      Nothing installed. /Users/example-user/.claude/settings.json: not a JSON object. Fix the file and run this again.
+      """
+
   @id-harness-setup-installer-path-not-absolute @approved
   Scenario: `pass_store`, `pass_path` or `gpg_path` is not an absolute path
     Only `pass_store` changes what the installers install, but a bad config file fails at install time, not later in the MCP server.
@@ -131,7 +167,7 @@ Feature: Harness setup
     And the error names the file and the three keys, says they could not be checked, so nothing was installed, and says it is a bug to report
     And the error is:
       """
-      /Users/example-user/.config/ssh-secrets-mcp/config.yaml: pass_store, pass_path, gpg_path: could not be checked, so nothing was installed. This is a bug, not a problem in the file: report it
+      Nothing installed. /Users/example-user/.config/ssh-secrets-mcp/config.yaml: pass_store, pass_path, gpg_path: could not be checked, so nothing was installed. This is a bug, not a problem in the file: report it
       """
 
   @id-harness-setup-installer-unreadable @approved
@@ -139,6 +175,7 @@ Feature: Harness setup
     Given an installer runs
     And a file it reads exists but cannot be read, or a folder or file it writes cannot be created or written
     Then it stops, naming it and the error code, and changes none of the Operator's settings
+    And there is one exception: when only the write of the approval extension fails, the guardrails rules stay installed (see `id-harness-setup-pi-installer-extension-write-fails`)
 
   @id-harness-setup-installer-shipped-file-missing @approved
   Scenario: A file that this repository ships for the installer is missing or bad
@@ -176,8 +213,10 @@ Feature: Harness setup
   Scenario: Claude Code: the sandbox is on
     The installer stops when the Operator's existing settings set either one otherwise (see `id-harness-setup-claude-code-undo-shipped-rule`).
 
+    Known limit: Claude Code runs the commands in `sandbox.excludedCommands` outside the sandbox. The installer stops when the user settings have entries there. It does not read the settings of a project, which can also have entries.
+
     Given the shipped settings for Claude Code are installed
-    Then the sandbox is on, with `sandbox.allowUnsandboxedCommands: false`, so a Bash command can never run outside the sandbox
+    Then the sandbox is on, with `sandbox.allowUnsandboxedCommands: false`, so the agent cannot ask to run a Bash command outside the sandbox
     And `sandbox.failIfUnavailable: true`, so Bash fails rather than running without the sandbox when it cannot start
 
   @id-harness-setup-claude-code-deny-read @approved

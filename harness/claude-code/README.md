@@ -6,7 +6,7 @@ What it sets:
 
 - `permissions.allow` / `permissions.ask`: one rule for each of the MCP server's tools, `mcp__ssh-secrets-mcp__<tool>`, as in the approvals table (`id-tools-list` in `features/tools.feature`). The `ask` rules prompt on every call, even if an `allow` rule is saved later in any settings file.
 - `sandbox.enabled`: Bash commands run in the sandbox.
-- `sandbox.allowUnsandboxedCommands: false`: a Bash command can never run outside the sandbox.
+- `sandbox.allowUnsandboxedCommands: false`: the agent cannot ask to run a Bash command outside the sandbox. Known limit: Claude Code runs the commands in `sandbox.excludedCommands` outside the sandbox. The installer stops when your user settings have entries there. It does not read the settings of a project, which can also have entries.
 - `sandbox.failIfUnavailable: true`: Bash fails rather than running without the sandbox when it cannot start.
 - `sandbox.filesystem.denyRead` on `~/.password-store`, `~/.gnupg` and all of `~/.ssh`; `Read` and `Edit` deny rules on the same places, which Claude Code also applies to file paths in Bash commands. Nothing under `~/.ssh`, `~/.ssh/config` included, reaches the agent; it learns the Hosts from `ssh_hosts`.
 - `sandbox.filesystem.denyWrite` and `Edit` deny rules on `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`.
@@ -26,7 +26,7 @@ Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP se
    - the previous file is kept as `~/.claude/settings.json.bak`;
    - a `pass_store` from the config file is denied like `~/.password-store`.
 
-   It changes none of your settings, and says why, if the config file or `~/.claude/settings.json` cannot be read or parsed, if `~/.claude` or a file it writes cannot be created or written, if the `settings.json` here is missing, cannot be read or is not a valid JSON object (it then says how to restore it with `git checkout`), if the config file has a key the MCP server does not know (a typo such as `pass_stor`, at the top level or in a Host entry), if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if your user settings set `sandbox.allowUnsandboxedCommands` to anything but `false` or `sandbox.failIfUnavailable` to anything but `true`, set `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`, or have an `allowRead` entry that re-opens a denied read place.
+   It changes none of your settings, and says why, if the config file or `~/.claude/settings.json` cannot be read or parsed, if the config file is not a YAML mapping (an empty file is accepted) or `~/.claude/settings.json` is not a JSON object, if `~/.claude` or a file it writes cannot be created or written, if the `settings.json` here is missing, cannot be read or is not a valid JSON object (it then says how to restore it with `git checkout`), if the config file has a key the MCP server does not know (a typo such as `pass_stor`, at the top level or in a Host entry), if a `pass_store`, `pass_path` or `gpg_path` is not an absolute path, or if your user settings set `sandbox.allowUnsandboxedCommands` to anything but `false` or `sandbox.failIfUnavailable` to anything but `true`, set `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`, have entries in `sandbox.excludedCommands`, or have an `allowRead` entry that re-opens a denied read place.
 3. Register the MCP server at user level, under the name `ssh-secrets-mcp`. The installer prints the exact command, for example:
 
    ```sh

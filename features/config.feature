@@ -17,7 +17,7 @@ Feature: Config file
   @id-config-bad-file @approved
   Scenario: A bad config file
     Given the file is missing, is not valid YAML, its `hosts:` section is bad, or `pass_store`, `pass_path` or `gpg_path` is set but bad (not absolute, missing, cannot be checked (see `features/unreadable.feature`), or for `pass_path` and `gpg_path` not executable)
-    Then the MCP server still starts, and every tool call fails with one error naming the file, the field (if any) and the problem, ending "Fix the file and restart the MCP server."
+    Then the MCP server still starts, and every tool call fails with one error naming the file, the field (if any) and the problem: "<file>: <field>: <problem>. Fix the file and restart the MCP server.", or "<file>: <problem>. Fix the file and restart the MCP server." when it names no field
 
   @id-config-first-problem-only @approved
   Scenario: Only the first problem is reported
@@ -61,7 +61,7 @@ Feature: Config file
     No input is known to cause it.
 
     Given a check of the file, or of an API profile, fails without naming a problem (a bug in the MCP server, not a problem in the file)
-    Then the calls fail as for a bad file (`id-config-bad-file`), or a bad profile (`id-config-bad-profile`), but the error names the file and the field (if any), says it could not be checked, and ends "This is a bug in the MCP server, not a problem in the file: report it." rather than "Fix the file and restart the MCP server."
+    Then the calls fail as for a bad file (`id-config-bad-file`), or a bad profile (`id-config-bad-profile`), but the error names the file and the field (if any), says it could not be checked, and says to report the bug rather than to fix the file
     And for the `auth` of the API profile `example-host-2-app` the error is:
       """
       API profile 'example-host-2-app' is not usable: /Users/example-user/.config/ssh-secrets-mcp/config.yaml: api.example-host-2-app.auth: could not be checked. This is a bug in the MCP server, not a problem in the file: report it.
