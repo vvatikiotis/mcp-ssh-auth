@@ -101,18 +101,21 @@ export const remoteArgs = (handle: ConnectionHandle, command: string): string[] 
 /** The first sentence of the error when the local ssh client did not start; `reason` is `RunResult.notStarted`. */
 export const clientNotStarted = (reason: string) => `The local ssh client did not start: ${reason}.`;
 
-/** What macOS's ssh prints when the master got the command but not ssh's stdin, stdout and stderr. */
-const SEND_FDS_FAILED = "mux_client_request_session: send fds failed";
+/** All that macOS's ssh prints when the master got the command but not ssh's stdin, stdout and stderr. */
+const SEND_FDS_FAILED = /^(?:mm_send_fd: sendmsg\(\d+\): [^\r\n]+\r?\n)?mux_client_request_session: send fds failed\r?\n?$/;
+
+const sendFdsFailed = (result: RunResult) => result.code === 255 && !result.timedOut && SEND_FDS_FAILED.test(result.stderr);
 
 /**
  * Run `command` on the Host through the master. macOS's ssh fails to hand its stdin, stdout and stderr to the master
  * for commands of some sizes around 8 KB; the master then starts no session, so the command runs once more, with
- * spaces in front that change its size.
+ * spaces in front that change its size. After any other failure it is not run again:
+ * after a timeout too, when ssh also exits with 255.
  */
 export const runRemote = (handle: ConnectionHandle, command: string, options: RunOptions): Effect.Effect<RunResult> =>
   runProcess(SSH_BIN, remoteArgs(handle, command), options).pipe(
     Effect.flatMap((result) =>
-      result.stderr.includes(SEND_FDS_FAILED) ? runProcess(SSH_BIN, remoteArgs(handle, `${" ".repeat(256)}${command}`), options) : Effect.succeed(result),
+      sendFdsFailed(result) ? runProcess(SSH_BIN, remoteArgs(handle, `${" ".repeat(256)}${command}`), options) : Effect.succeed(result),
     ),
   );
 

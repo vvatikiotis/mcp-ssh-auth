@@ -805,6 +805,48 @@ describe("ssh_run", () => {
     expect(await readFile(ran, "utf8")).toBe("x".repeat(sizes.length));
   });
 
+  const SEND_FD = String.raw`mm_send_fd: sendmsg(2): Message too long\r\n`;
+  const SEND_FDS_FAILED = String.raw`mux_client_request_session: send fds failed\r\n`;
+  const timesRun = async (file: string) => (await readFile(file, "utf8")).length;
+
+  test.each([
+    ["with other error output before them", `echo warning >&2; printf '${SEND_FD}${SEND_FDS_FAILED}' >&2; exit 255`, 255],
+    ["with other error output after them", `printf '${SEND_FD}${SEND_FDS_FAILED}' >&2; echo more >&2; exit 255`, 255],
+    ["with the last line inside a longer one", `printf 'grep: ${SEND_FDS_FAILED}' >&2; exit 255`, 255],
+    ["with the last line twice", `printf '${SEND_FDS_FAILED}${SEND_FDS_FAILED}' >&2; exit 255`, 255],
+    ["and exits with 1", `printf '${SEND_FD}${SEND_FDS_FAILED}' >&2; exit 1`, 1],
+    ["and exits with 0", `printf '${SEND_FD}${SEND_FDS_FAILED}' >&2`, 0],
+  ])("a command that prints the lines of macOS's ssh failure %s runs once", async (_case, command, code) => {
+    const f = await start();
+    await connect(f);
+    const ran = join(f.dir, "ran");
+    const result = await run(f, `printf x >> ${ran}; ${command}`);
+    expect(textOf(result)).toMatch(new RegExp(`\\n\\[exit ${code}\\]$`));
+    expect(await timesRun(ran)).toBe(1);
+  });
+
+  // On a timeout ssh, ended by the MCP server, exits with 255 too.
+  test("a command that prints only the lines of macOS's ssh failure, then times out, runs once", async () => {
+    const f = await start();
+    await connect(f);
+    const ran = join(f.dir, "ran");
+    const result = await run(f, `printf x >> ${ran}; printf '${SEND_FD}${SEND_FDS_FAILED}' >&2; sleep 10`, { timeout: 1 });
+    expect(textOf(result)).toMatch(/\n\[timed out after 1 s; /);
+    expect(await timesRun(ran)).toBe(1);
+  });
+
+  // The known limit of id-run-send-fds-retry stands in for macOS's ssh, so the lines ssh prints are checked on every OS.
+  test.each([
+    ["both lines", `${SEND_FD}${SEND_FDS_FAILED}`],
+    ["the last line alone", SEND_FDS_FAILED],
+  ])("ssh exiting with 255 after printing %s of macOS's ssh failure and nothing else runs the command once more", async (_case, lines) => {
+    const f = await start();
+    await connect(f);
+    const ran = join(f.dir, "ran");
+    await run(f, `printf x >> ${ran}; printf '${lines}' >&2; exit 255`);
+    expect(await timesRun(ran)).toBe(2);
+  });
+
   test("output with no final newline still ends with [exit N] on its own line", async () => {
     const f = await start();
     await connect(f);
