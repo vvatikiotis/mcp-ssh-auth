@@ -14,7 +14,7 @@ const GROUP_CHECK_MS = 100;
 const PIPE_GRACE_MS = 500;
 
 export interface RunResult {
-  /** The exit code; `null` when a signal ended the process. */
+  /** The exit code; `null` when a signal ended the process, or when it did not start (`notStarted`). */
   readonly code: number | null;
   /** stdout and stderr combined: the last KEPT_OUTPUT_BYTES. */
   readonly out: string;
@@ -23,6 +23,8 @@ export interface RunResult {
   /** The last KEPT_OUTPUT_BYTES of stderr alone. */
   readonly stderr: string;
   readonly timedOut: boolean;
+  /** Set when the program did not start: Node's reason, such as `spawn E2BIG`. `code` is then `null`, with no signal. */
+  readonly notStarted?: string;
   /** With `stdoutLimit`: stdout alone, as bytes, cut at the limit; `out` then holds stderr only. */
   readonly stdout?: Buffer;
   /** With `stdoutLimit`: stdout passed the limit, so the process was ended. */
@@ -68,16 +70,34 @@ const groupGone = (child: ChildProcess): boolean => {
 };
 
 /**
+ * Start the program. Node reports some failures of the OS to start it (`ENOENT`) through the child's "error" event, and
+ * throws the others, such as `E2BIG` for arguments that are too long: those are returned. Any other error is a bug and
+ * is thrown.
+ */
+const start = (cmd: string, args: ReadonlyArray<string>, options: RunOptions): ChildProcessByStdio<Writable | null, Readable, Readable> | Error => {
+  try {
+    return options.input === undefined
+      ? spawn(cmd, args, { env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn(cmd, args, { env: options.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  } catch (e) {
+    if (e instanceof Error && "syscall" in e) return e;
+    throw e;
+  }
+};
+
+/**
  * Run a program and collect its output. The child leads its own process group, so a timeout or an
  * interruption (the tool call was aborted) also ends its children. The Effect ends when the child exits,
  * plus a short grace for the pipes, even if a surviving grandchild still holds them open.
  */
 export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: RunOptions): Effect.Effect<RunResult> =>
   Effect.callback<RunResult>((resume) => {
-    const child: ChildProcessByStdio<Writable | null, Readable, Readable> =
-      options.input === undefined
-        ? spawn(cmd, args, { env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
-        : spawn(cmd, args, { env: options.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = start(cmd, args, options);
+    if (child instanceof Error) {
+      const line = `${child.message}\n`;
+      resume(Effect.succeed({ code: null, out: line, outTruncated: false, stderr: line, timedOut: false, notStarted: child.message }));
+      return;
+    }
     if (options.input !== undefined && child.stdin) {
       // The child may exit without reading all of it (a refused transfer): that is not an error here.
       child.stdin.on("error", () => {});
@@ -114,7 +134,7 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
             timedOut = true;
             terminate();
           }, options.timeoutMs);
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, notStarted?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -122,8 +142,9 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
       child.stdout.destroy();
       child.stderr.destroy();
       const stdout = options.stdoutLimit === undefined ? {} : { stdout: Buffer.concat(stdoutChunks), stdoutOverLimit };
+      const failure = notStarted === undefined ? {} : { notStarted };
       resume(
-        Effect.succeed({ code, out: out.text(), outTruncated: out.truncated, stderr: stderr.text(), timedOut, ...stdout }),
+        Effect.succeed({ code, out: out.text(), outTruncated: out.truncated, stderr: stderr.text(), timedOut, ...failure, ...stdout }),
       );
     };
     let partialLine = "";
@@ -153,7 +174,7 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
     child.on("error", (error) => {
       stderr.push(Buffer.from(`${error.message}\n`));
       out.push(Buffer.from(`${error.message}\n`));
-      finish(null);
+      finish(null, child.pid === undefined ? error.message : undefined);
     });
     child.on("exit", (code) => {
       graceTimer = setTimeout(() => finish(code), PIPE_GRACE_MS);

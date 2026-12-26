@@ -98,6 +98,9 @@ export const remoteArgs = (handle: ConnectionHandle, command: string): string[] 
   command,
 ];
 
+/** The first sentence of the error when the local ssh client did not start; `reason` is `RunResult.notStarted`. */
+export const clientNotStarted = (reason: string) => `The local ssh client did not start: ${reason}.`;
+
 /** What macOS's ssh prints when the master got the command but not ssh's stdin, stdout and stderr. */
 const SEND_FDS_FAILED = "mux_client_request_session: send fds failed";
 
