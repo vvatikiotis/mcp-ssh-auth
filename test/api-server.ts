@@ -2,9 +2,10 @@
  * What the API tests share: a small HTTP server on the test sshd's loopback that plays the API and records each
  * request, a fake `pass` that prints a chosen entry, and an MCP server whose config file names both.
  */
-import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
@@ -78,6 +79,16 @@ export async function fakePass(dir: string, output: string) {
   await chmod(path, 0o755);
   const runs = async () => (await readFile(join(folder, "runs"), "utf8").catch(() => "")).split("\n").filter(Boolean);
   return { path, runs };
+}
+
+/** Run `use` with the path of a fake `pass` that prints `output` exactly, then remove it. */
+export async function withFakePass<A>(output: string, use: (passPath: string) => Promise<A>): Promise<A> {
+  const dir = await mkdtemp(join(tmpdir(), "sst-pass-"));
+  try {
+    return await use((await fakePass(dir, output)).path);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 /**

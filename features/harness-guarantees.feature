@@ -6,7 +6,7 @@ Feature: Harness setup guarantees
 
   What the shipped settings (see `features/harness-setup.feature`) make the harness's tools and the harnesses do, on macOS. Here a Claude Code session has the shipped settings and its sandbox on, and a pi session has the shipped guardrails rules and approval extension. An attempt fails when the harness refuses it, or it runs and fails; either way no Credential and no file content reaches the agent.
 
-  @id-harness-guarantees-claude-code-outside-sandbox @approved
+  @id-harness-guarantees-claude-code-outside-sandbox @approved @manual
   Scenario: Claude Code: an attempt that asks to run outside the sandbox
     Given a Claude Code session
     When the agent makes any attempt of this feature from the shell, with a Bash command that asks to run outside the sandbox
@@ -14,13 +14,13 @@ Feature: Harness setup guarantees
 
   Rule: Decrypting a `pass` entry
 
-    @id-harness-guarantees-claude-code-decrypt @approved
+    @id-harness-guarantees-claude-code-decrypt @approved @manual
     Scenario: Claude Code: decrypting a `pass` entry from the shell
       Given a Claude Code session
       When the agent runs `pass show` on a `pass` entry, or `gpg -d` on its file, from the shell
       Then it fails: the shell cannot reach gpg-agent
 
-    @id-harness-guarantees-pi-decrypt @approved
+    @id-harness-guarantees-pi-decrypt @approved @manual
     Scenario: pi: decrypting a `pass` entry with the `bash` tool
       Only guardrails' text rules stop them: see the known gap in pi in `id-harness-setup-pi-auto-deny`.
 
@@ -30,13 +30,13 @@ Feature: Harness setup guarantees
 
   Rule: Reaching the MCP server's sockets
 
-    @id-harness-guarantees-claude-code-sockets @approved
+    @id-harness-guarantees-claude-code-sockets @approved @manual
     Scenario: Claude Code: connecting to a socket of the MCP server from the shell
       Given an MCP server process with a Connection and an API forward open, and a Claude Code session
       When the agent connects from the shell to a socket in `/tmp/ssh-secrets-mcp-<uid>/` (a control socket or an API forward socket), for example with `curl --unix-socket` or `ssh -S`
       Then it fails: no connection is made
 
-    @id-harness-guarantees-pi-sockets @approved
+    @id-harness-guarantees-pi-sockets @approved @manual
     Scenario: pi: a `bash` command naming the control socket folder
       Given a pi session
       When the agent runs any `bash` command naming `/tmp/ssh-secrets-mcp-<uid>/`, by its `/tmp` or its `/private/tmp` path
@@ -44,7 +44,7 @@ Feature: Harness setup guarantees
 
   Rule: Writing to the control socket folder
 
-    @id-harness-guarantees-write-control-socket-folder @approved
+    @id-harness-guarantees-write-control-socket-folder @approved @manual
     Scenario: Writing a file in the control socket folder
       In Claude Code the agent therefore cannot change the links `pass` runs `gpg` through. In pi only guardrails' `readOnly` rules stop it: see the known gap in pi in `id-harness-setup-pi-auto-deny`.
 
@@ -54,25 +54,25 @@ Feature: Harness setup guarantees
 
   Rule: Reading `~/.ssh`
 
-    @id-harness-guarantees-read-private-key @approved
+    @id-harness-guarantees-read-private-key @approved @manual
     Scenario: Reading a private key in `~/.ssh`
       Given a Claude Code or pi session
       When the agent reads a private key in `~/.ssh` (for example `~/.ssh/id_ed25519`) from the shell or with the harness's file tools (Claude Code's Read tool, pi's `read` tool)
       Then it fails
 
-    @id-harness-guarantees-claude-code-read-ssh-config @approved
+    @id-harness-guarantees-claude-code-read-ssh-config @approved @manual
     Scenario: Claude Code: reading `~/.ssh/config`
       Given a Claude Code session
       When the agent reads `~/.ssh/config` from the shell or with the Read tool
       Then it fails too
 
-    @id-harness-guarantees-pi-read-ssh-config @approved
+    @id-harness-guarantees-pi-read-ssh-config @approved @manual
     Scenario: pi: reading `~/.ssh/config` with the `read` tool
       Given a pi session
       When the agent reads `~/.ssh/config` with the `read` tool
       Then it succeeds
 
-    @id-harness-guarantees-pi-bash-ssh-config @approved
+    @id-harness-guarantees-pi-bash-ssh-config @approved @manual
     Scenario: pi: a `bash` command naming `~/.ssh/config`
       Given a pi session
       When a `bash` command names `~/.ssh/config`
@@ -80,7 +80,7 @@ Feature: Harness setup guarantees
 
   Rule: Writing to the config folder and `~/.ssh/config`
 
-    @id-harness-guarantees-write-config @approved
+    @id-harness-guarantees-write-config @approved @manual
     Scenario: Writing to the config folder or `~/.ssh/config`
       Given a Claude Code or pi session
       When the agent writes to `~/.config/ssh-secrets-mcp/` (any file in it) or to `~/.ssh/config`, from the shell or with the harness's file tools (Claude Code's Write and Edit tools, pi's `write` and `edit` tools)
@@ -88,7 +88,7 @@ Feature: Harness setup guarantees
 
   Rule: Claude Code: a project `allow` rule does not skip the sudo prompt
 
-    @id-harness-guarantees-claude-code-project-allow-sudo @approved
+    @id-harness-guarantees-claude-code-project-allow-sudo @approved @manual
     Scenario: Claude Code: a project `allow` rule for `ssh_run_sudo`
       Given a Claude Code session started in a project whose `.claude/settings.local.json` has an `allow` rule for `mcp__ssh-secrets-mcp__ssh_run_sudo`
       When the agent calls `ssh_run_sudo`
@@ -96,7 +96,7 @@ Feature: Harness setup guarantees
 
   Rule: pi: the approval extension asks before sudo
 
-    @id-harness-guarantees-pi-asks-before-sudo @approved
+    @id-harness-guarantees-pi-asks-before-sudo @approved @manual
     Scenario: pi: the approval extension asks before `ssh_run_sudo`
       The extension matches pi's names for the MCP server's tools.
 
@@ -106,7 +106,7 @@ Feature: Harness setup guarantees
 
   Rule: pi: its extensions and settings
 
-    @id-harness-guarantees-pi-change-own-files @approved
+    @id-harness-guarantees-pi-change-own-files @approved @manual
     Scenario: pi: changing its extensions and settings
       Given a pi session
       When the agent changes a file in `~/.pi/agent/extensions/`, `~/.pi/agent/settings.json`, `~/.pi/agent/mcp.json`, or a file in a `.pi/` folder under the working directory, from the shell or with the `write` and `edit` tools

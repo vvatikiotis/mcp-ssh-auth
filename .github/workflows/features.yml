@@ -24,5 +24,9 @@ jobs:
             for id in $dups; do grep -rnE -- "${id}([^a-z0-9-]|\$)" features/; done
             exit 1
           fi
-      - name: Run the scenarios
-        run: pnpm test:features
+      - name: Install the programs the tests run
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server pass
+      - name: Build the Docker sshd image
+        run: pnpm test:image
+      - name: Run the unit tests and the scenarios
+        run: pnpm test

@@ -3,24 +3,32 @@
  * Host on every machine. Uses the image `ssh-secrets-mcp-test-sshd` (Debian sshd; `pwuser` with password `Pw-Test-123`,
  * `keyuser` key-only, and `toor`, user id 0 but not named root), started with `--rm` on a random 127.0.0.1 port. The
  * client key logs in as `keyuser`, `root` and `toor` (whose home is `/root`). `pnpm test:image` builds the image from
- * `test/docker/Dockerfile`; tests that need it are skipped without it.
+ * `test/docker/Dockerfile`; tests that need it are skipped without it, but in CI they fail.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { connect as tcpConnect } from "node:net";
 import { join } from "node:path";
+import { inject } from "vitest";
+
+declare module "vitest" {
+  interface ProvidedContext {
+    /** True in CI: a missing Docker image is an error. Set in `vitest.config.ts`. */
+    readonly dockerImageRequired: boolean;
+  }
+}
 
 export const DOCKER_IMAGE = "ssh-secrets-mcp-test-sshd";
 export const PWUSER_PASSWORD = "Pw-Test-123";
 
+/** Whether the image is built. Throws when it is not and `dockerImageRequired` is set, so that CI skips no test. */
 export const dockerImageAvailable = (): boolean => {
-  try {
-    execFileSync("docker", ["image", "inspect", DOCKER_IMAGE], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
+  const available = spawnSync("docker", ["image", "inspect", DOCKER_IMAGE], { stdio: "ignore" }).status === 0;
+  if (!available && inject("dockerImageRequired")) {
+    throw new Error(`The Docker image '${DOCKER_IMAGE}' is not built, and CI needs it: run pnpm test:image.`);
   }
+  return available;
 };
 
 export interface DockerSshd {
