@@ -1,4 +1,4 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Clock, DateTime, Deferred, Effect, FileSystem, Redacted, Semaphore } from "effect";
 import type { SecureRandom } from "effect/crypto";
@@ -420,10 +420,12 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   let closing = false;
 
   /** ssh leaves a forward's socket file behind when the master exits; the MCP server removes it. */
-  const removeForwards = (connection: Connection) => {
-    for (const socket of connection.forwards.values()) rmSync(socket, { force: true });
-    connection.forwards.clear();
-  };
+  const removeForwards = (connection: Connection) =>
+    Effect.suspend(() => {
+      const sockets = [...connection.forwards.values()];
+      connection.forwards.clear();
+      return Effect.forEach(sockets, (socket) => cleanUp(socket, { recursive: false }, options.warn), { discard: true });
+    });
 
   const forget = (alias: string) =>
     Effect.gen(function* () {
@@ -431,7 +433,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       open.delete(alias);
       if (connection) {
         yield* cleanUp(connection.handle.controlPath, { recursive: false }, options.warn);
-        removeForwards(connection);
+        yield* removeForwards(connection);
       }
     });
 
@@ -458,7 +460,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       );
       if (there) return connection;
       if (open.get(alias) === connection) open.delete(alias);
-      removeForwards(connection);
+      yield* removeForwards(connection);
       return undefined;
     });
 
@@ -482,7 +484,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   const closeConnection = (alias: string, connection: Connection) =>
     Effect.gen(function* () {
       if (open.get(alias) === connection) open.delete(alias);
-      yield* exitMaster(connection.handle).pipe(Effect.ensuring(Effect.sync(() => removeForwards(connection))));
+      yield* exitMaster(connection.handle).pipe(Effect.ensuring(removeForwards(connection)));
     });
 
   const stoppedError = (host: string) =>

@@ -4,6 +4,7 @@ import { chmod, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { connectExampleHost4, fakePass, startApiFixture, startTestApi } from "./api-server.ts";
 import { failingFileSystem } from "./failing-file-system.ts";
 import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
@@ -441,6 +442,27 @@ describe("Connection lifetime", () => {
     await f.callTool("ssh_close", { host: "example-host-4" });
     expect(masterAnswers(socket)).toBe(false);
     expect(await f.sockets()).toEqual([]);
+  });
+
+  test("ssh_close succeeds when a forward socket cannot be removed, and writes one line to stderr", async () => {
+    const api = await startTestApi();
+    const pass = await fakePass(sshd.dir, "Bearer-Test-Credential-42\n");
+    const profile = `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: []\n`;
+    try {
+      const f = await startApiFixture(sshd, pass.path, profile, {
+        fileSystem: failingFileSystem((method, p) => (method === "remove" && basename(p).startsWith("fwd-") ? "EACCES" : undefined)),
+      });
+      fixture = f;
+      await connectExampleHost4(f, sshd);
+      expect(textOf(await f.callTool("api_get", { profile: "app", path: "/" }))).toBe("HTTP 200 OK\nok");
+      const forward = (await f.sockets()).find((name) => name.startsWith("fwd-")) ?? "";
+      const closed = await f.callTool("ssh_close", { host: "example-host-4" });
+      expect(closed.isError).toBeFalsy();
+      expect(textOf(closed)).toBe("Closed the Connection to 'example-host-4'.");
+      expect(f.warnings).toEqual([`ssh-secrets-mcp: could not remove ${join(f.socketDir, forward)}: EACCES`]);
+    } finally {
+      await api.stop();
+    }
   });
 
   test.each(["ControlMaster yes", "ControlMaster ask"])(
