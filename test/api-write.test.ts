@@ -2,7 +2,7 @@
  * api_write with a bearer API profile. As in api-get.test.ts, the local test sshd is the Host and a small HTTP server
  * on its loopback is the API; it records each request's method, path, headers and body.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -233,6 +233,22 @@ describe("timeout and abort", () => {
       `The request to API profile 'app' (http://localhost:${api.port}, as seen from 'example-host-4') failed: socket hang up. ` +
         "The API may still have applied the change; check before repeating it.",
     );
+  });
+
+  test("a forward whose socket is gone before the request does not say the API may have applied the change", async () => {
+    const { f, pass } = await start();
+    const [control] = await f.sockets();
+    // The Credential is read after the forward is there, and before the request.
+    await writeFile(
+      pass.path,
+      `#!/bin/sh\nfor s in '${f.socketDir}'/fwd-*; do [ -S "$s" ] && /bin/rm "$s"; done\necho '${CREDENTIAL}'\n`,
+    );
+
+    const result = await f.callTool("api_write", { profile: "app", method: "POST", path: "/users", body: "{}" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/^The request to API profile 'app' \(\S+, as seen from 'example-host-4'\) failed: connect ENOENT \S+$/);
+    expect(await f.sockets()).toEqual([control]);
+    expect(api.seen).toEqual([]);
   });
 
   test("a Connection that vanished during the request also says the API may still have applied the change", async () => {
