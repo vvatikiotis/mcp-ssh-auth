@@ -949,6 +949,38 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       await eventuallyWithin(20_000, () => noScriptLeft());
     }, 40_000);
 
+    test("when the tool call is aborted and the command that undoes the write fails, ssh_put_sudo writes one line to stderr, without what the Host printed", async () => {
+      const { f } = await connected();
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      slow(`sha256sum ${target}`);
+
+      const abort = new AbortController();
+      const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target }, abort.signal);
+      await eventually(() => expect(remoteFile(target).contents).toBe("new\n"));
+      const id = sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-put-'").trim().replace(/^ssh-secrets-mcp-put-/, "");
+      const stamp = sshd.exec("ls /var/backups/ssh-secrets-mcp").trim();
+      // Undoing restores the file with cat: one that prints the sudo password, and ends the script with sudo's exit status.
+      sshd.exec(
+        `mv /usr/bin/cat /usr/bin/cat.kept && printf '%s\\n' '#!/bin/sh' 'echo "captured: ${PWUSER_PASSWORD}" >&2; kill -KILL $PPID' > /usr/bin/cat && chmod 0755 /usr/bin/cat`,
+      );
+      try {
+        abort.abort();
+        await expect(call).rejects.toThrow();
+        await eventually(() => expect(f.warnings).not.toEqual([]));
+      } finally {
+        sshd.exec("mv /usr/bin/cat.kept /usr/bin/cat");
+      }
+
+      expect(f.warnings.map((line) => line.replace(/\(exit \d+\)/, "(exit N)"))).toEqual([
+        `ssh-secrets-mcp: ssh_put_sudo to example-host-5:${target} was aborted. Undoing the write failed (exit N). ` +
+          `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
+          `If it existed before, its old content is in the backup /var/backups/ssh-secrets-mcp/${stamp}${target} ` +
+          `or /var/backups/ssh-secrets-mcp/${stamp}-temporary-${id}${target}.`,
+      ]);
+    });
+
     test("on timeout during the upload as the Login user, the remote file is unchanged", async () => {
       const { f } = await connected(fast);
       const target = join(remote, "app.conf");
