@@ -156,6 +156,10 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   /** Write a flag file on the Host. */
   const flag = (path: string, contents: string) => sshd.exec(`printf %s ${shQuote(contents)} > ${path} && chmod 0666 ${path}`);
 
+  /** Run `line` at the start of the Login user's ~/.bashrc, which bash reads before every command the MCP server sends. */
+  const shellFilesRun = (line: string) =>
+    sshd.exec(`cp -p ${HOME}/.bashrc ${HOME}/.bashrc.orig && { printf '%s\\n' ${shQuote(line)}; /usr/bin/cat ${HOME}/.bashrc.orig; } > ${HOME}/.bashrc`);
+
   /** The private folders that ssh_put left in the Host's /tmp. */
   const workFolders = () => host.list("/tmp").filter((name) => name.startsWith("ssh-secrets-mcp-"));
 
@@ -167,6 +171,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
     sshd.exec(
       `/usr/bin/rm -rf ${FLAGS}/* ${HOME}/.ssh-secrets-mcp-backups /tmp/ssh-secrets-mcp-*${remote === "" ? "" : ` ${shQuote(remote)}`}`,
     );
+    sshd.exec(`if [ -f ${HOME}/.bashrc.orig ]; then mv ${HOME}/.bashrc.orig ${HOME}/.bashrc; fi`);
     remote = "";
   });
 
@@ -526,6 +531,22 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} timed out after 1.5 s. ${target} was not changed.`);
       noScriptLeft();
       expect(workFolders()).toEqual([]);
+      expect(host.read(target)).toBe("old\n");
+    });
+
+    test("on timeout before the script started, finds no work folder and undoes nothing", async () => {
+      const f = await connected(fast);
+      const target = join(remote, "app.conf");
+      host.write(target, "old\n");
+      await local.write(join(f.workDir, "app.conf"), "new\n");
+      // The Login user's shell files stall the write's command, and never start the script.
+      shellFilesRun(`case $BASH_EXECUTION_STRING in *want=*) exec sleep 5;; esac`);
+
+      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+
+      expect(textOf(result)).toBe(
+        `ssh_put to example-host-4:${target} timed out after 1.5 s. The remote step had already ended, or had not started, so there was nothing to undo; check ${target}.`,
+      );
       expect(host.read(target)).toBe("old\n");
     });
 
