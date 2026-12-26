@@ -321,7 +321,7 @@ const writeVanished = (o: {
  * `NOT_UNDONE` line naming why it did not undo.
  */
 const undoScript = (file: string, work: string) => `t=${shQuote(file)}; w=${work}
-if [ ! -d "$w" ] || [ -L "$w" ] || [ ! -O "$w" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; exit 0; fi
+if [ ! -d "$w" ] || [ -L "$w" ] || [ ! -O "$w" ]; then echo "The remote step had already ended, or had not started, so there was nothing to undo; check $t."; exit 0; fi
 not_undone() { rm -rf -- "$w"; echo ${NOT_UNDONE}$1; exit 0; }
 ${PROC_STAT}if [ -f "$w/group" ]; then
   g=; start=
