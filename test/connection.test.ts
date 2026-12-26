@@ -78,7 +78,7 @@ describe.each(["ssh_connect", "ssh_connect_root"])("%s refuses without connectin
     const result = await f.callTool(tool, { host: "example-host-4", address: sshd.address });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `~/.ssh/config sets no User for 'example-host-4'. Not connecting: ssh would fall back to the local username '${sshd.user}'. The Operator adds 'User <name>' to its Host block.`,
+      `~/.ssh/config sets no User for 'example-host-4' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username '${sshd.user}'. Not connecting. The Operator adds 'User <name>' to the Host's own block.`,
     );
     await expectNoConnection(f);
   });
