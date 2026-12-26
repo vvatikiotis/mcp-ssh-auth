@@ -598,14 +598,17 @@ const getSuccessText = (o: {
 const holdsPassword = (result: RunResult, password: Redacted.Redacted<string>) =>
   [result.out, result.stderr, sshReason(result.stderr)].some((text) => mustWithhold(text, password, result.outTruncated));
 
-/**
- * What undoing a stopped `ssh_put` or `ssh_put_sudo` said (`text`), and the result of its command, for the withheld
- * check. `notUndone`: it did not undo, as a process of the write may still run.
- */
+/** What came of undoing a stopped `ssh_put` or `ssh_put_sudo`. */
 interface Undone {
+  /** What the error after a timeout says of it. */
   readonly text: string;
+  /**
+   * What the line on stderr after an abort says of it, never with text that the Host printed: nothing searches that
+   * line for the sudo password. Unset when undoing worked: no line is written.
+   */
+  readonly abortText: string | undefined;
+  /** The result of its command, for the withheld check. */
   readonly result: RunResult;
-  readonly notUndone: boolean;
 }
 
 /** The write's result, and what undoing it said if it timed out. */
@@ -624,6 +627,13 @@ const notUndoneText = (line: string | undefined, path: string): string | undefin
       : line === `${NOT_UNDONE}leader`
         ? `Not undone: the process that started the write on the Host ended while other processes of the write still run, so they could still change ${path}.`
         : undefined;
+
+/** Why a command that did not end with exit status 0 failed, without text that the Host printed. */
+const failureWithoutOutput = (result: RunResult) => {
+  if (result.timedOut) return "timed out";
+  if (result.notStarted !== undefined) return "the local ssh client did not start";
+  return result.code === null ? "the local ssh client was stopped by a signal" : `exit ${result.code}`;
+};
 
 interface RunOptions {
   readonly password?: Redacted.Redacted<string> | undefined;
@@ -671,30 +681,32 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     });
 
   /**
-   * Stop a timed-out or aborted `ssh_put` or `ssh_put_sudo` on the Host and undo its write. `outcome`: what the file
-   * may be, when a process of the write may still run and nothing was undone.
+   * Stop a timed-out or aborted `ssh_put` or `ssh_put_sudo` on the Host and undo its write. `vanish`: what the
+   * file may be and which copy may be left, when the write was not undone, or nobody knows.
    */
   const undoPut = (o: {
     readonly handle: ConnectionHandle;
     readonly remotePath: string;
     readonly work: string;
     readonly password: Redacted.Redacted<string> | undefined;
-    readonly outcome: string;
+    readonly vanish: ReturnType<typeof writeVanished>;
   }) =>
     runScript(o.handle, undoScript(o.remotePath, o.work), { password: o.password, timeoutMs: UNDO_TIMEOUT_MS }).pipe(
       Effect.map((r): Undone => {
+        const { outcome, copy } = o.vanish;
         if (r.code !== 0 || r.timedOut) {
+          const failure = failureWithoutOutput(r);
+          const reason = r.timedOut ? failure : sshReason(r.stderr) || failure;
           return {
             result: r,
-            notUndone: false,
-            text: `Undoing the write failed (${r.timedOut ? "timed out" : sshReason(r.stderr) || `exit ${r.code}`}); check ${o.remotePath} and the backups in ${(o.password === undefined ? USER_BACKUPS : SUDO_BACKUPS).shown} on the Host.`,
+            text: `Undoing the write failed (${reason}). ${outcome}\n${copy}`,
+            abortText: `Undoing the write failed (${failure}). ${outcome}`,
           };
         }
         const text = r.out.trim();
         const notUndone = notUndoneText(text.split("\n").at(-1), o.remotePath);
-        return notUndone === undefined
-          ? { result: r, notUndone: false, text }
-          : { result: r, notUndone: true, text: `${notUndone} ${o.outcome}` };
+        if (notUndone === undefined) return { result: r, text, abortText: undefined };
+        return { result: r, text: `${notUndone} ${outcome}`, abortText: `${notUndone} ${outcome}` };
       }),
     );
 
@@ -775,7 +787,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         work,
         throughSudo: sudo !== undefined,
       });
-      const undoing = { handle, remotePath, work, password, outcome: vanish.outcome };
+      const undoing = { handle, remotePath, work, password, vanish };
       const deadline = (yield* Clock.currentTimeMillis) + options.timeoutMs;
       /** The time the call has left, for the next step on the Host. */
       const timeLeft = Effect.map(Clock.currentTimeMillis, (now) => deadline - now);
@@ -815,7 +827,11 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             // An aborted call: the ssh client is gone, but the script may still be writing on the Host.
             Effect.onInterrupt(() =>
               undoPut(undoing).pipe(
-                Effect.tap((u) => (u.notUndone ? Effect.sync(() => options.warn(`ssh-secrets-mcp: ${tool} to ${where} was aborted. ${u.text}`)) : Effect.void)),
+                Effect.tap((u) =>
+                  u.abortText === undefined
+                    ? Effect.void
+                    : Effect.sync(() => options.warn(`ssh-secrets-mcp: ${tool} to ${where} was aborted. ${u.abortText}`)),
+                ),
               ),
             ),
           );

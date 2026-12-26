@@ -776,6 +776,27 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       );
     });
 
+    test.each([
+      ["prints an error", "", (work: string) => `rm: cannot remove '${work}': Permission denied`],
+      ["prints none", "exec 2>/dev/null; ", () => "exit 1"],
+    ])("on timeout, when the command that undoes the write fails and %s, the error gives the reason, says what the file may be, and names the copy", async (_, silence, reason) => {
+      const f = await connected({ ...fast, clock: testClock() });
+      const target = join(remote, "app.conf");
+      host.write(target, "old\n");
+      await local.write(join(f.workDir, "app.conf"), "new\n");
+      slow("sha256sum", target);
+      // Undoing removes the script's work folder last.
+      flag(RM_FAILS_FLAG, "/tmp/ssh-secrets-mcp-put-\n");
+      shellFilesRun(`case $BASH_EXECUTION_STRING in *not_undone*) ${silence}:;; esac`);
+
+      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+
+      const { work, id } = workFolder();
+      expect(textOf(result)).toBe(
+        `ssh_put to example-host-4:${target} timed out after 1.5 s. Undoing the write failed (${reason(work)}). ${writeOutcome(target, id)}\n${copyLeft(id)}`,
+      );
+    });
+
     // The test changes the mode of the control socket, which root ignores.
     test.skipIf(runsAsRoot)("when the MCP server cannot tell whether the Connection vanished during the write, the error says what the file may be", async () => {
       const f = await connected({ clock: testClock() });
