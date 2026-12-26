@@ -5,23 +5,29 @@ import { defineConfig } from "vitest/config";
  * Two projects: `unit` runs the tests in `test/`, `features` runs the Gherkin scenarios in `features/` with QuickPickle.
  * FEATURES_SKIP_TAGS (comma-separated, e.g. `@approved,@proposed`) adds tags to skip; the `test` and `test:features`
  * scripts set it, so a run without it, such as one scenario by ID, also runs the skipped tags.
+ * A step may take SCENARIO_TIMEOUT: the first step that needs a server, such as the Docker sshd, waits for its start.
+ * In CI (`CI=true`) the Docker image must be there; elsewhere the tests that need it are skipped without it.
  */
 const skipTags = ["@skip", ...(process.env["FEATURES_SKIP_TAGS"]?.split(",").filter((tag) => tag !== "") ?? [])];
+
+const SCENARIO_TIMEOUT = 60_000;
 
 export default defineConfig({
   test: {
     testTimeout: 20_000,
+    provide: { dockerImageRequired: process.env["CI"] === "true" },
     projects: [
       { extends: true, test: { name: "unit", include: ["test/**/*.test.ts"] } },
       {
         extends: true,
-        plugins: [quickpickle({ skipTags })],
+        plugins: [quickpickle({ skipTags, stepTimeout: SCENARIO_TIMEOUT })],
         // QuickPickle writes the skip into the transformed file, and Vitest's module cache does not see
         // FEATURES_SKIP_TAGS, so a cached file would keep the skip of an earlier run.
         test: {
           name: "features",
           include: ["features/**/*.feature"],
           setupFiles: ["test/steps/index.ts"],
+          testTimeout: SCENARIO_TIMEOUT,
           fsModuleCache: false,
         },
       },
