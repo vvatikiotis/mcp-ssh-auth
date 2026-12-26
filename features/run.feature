@@ -17,7 +17,7 @@ Feature: Running commands
   Scenario: The result of a command
     Given `ssh_run` runs a command
     Then the result is the combined stdout and stderr, then `[exit N]`
-    And another line replaces `[exit N]` after a timeout (`id-run-timeout-line`), or when a signal stopped the local ssh client (`id-run-signal`)
+    And another line replaces `[exit N]` after a timeout (`id-run-timeout-line`), when a signal stopped the local ssh client (`id-run-signal`), or after exit 255 (`id-run-exit-255`)
 
   @id-run-error-result @approved
   Scenario: A non-zero exit or a timeout
@@ -54,11 +54,24 @@ Feature: Running commands
 
   @id-run-signal @approved
   Scenario: A signal stops the local ssh client
+    ssh catches some signals, such as `SIGTERM`, and exits with 255: `id-run-exit-255` then applies.
+
     Given `ssh_run` runs a command
     When a signal that the MCP server did not send stops the local ssh client
     Then the result is an error result: the output so far, then this line in place of `[exit N]`:
       """
       [exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]
+      """
+
+  @id-run-exit-255 @approved
+  Scenario: ssh exits with 255, and the Connection is open
+    ssh gives the remote command's own exit status, and exits with 255 itself after an error or a signal that it catches. The MCP server cannot tell these apart.
+
+    Given `ssh_run` runs a command
+    When ssh exits with 255, and the Connection is still open (see `id-tools-check-open`)
+    Then the result is an error result: the output so far, then this line in place of `[exit N]`:
+      """
+      [exit 255; the remote command exited with 255, or the local ssh client failed or was stopped and the remote command may still be running]
       """
 
   @id-run-client-not-started @approved

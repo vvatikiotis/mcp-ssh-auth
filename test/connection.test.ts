@@ -1,13 +1,20 @@
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
+import { Layer } from "effect";
+import { SecureRandom } from "effect/crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { connectExampleHost4, fakePass, startApiFixture, startTestApi } from "./api-server.ts";
 import { failingFileSystem } from "./failing-file-system.ts";
 import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
+
+/** The last line of a command's result when ssh exits with 255 and the Connection is open. */
+const EXIT_255 =
+  "[exit 255; the remote command exited with 255, or the local ssh client failed or was stopped and the remote command may still be running]";
 
 let sshd: TestSshd;
 beforeAll(async () => {
@@ -628,7 +635,7 @@ describe("vanished Connection", () => {
     const line = `Control socket connect(${socket}): Connection refused`;
     const ran = await f.callTool("ssh_run", { host: "example-host-4", command: `echo '${line}' >&2; exit 255` });
     expect(ran.isError).toBe(true);
-    expect(textOf(ran)).toBe(`${line}\n[exit 255]`);
+    expect(textOf(ran)).toBe(`${line}\n${EXIT_255}`);
     expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
     expect(masterAnswers(socket)).toBe(true);
     expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
@@ -843,7 +850,7 @@ describe("ssh_run", () => {
     await connect(f);
     const ran = join(f.dir, "ran");
     const result = await run(f, `printf x >> ${ran}; ${command}`);
-    expect(textOf(result)).toMatch(new RegExp(`\\n\\[exit ${code}\\]$`));
+    expect(textOf(result).split("\n").at(-1)).toBe(code === 255 ? EXIT_255 : `[exit ${code}]`);
     expect(await timesRun(ran)).toBe(1);
   });
 
@@ -920,6 +927,20 @@ describe("ssh_run", () => {
     expect(textOf(result)).toBe(
       "begun\n[exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]",
     );
+  });
+
+  // ssh catches SIGTERM and exits with 255, as a remote command can too.
+  test("a SIGTERM that stops the local ssh client is an error with exit 255, saying the remote command may still be running", async () => {
+    const f = await start();
+    await connect(f);
+    const begun = join(f.dir, "begun");
+    const running = run(f, `echo begun; touch ${begun}; sleep 5`);
+    await expect.poll(() => existsSync(begun)).toBe(true);
+    expect(spawnSync("/usr/bin/pkill", ["-TERM", "-f", "--", `${await controlSocket(f)}.*touch ${begun}`]).status).toBe(0);
+    const result = await running;
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`begun\n${EXIT_255}`);
+    expect(textOf(await run(f, "echo again"))).toBe("again\n[exit 0]");
   });
 
   test("a command too long for the OS fails, saying that ssh did not start and nothing was run; the Connection stays usable", async () => {
@@ -1159,6 +1180,70 @@ test("an 'id -u' whose local ssh client does not start fails ssh_connect, saying
   );
   noMasterRuns(f);
   await expectNoConnection(f);
+});
+
+test("a new master whose 'ssh -O exit' does not start: the error stays the same, and one line goes to stderr", async () => {
+  // An environment too long for the OS from the check of the new control socket on, the clean-up included.
+  const f = await start({
+    fileSystem: failingFileSystem((method, p) => {
+      if (method === "access" && basename(p).startsWith("ctl-")) vi.stubEnv("SST_TOO_LONG", "x".repeat(3_000_000));
+      return undefined;
+    }),
+  });
+  try {
+    const result = await connect(f).finally(() => vi.unstubAllEnvs());
+    expect(textOf(result)).toMatch(/the local ssh client did not start: spawn E2BIG\. Closed the new Connection\.$/);
+    const socket = /master of (\S+):/.exec(f.warnings.join("\n"))?.[1] ?? "";
+    expect(dirname(socket)).toBe(f.socketDir);
+    expect(basename(socket)).toMatch(/^ctl-/);
+    expect(f.warnings).toEqual([`ssh-secrets-mcp: could not close the master of ${socket}: the local ssh client did not start: spawn E2BIG`]);
+    await expectNoConnection(f);
+  } finally {
+    spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
+  }
+});
+
+test("a login whose local ssh client does not start fails, saying so and that nothing was opened", async () => {
+  // An environment too long for the OS from the name of the new control socket on: after ssh -G, before the login.
+  let connecting = false;
+  const f = await start({
+    secureRandom: Layer.succeed(
+      SecureRandom.SecureRandom,
+      SecureRandom.make((size) => {
+        if (connecting) vi.stubEnv("SST_TOO_LONG", "x".repeat(3_000_000));
+        return randomBytes(size);
+      }),
+    ),
+  });
+  connecting = true;
+  const result = await connect(f).finally(() => vi.unstubAllEnvs());
+  expect(result.isError).toBe(true);
+  expect(textOf(result)).toBe(
+    `Login to 'example-host-4' as '${sshd.user}' failed: the local ssh client did not start: spawn E2BIG. Nothing was opened.`,
+  );
+  await expectNoConnection(f);
+});
+
+test("a signal that stops the local ssh client during the login fails ssh_connect, saying so", async () => {
+  // A Host that accepts the TCP connection and never answers.
+  const sockets: Socket[] = [];
+  const silent = createServer((socket) => sockets.push(socket));
+  await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  const address = silent.address();
+  const port = typeof address === "object" ? address?.port : undefined;
+  try {
+    const f = await start({ sshConfig: `Host example-host-4\n  HostName 127.0.0.1\n  Port ${port}\n  User ${sshd.user}\n  IdentityFile ${sshd.clientKey}\n` });
+    const connecting = f.callTool("ssh_connect", { host: "example-host-4", address: `127.0.0.1:${port}` });
+    await expect.poll(() => sockets.length, { timeout: 5_000 }).toBe(1);
+    expect(spawnSync("/usr/bin/pkill", ["-TERM", "-f", "--", f.controlDir]).status).toBe(0);
+    const result = await connecting;
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`Login to 'example-host-4' as '${sshd.user}' failed: the local ssh client was stopped by a signal.`);
+    await expectNoConnection(f);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    silent.close();
+  }
 });
 
 describe("ssh_connect never returns what 'id -u' printed", () => {
