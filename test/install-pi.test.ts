@@ -217,6 +217,11 @@ test("refuses, writing nothing, when the config file is not valid YAML", async (
   await expectRefusal("config.yaml: not valid YAML");
 });
 
+test("refuses, writing nothing, when the config file is not a YAML mapping", async () => {
+  await writeConfig("- example-host-2\n");
+  await expectRefusal("config.yaml: the file must be a YAML mapping. Fix the file and run this again.\n");
+});
+
 test("refuses, writing nothing, when pass_store, pass_path or gpg_path is not an absolute path", async () => {
   await writeConfig("gpg_path: bin/gpg\nhosts: {}\n");
   await expectRefusal("config.yaml: gpg_path: must be an absolute path. Fix the file and run this again.");
@@ -244,6 +249,12 @@ test("refuses, writing nothing, when guardrails.json is not valid JSON", async (
   await mkdir(extensions(), { recursive: true });
   await writeFile(guardrailsFile(), "{ not json");
   await expectRefusal("guardrails.json: not valid JSON");
+});
+
+test("refuses, writing nothing, when guardrails.json is not a JSON object", async () => {
+  await writeGuardrails([]);
+  await expectRefusal(`${guardrailsFile()}: not a JSON object. Fix the file and run this again.\n`);
+  await expect(readFile(`${guardrailsFile()}.bak`, "utf8")).rejects.toThrow();
 });
 
 test("refuses, writing nothing, when guardrails.json has allowed command patterns, which skip the auto-deny patterns", async () => {

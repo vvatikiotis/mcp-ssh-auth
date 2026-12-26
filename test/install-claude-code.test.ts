@@ -240,12 +240,40 @@ test("refuses a user settings file that is not valid JSON, and leaves it as it w
   expect(await readFile(settingsFile(), "utf8")).toBe("{ not json");
 });
 
+test("refuses a user settings file that is not a JSON object, and leaves it as it was", async () => {
+  await writeSettings(["theme"]);
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(`Nothing installed. ${settingsFile()}: not a JSON object. Fix the file and run this again.\n`);
+  expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual(["theme"]);
+  await expect(readFile(`${settingsFile()}.bak`, "utf8")).rejects.toThrow();
+});
+
 test("refuses a config file that is not valid YAML, and writes nothing", async () => {
   await writeConfig("pass_store: [\n");
   const result = install();
   expect(result.status).toBe(1);
   expect(result.stderr).toMatch(/config\.yaml: not valid YAML: .+ at line 2, column 1\. Fix the file and run this again\./);
   await expect(readFile(settingsFile(), "utf8")).rejects.toThrow();
+});
+
+test("refuses a config file that is not a YAML mapping, and leaves the settings as they were", async () => {
+  await writeSettings({ theme: "dark" });
+  await writeConfig("- example-host-2\n");
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(
+    `Nothing installed. ${join(home, ".config", "ssh-secrets-mcp", "config.yaml")}: the file must be a YAML mapping. Fix the file and run this again.\n`,
+  );
+  expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual({ theme: "dark" });
+  await expect(readFile(`${settingsFile()}.bak`, "utf8")).rejects.toThrow();
+});
+
+test("an empty config file installs", async () => {
+  await writeConfig("");
+  const result = install();
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
 });
 
 test.skipIf(runsAsRoot)("refuses, without a stack trace, a user settings file it cannot read, and leaves it as it was", async () => {
