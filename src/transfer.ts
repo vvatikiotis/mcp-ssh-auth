@@ -564,13 +564,27 @@ const getSuccessText = (o: {
   ].join("\n");
 
 /**
- * What undoing a stopped `ssh_put` or `ssh_put_sudo` said (`text`), and what the Host printed (`out`). `notUndone`:
- * it did not undo, as a process of the write may still run.
+ * True if what a step on the Host printed must be withheld because it carries the sudo password. Searches the combined
+ * output, the error output alone (in the combined output, stdout may split a password), and the reason an error shows.
+ */
+const holdsPassword = (result: RunResult, password: Redacted.Redacted<string>) =>
+  [result.out, result.stderr, sshReason(result.stderr)].some((text) => mustWithhold(text, password, result.outTruncated));
+
+/**
+ * What undoing a stopped `ssh_put` or `ssh_put_sudo` said (`text`), and the result of its command, for the withheld
+ * check. `notUndone`: it did not undo, as a process of the write may still run.
  */
 interface Undone {
   readonly text: string;
-  readonly out: string;
+  readonly result: RunResult;
   readonly notUndone: boolean;
+}
+
+/** The write's result, and what undoing it said if it timed out. */
+interface Written {
+  readonly _tag: "Written";
+  readonly result: RunResult;
+  readonly undone: Undone | undefined;
 }
 
 /** The "Not undone" text for the last line `undoScript` printed, or `undefined` when that line is no `NOT_UNDONE` line. */
@@ -629,9 +643,8 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     });
 
   /**
-   * Stop a timed-out or aborted `ssh_put` or `ssh_put_sudo` on the Host and undo its write. `text` says what happened;
-   * `out` is what the Host printed, for the withheld check. `outcome`: what the file may be, when a process of the
-   * write may still run and nothing was undone.
+   * Stop a timed-out or aborted `ssh_put` or `ssh_put_sudo` on the Host and undo its write. `outcome`: what the file
+   * may be, when a process of the write may still run and nothing was undone.
    */
   const undoPut = (o: {
     readonly handle: ConnectionHandle;
@@ -644,7 +657,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       Effect.map((r): Undone => {
         if (r.code !== 0 || r.timedOut) {
           return {
-            out: r.out,
+            result: r,
             notUndone: false,
             text: `Undoing the write failed (${r.timedOut ? "timed out" : sshReason(r.stderr) || `exit ${r.code}`}); check ${o.remotePath} and the backups in ${(o.password === undefined ? USER_BACKUPS : SUDO_BACKUPS).shown} on the Host.`,
           };
@@ -652,8 +665,8 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         const text = r.out.trim();
         const notUndone = notUndoneText(text.split("\n").at(-1), o.remotePath);
         return notUndone === undefined
-          ? { out: r.out, notUndone: false, text }
-          : { out: r.out, notUndone: true, text: `${notUndone} ${o.outcome}` };
+          ? { result: r, notUndone: false, text }
+          : { result: r, notUndone: true, text: `${notUndone} ${o.outcome}` };
       }),
     );
 
@@ -676,11 +689,8 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
   }) =>
     Effect.gen(function* () {
       const { tool, host, where, handle, password, hash, result, undone, printed, note, vanish } = o;
-      if (
-        password !== undefined &&
-        (mustWithhold(result.out, password, result.outTruncated) || (undone !== undefined && mustWithhold(undone.out, password, false)))
-      ) {
-        return yield* connections.withhold(host);
+      if (password !== undefined && (holdsPassword(result, password) || (undone !== undefined && holdsPassword(undone.result, password)))) {
+        return yield* connections.withhold(host, "sudo");
       }
       if (result.timedOut) {
         return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone?.text}`, cause: undefined });
@@ -780,11 +790,11 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             ),
           );
           const undone = result.timedOut ? yield* undoPut(undoing) : undefined;
-          return { result, undone };
+          return { _tag: "Written", result, undone } satisfies Written;
         });
 
       /** Turn what the write printed into the call's result, and record the file's first backup. */
-      const finish = ({ result, undone }: { readonly result: RunResult; readonly undone: Undone | undefined }, { recorded, record }: Upload) =>
+      const finish = ({ result, undone }: Written, { recorded, record }: Upload) =>
         Effect.gen(function* () {
           const printed = parsePutOutput(result.out);
           const note = backupNote(printed, recorded);
@@ -799,10 +809,9 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           };
         });
 
-      /** Through sudo, the first step: upload the file as the Login user into `folder` (a shell word); returns its absolute path. */
-      const uploadAsLoginUser = (folder: string) =>
+      /** The absolute path of the Login user's upload folder, from the result of the upload step, or that step's failure. */
+      const checkUploadResult = (up: RunResult) =>
         Effect.gen(function* () {
-          const up = yield* runScript(handle, uploadScript(folder, hash), { input: data, timeoutMs: options.timeoutMs });
           if (up.timedOut) {
             return yield* new ToolError({
               message: `${tool} to ${where} timed out after ${seconds}. ${remotePath} was not changed.`,
@@ -835,19 +844,31 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         });
 
       /**
+       * Through sudo, both steps: upload the file as the Login user into `folder`, then write it. `Exposed`: the upload
+       * step printed the sudo password, so the write step did not run.
+       */
+      const bothSteps = (password: Redacted.Redacted<string>, recorded: FirstBackup | undefined) =>
+        Effect.gen(function* () {
+          const up = yield* runScript(handle, uploadScript(folder, hash), { input: data, timeoutMs: options.timeoutMs });
+          if (holdsPassword(up, password)) return { _tag: "Exposed" } as const;
+          return yield* write(yield* checkUploadResult(up), recorded);
+        });
+
+      /**
        * Through sudo: upload the file as the Login user, write it, and remove that upload in any case, also when the
        * call is aborted. When the removal did not work, the result or the error ends with `copyLeft`.
        */
-      const uploadThenWrite = (upload: Upload) =>
+      const uploadThenWrite = (password: Redacted.Redacted<string>, upload: Upload) =>
         Effect.gen(function* () {
           const { written, removed } = yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
-              const written = yield* Effect.exit(restore(uploadAsLoginUser(folder).pipe(Effect.flatMap((uploaded) => write(uploaded, upload.recorded)))));
+              const written = yield* Effect.exit(restore(bothSteps(password, upload.recorded)));
               const rm = yield* runScript(handle, `rm -rf -- ${folder}`, { timeoutMs: UNDO_TIMEOUT_MS });
               return { written, removed: rm.code === 0 && !rm.timedOut };
             }),
           );
-          const finished = written.pipe(Effect.flatMap((w) => finish(w, upload)));
+          // Only now: withholding closes the Connection, which removing the folder needs.
+          const finished = written.pipe(Effect.flatMap((w) => (w._tag === "Exposed" ? connections.withhold(host, "upload") : finish(w, upload))));
           if (removed) return yield* finished;
           const left = copyLeft(folder, "login-user");
           return yield* finished.pipe(
@@ -865,7 +886,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
               cause: undefined,
             });
           }
-          return password === undefined ? yield* finish(yield* write(undefined, upload.recorded), upload) : yield* uploadThenWrite(upload);
+          return password === undefined ? yield* finish(yield* write(undefined, upload.recorded), upload) : yield* uploadThenWrite(password, upload);
         }),
       );
     });
@@ -937,8 +958,8 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
   }) =>
     Effect.gen(function* () {
       const { tool, host, where, handle, password, result } = o;
-      if (password !== undefined && mustWithhold(result.out, password, result.outTruncated)) {
-        return yield* connections.withhold(host);
+      if (password !== undefined && holdsPassword(result, password)) {
+        return yield* connections.withhold(host, "sudo");
       }
       if (password !== undefined && (result.stdout?.includes(Redacted.value(password)) ?? false)) {
         return yield* new ToolError({
