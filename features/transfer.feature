@@ -223,7 +223,7 @@ Feature: Transferring files
       """
       ssh-secrets-mcp: <tool> to <host>:<path> was aborted. Undoing the write failed (<reason>). <path> may be unchanged, fully written (SHA-256 <sha256>), or partly written. If it existed before, its old content is in the backup <root>/<stamp><path> or <root>/<stamp>-temporary-<id><path>.
       """
-    And there `<reason>` is only `timed out` or `exit <n>`: the line never holds text that the Host printed, so no sudo password can reach the harness's log
+    And there `<reason>` is only `timed out`, `exit <n>`, `the local ssh client did not start` or `the local ssh client was stopped by a signal`: the line never holds text that the Host printed, so no sudo password can reach the harness's log
     And the line does not name the copy that may be left on the Host
     And every other text of undoing after an abort is dropped, as the call returns no result
 
@@ -348,6 +348,7 @@ Feature: Transferring files
     Then nothing runs on the Host
     And an upload fails with "The local ssh client did not start: <reason>. Nothing was run on '<host>'. <path> was not changed."
     And a download fails with "The local ssh client did not start: <reason>. Nothing was run on '<host>'. The local file was not changed."
+    And after an upload step that did not start, the MCP server does not try to remove the upload folder, and the error names no copy
 
   @id-transfer-write-step-client-not-started @approved
   Scenario: The local ssh client of the write step cannot start
@@ -736,6 +737,8 @@ Feature: Transferring files
       """
       ssh_put to example-host-2:/srv/private/app.conf failed: The Login user example-user cannot open the folder /srv/private, so it is not known if /srv/private/app.conf exists. ssh_put_sudo writes through sudo.
       """
+    And when a symlink in the path leads into the closed folder, the error names the closed folder, not the symlink
+    And `ssh_put_sudo` still says that the folder does not exist when root itself cannot open a folder of the path (for example on a network file system)
 
   @id-transfer-get-not-readable @approved
   Scenario: `ssh_get` of a file that the Login user cannot read
@@ -754,6 +757,8 @@ Feature: Transferring files
       """
       ssh_get from example-host-2:/srv/private/app.conf failed: The Login user example-user cannot open the folder /srv/private, so it is not known if /srv/private/app.conf exists. ssh_get_sudo reads through sudo. The local file was not changed.
       """
+    And when a symlink in the path leads into the closed folder, the error names the closed folder, not the symlink
+    And `ssh_get_sudo` still says that the file does not exist when root itself cannot open a folder of the path (for example on a network file system)
 
   @id-transfer-get-file-grows @approved
   Scenario: The remote file grows past the size limit during the download
