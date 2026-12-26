@@ -32,7 +32,7 @@ import { runRemote, type ConnectionHandle } from "./ssh-args.ts";
 
 /** The largest file either tool moves, in bytes (100 MB). */
 export const TRANSFER_MAX_BYTES = 100 * 1024 * 1024;
-/** One transfer may take this long, in milliseconds. */
+/** One transfer may take this long, in milliseconds: an upload's wait for another one, and both steps of `ssh_put_sudo`. */
 export const TRANSFER_TIMEOUT_MS = 120_000;
 /** Undoing a stopped `ssh_put` on the Host may take this long. */
 const UNDO_TIMEOUT_MS = 30_000;
@@ -749,6 +749,8 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       });
       const undoing = { handle, remotePath, work, password, outcome: vanish.outcome };
       const deadline = (yield* Clock.currentTimeMillis) + options.timeoutMs;
+      /** The time the call has left, for the next step on the Host. */
+      const timeLeft = Effect.map(Clock.currentTimeMillis, (now) => deadline - now);
       const newFileArgs = [mode !== undefined ? "mode" : "", sudo?.owner !== undefined ? "owner" : ""]
         .filter((name) => name !== "")
         .join(" and ");
@@ -780,7 +782,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           const result = yield* runCommand(handle, command, {
             password,
             ...(password === undefined ? { input: data } : {}),
-            timeoutMs: Math.max(1, deadline - (yield* Clock.currentTimeMillis)),
+            timeoutMs: Math.max(1, yield* timeLeft),
           }).pipe(
             // An aborted call: the ssh client is gone, but the script may still be writing on the Host.
             Effect.onInterrupt(() =>
@@ -809,15 +811,15 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           };
         });
 
+      const uploadTimedOut = new ToolError({
+        message: `${tool} to ${where} timed out after ${seconds}. ${remotePath} was not changed.`,
+        cause: undefined,
+      });
+
       /** The absolute path of the Login user's upload folder, from the result of the upload step, or that step's failure. */
       const checkUploadResult = (up: RunResult) =>
         Effect.gen(function* () {
-          if (up.timedOut) {
-            return yield* new ToolError({
-              message: `${tool} to ${where} timed out after ${seconds}. ${remotePath} was not changed.`,
-              cause: undefined,
-            });
-          }
+          if (up.timedOut) return yield* uploadTimedOut;
           if (yield* connections.vanished(host, handle, up, `The upload to a temporary folder may or may not have run; ${remotePath} was not changed.`)) {
             return yield* new ToolError({
               message: `The Connection to '${host}' vanished during the upload to a temporary folder, before ${remotePath} was written: ${remotePath} was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection.`,
@@ -849,9 +851,11 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
        */
       const bothSteps = (password: Redacted.Redacted<string>, recorded: FirstBackup | undefined) =>
         Effect.gen(function* () {
-          const up = yield* runScript(handle, uploadScript(folder, hash), { input: data, timeoutMs: options.timeoutMs });
+          const up = yield* runScript(handle, uploadScript(folder, hash), { input: data, timeoutMs: Math.max(1, yield* timeLeft) });
           if (holdsPassword(up, password)) return { _tag: "Exposed" } as const;
-          return yield* write(yield* checkUploadResult(up), recorded);
+          const uploaded = yield* checkUploadResult(up);
+          if ((yield* timeLeft) <= 0) return yield* uploadTimedOut;
+          return yield* write(uploaded, recorded);
         });
 
       /**
@@ -880,7 +884,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       return yield* connection.upload(remotePath, (upload) =>
         Effect.gen(function* () {
           // The time ran out while another upload of the path held the lock: the script would get none.
-          if ((yield* Clock.currentTimeMillis) >= deadline) {
+          if ((yield* timeLeft) <= 0) {
             return yield* new ToolError({
               message: `${tool} to ${where} timed out after ${seconds} waiting for another upload of ${remotePath} on this Connection. ${remotePath} was not changed.`,
               cause: undefined,

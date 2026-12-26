@@ -9,10 +9,12 @@ import { existsSync } from "node:fs";
 import { chmod, link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { TestClock } from "effect/testing";
+import { Effect } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { shQuote } from "../src/shell.ts";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
-import { type Fixture, runsAsRoot, startFixture, textOf } from "./fixture.ts";
+import { type Fixture, runsAsRoot, startFixture, testClock, textOf } from "./fixture.ts";
 
 /** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
 const GUI_PINENTRY = "pinentry-program /opt/homebrew/bin/pinentry-mac\n";
@@ -66,6 +68,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     readonly transferTimeoutMs?: number;
     readonly hosts?: string;
     readonly passEntries?: ReadonlyArray<string>;
+    readonly clock?: TestClock.TestClock;
   }
 
   /** An MCP server with an open Connection to example-host-5 (pwuser, password login), and a fresh root-only remote folder. */
@@ -80,6 +83,7 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       passEntries: options.passEntries ?? ["example-user/example-host-5/pwuser"],
       gpgAgentConf: GUI_PINENTRY,
       ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
+      ...(options.clock === undefined ? {} : { clock: options.clock }),
     });
     const result = await fixture.callTool("ssh_connect", { host: "example-host-5", address: sshd.address });
     expect(textOf(result)).toMatch(/^Connected to 'example-host-5'/);
@@ -754,6 +758,8 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       sshd.exec(`rm -f ${SLOW} ${SLOW_ONCE}`);
     });
     const slow = (line: string) => sshd.exec(`echo '${line}' > ${SLOW}`);
+    /** End the waits of the slowed programs that have started. */
+    const wakeSlowed = () => sshd.exec("pkill -x sleep || true");
     const fast = { transferTimeoutMs: 1500 };
     /** The private folders of ssh_put_sudo, its own and the Login user's upload, are gone. */
     const noWorkLeft = () => expect(sshd.exec("ls -A /tmp | grep '^ssh-secrets-mcp-' || true").trim()).toBe("");
@@ -958,6 +964,53 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
       noWorkLeft();
     });
+
+    test("the time of ssh_put_sudo that runs out during the upload step: the write step does not start", async () => {
+      const clock = testClock();
+      const { f } = await connected({ clock });
+      const target = join(remote, "app.conf");
+      sshd.exec(`echo old > ${target}`);
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      slow("sha256sum upload");
+
+      const call = f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+      // The upload step still runs, in its slowed SHA-256 check, when the 120 s are over; it then ends by itself.
+      await eventually(() => expect(sshd.exec("cat /tmp/ssh-secrets-mcp-up-*/data 2>/dev/null || true")).toBe("new\n"));
+      await Effect.runPromise(clock.adjust(120_000));
+      wakeSlowed();
+      const result = await call;
+
+      expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} timed out after 120 s. ${target} was not changed.`);
+      expect(remoteFile(target).contents).toBe("old\n");
+      noWorkLeft();
+    });
+
+    test("the time that ssh_put_sudo waited for another upload of the file is not given again to the upload step", async () => {
+      const clock = testClock();
+      const { f } = await connected({ clock });
+      const target = join(remote, "app.conf");
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      slow("cat");
+
+      const put = () => f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+      const uploads = () => sshd.exec("ls -d /tmp/ssh-secrets-mcp-up-* 2>/dev/null || true").trim();
+      const first = put();
+      await eventually(() => expect(uploads()).not.toBe(""));
+      const folder = uploads();
+      const second = put();
+      // The second call waits for the first; of its 120 s, 1 s is left when the first ends.
+      await pause(500);
+      await Effect.runPromise(clock.adjust(119_000));
+      wakeSlowed();
+      await first;
+      await eventually(() => expect(uploads()).not.toMatch(folder));
+      // Its slowed cat ends by itself after 10 s: with more than 1 s, the upload step would wait for it.
+      const ended = await Promise.race([second.then(textOf), pause(7000).then(() => "still running")]);
+      wakeSlowed();
+      await second;
+
+      expect(ended).toBe(`ssh_put_sudo to example-host-5:${target} timed out after 120 s. ${target} was not changed.`);
+    }, 40_000);
 
     describe("a Connection that vanishes, and the copy left on the Host", () => {
       /** The Login user's upload folder of ssh_put_sudo in /tmp, by name; empty when there is none. */
