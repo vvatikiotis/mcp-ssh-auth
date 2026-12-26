@@ -1,5 +1,5 @@
 /**
- * runProcess ending a program that ran out of time. The OS refusing a signal to the program's process group (EPERM,
+ * runProcess when a program cannot start, and ending a program that ran out of time. The OS refusing a signal to the program's process group (EPERM,
  * as for a group that is not this user's) cannot be produced for a group the MCP server started itself, so
  * `process.kill`, the OS's kill(2), refuses it here.
  */
@@ -70,4 +70,20 @@ test("a process group that outlives its leader gets SIGKILL after the kill grace
   );
   expect(result).toMatchObject({ timedOut: true });
   await vi.waitFor(() => expect(sent).toContainEqual({ signal: "SIGKILL", outcome: "sent" }), { timeout: 5_000 });
+});
+
+test("a program that does not exist gives the reason it did not start", async () => {
+  const result = await Effect.runPromise(runProcess("/nonexistent/ssh", [], { env: process.env, warn: () => {} }));
+  expect(result).toMatchObject({ code: null, timedOut: false, notStarted: "spawn /nonexistent/ssh ENOENT" });
+});
+
+test("a program with arguments too long for the OS gives the reason it did not start", async () => {
+  const result = await Effect.runPromise(runProcess("/bin/echo", ["a".repeat(4_000_000)], { env: process.env, warn: () => {} }));
+  expect(result).toMatchObject({ code: null, timedOut: false, notStarted: "spawn E2BIG" });
+});
+
+test("a program that a signal ends did start", async () => {
+  const result = await Effect.runPromise(runProcess("/bin/sh", ["-c", "kill -KILL $$"], { env: process.env, warn: () => {} }));
+  expect(result.code).toBeNull();
+  expect(result.notStarted).toBeUndefined();
 });
