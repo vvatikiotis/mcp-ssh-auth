@@ -42,7 +42,7 @@ test("the sandbox is on and keeps sandboxed commands away from the pass store, g
   expect(sandbox?.filesystem ?? {}).not.toHaveProperty("allowRead");
 });
 
-test("a Bash command never runs outside the sandbox, and Bash fails when the sandbox cannot start", async () => {
+test("the agent cannot ask to run a Bash command outside the sandbox, and Bash fails when the sandbox cannot start", async () => {
   const { sandbox } = await shipped();
   expect(sandbox?.allowUnsandboxedCommands).toBe(false);
   expect(sandbox?.failIfUnavailable).toBe(true);

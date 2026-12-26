@@ -96,11 +96,14 @@ function check(file: string, settings: Json) {
 
 /** The shipped sandbox settings that the Operator's settings may leave unset but never set otherwise. */
 const sandboxLocks = [
-  ["allowUnsandboxedCommands", false, "so that a Bash command can never run outside the sandbox"],
+  ["allowUnsandboxedCommands", false, "so that the agent cannot ask to run a Bash command outside the sandbox"],
   ["failIfUnavailable", true, "so that Bash fails rather than running without the sandbox when it cannot start"],
 ] as const;
 
-/** Throws if the Operator's settings set one of `sandboxLocks` otherwise: the merge would silently undo their choice. */
+/**
+ * Throws if the Operator's settings set one of `sandboxLocks` otherwise (the merge would silently undo their choice),
+ * or have entries in `sandbox.excludedCommands`, whose commands Claude Code runs outside the sandbox.
+ */
 function checkExisting(file: string, existing: Json | undefined) {
   const sandbox = isObject(existing) ? existing["sandbox"] : undefined;
   if (!isObject(sandbox)) return;
@@ -108,6 +111,12 @@ function checkExisting(file: string, existing: Json | undefined) {
     if (key in sandbox && sandbox[key] !== value) {
       throw new InstallError(`${file}: sandbox.${key} must be ${value}, ${why}. Change it and run this again.`);
     }
+  }
+  const excluded = sandbox["excludedCommands"];
+  if (Array.isArray(excluded) && excluded.length > 0) {
+    throw new InstallError(
+      `${file}: sandbox.excludedCommands must be empty: Claude Code runs the commands in it outside the sandbox. Remove its entries and run this again.`,
+    );
   }
 }
 

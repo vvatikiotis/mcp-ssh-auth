@@ -198,7 +198,11 @@ test("user settings that already forbid unsandboxed commands and require the san
 });
 
 test.each([
-  ["allowUnsandboxedCommands: true", { sandbox: { allowUnsandboxedCommands: true } }, "sandbox.allowUnsandboxedCommands"],
+  [
+    "allowUnsandboxedCommands: true",
+    { sandbox: { allowUnsandboxedCommands: true } },
+    "sandbox.allowUnsandboxedCommands must be false, so that the agent cannot ask to run a Bash command outside the sandbox. Change it and run this again.",
+  ],
   ["failIfUnavailable: false", { sandbox: { failIfUnavailable: false } }, "sandbox.failIfUnavailable"],
 ])("refuses user settings with sandbox %s, naming the setting, and leaves the file as it was", async (_, before, named) => {
   await writeSettings(before);
@@ -206,6 +210,25 @@ test.each([
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(named);
   expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual(before);
+});
+
+test("refuses user settings with entries in sandbox.excludedCommands, and leaves the file as it was", async () => {
+  const before = { sandbox: { excludedCommands: ["docker *"] } };
+  await writeSettings(before);
+  const result = install();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe(
+    `Nothing installed. ${settingsFile()}: sandbox.excludedCommands must be empty: Claude Code runs the commands in it outside the sandbox. Remove its entries and run this again.\n`,
+  );
+  expect(JSON.parse(await readFile(settingsFile(), "utf8"))).toEqual(before);
+  await expect(readFile(`${settingsFile()}.bak`, "utf8")).rejects.toThrow();
+});
+
+test("user settings with an empty sandbox.excludedCommands are installed over", async () => {
+  await writeSettings({ sandbox: { excludedCommands: [] } });
+  const result = install();
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
 });
 
 test("refuses a user settings file that is not valid JSON, and leaves it as it was", async () => {
