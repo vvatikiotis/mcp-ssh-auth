@@ -6,13 +6,13 @@ import { execFileSync } from "node:child_process";
 import { chmod, copyFile, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import type { IncomingHttpHeaders } from "node:http";
 import { createServer, type Server } from "node:https";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, createServer as createTcpServer, type Server as TcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { connectExampleHost4, fakePass, startApiFixture } from "./api-server.ts";
-import { type Fixture, textOf } from "./fixture.ts";
+import { elapse, type Fixture, type FixtureOptions, testClock, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 const CREDENTIAL = "Bearer-Test-Credential-42";
@@ -25,7 +25,7 @@ interface SeenRequest {
   readonly servername: string | false | null;
 }
 
-/** An HTTPS API on the Host's loopback, recording each request it gets. */
+/** An HTTPS API on the Host's loopback, recording each request it gets. It drops the connection of one to `/drop`. */
 interface TestApi {
   readonly port: number;
   readonly seen: SeenRequest[];
@@ -51,14 +51,20 @@ const serverCert = async (name: string, dates: string[]) => {
   return { key: await readFile(join(scratch, `${name}.key`)), cert: await readFile(join(scratch, `${name}.pem`)) };
 };
 
+/** Listen on a free port of the loopback, and return the port. */
+const listen = async (server: TcpServer): Promise<number> => {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return (server.address() as AddressInfo).port;
+};
+
 const startApi = async (tls: { key: Buffer; cert: Buffer }): Promise<TestApi> => {
   const seen: SeenRequest[] = [];
   const server = createServer(tls, (req, res) => {
     seen.push({ url: req.url ?? "", headers: req.headers, servername: (req.socket as TLSSocket).servername });
-    res.end("secure ok");
+    if (req.url === "/drop") req.socket.destroy();
+    else res.end("secure ok");
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { port: (server.address() as AddressInfo).port, seen, server };
+  return { port: await listen(server), seen, server };
 };
 
 const stopApi = async (api: TestApi) => {
@@ -95,13 +101,14 @@ const profile = (name: string, baseUrl: string, caFile?: string) =>
   (caFile === undefined ? "" : `    ca_file: ${caFile}\n`);
 
 /** Start the MCP server with `api` (indented under `api:`); `files` runs with the config file's folder first. */
-const start = async (api: string, files?: (configDir: string) => Promise<void>) => {
+const start = async (api: string, files?: (configDir: string) => Promise<void>, options: Partial<FixtureOptions> = {}) => {
   const pass = await fakePass(scratch, `${CREDENTIAL}\n`);
   fixture = await startApiFixture(sshd, pass.path, api, {
     beforeStart: async ({ configDir }) => {
       await writeFile(join(configDir, "ca.pem"), caPem);
       await files?.(configDir);
     },
+    ...options,
   });
   await connectExampleHost4(fixture, sshd);
   return { f: fixture, pass };
@@ -168,6 +175,51 @@ describe("a certificate that fails verification", () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(`The token request to API profile 'app' (https://localhost:${good.port}, as seen from 'example-host-4') failed: ${CA_ADVICE}`);
     expect(good.seen).toEqual([]);
+  });
+});
+
+describe("api_write on an https API profile", () => {
+  const MAY_HAVE_APPLIED = "The API may still have applied the change; check before repeating it.";
+
+  test("a certificate that fails verification fails the call without saying the API may have applied the change", async () => {
+    const { f } = await start(profile("app", `https://localhost:${expired.port}`, "ca.pem"));
+
+    const result = await f.callTool("api_write", { profile: "app", method: "POST", path: "/users", body: "{}" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `The request to API profile 'app' (https://localhost:${expired.port}, as seen from 'example-host-4') failed: certificate has expired`,
+    );
+    expect(expired.seen).toEqual([]);
+  });
+
+  test("a timeout before the certificate is verified does not say the API may have applied the change", async () => {
+    let accepted = 0;
+    const silent = createTcpServer(() => accepted++);
+    const port = await listen(silent);
+    try {
+      const clock = testClock();
+      const { f } = await start(profile("app", `https://localhost:${port}`, "ca.pem"), undefined, { apiTimeoutMs: 1_000, clock });
+
+      const call = f.callTool("api_write", { profile: "app", method: "POST", path: "/users", body: "{}" });
+      await expect.poll(() => accepted).toBe(1);
+      await elapse(clock, 1_000);
+      const result = await call;
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(`The request to API profile 'app' (https://localhost:${port}, as seen from 'example-host-4') timed out after 1 s.`);
+    } finally {
+      silent.close();
+    }
+  });
+
+  test("a connection dropped after the API read the request says the API may still have applied the change", async () => {
+    const { f } = await start(profile("app", `https://localhost:${good.port}`, "ca.pem"));
+
+    const result = await f.callTool("api_write", { profile: "app", method: "DELETE", path: "/drop" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `The request to API profile 'app' (https://localhost:${good.port}, as seen from 'example-host-4') failed: socket hang up. ${MAY_HAVE_APPLIED}`,
+    );
+    expect(good.seen).toHaveLength(1);
   });
 });
 

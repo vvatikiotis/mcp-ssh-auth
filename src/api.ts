@@ -113,7 +113,7 @@ const expiresIn = (value: unknown): number | undefined => {
 };
 
 /**
- * Added to every `api_write` failure after the request may have reached the API. An aborted call gets no result
+ * Added to every failure of an `api_write` request that may have reached the API. An aborted call gets no result
  * (MCP sends none for a cancelled request), so the `api_write` description says it too.
  */
 const MAY_HAVE_APPLIED = "The API may still have applied the change; check before repeating it.";
@@ -386,7 +386,7 @@ export const makeApi = (options: ApiOptions): Api => {
         if (leaked(forms, [[sent.failure.message, false]])) return yield* withhold(profile);
         const failure = yield* failureText(profile, "the request", sent.failure);
         return yield* new ToolError({
-          message: method === "GET" ? failure : `${failure.replace(/\.?$/, ".")} ${MAY_HAVE_APPLIED}`,
+          message: method === "GET" || !sent.failure.mayHaveBeenSent ? failure : `${failure.replace(/\.?$/, ".")} ${MAY_HAVE_APPLIED}`,
           cause: sent.failure,
         });
       }
