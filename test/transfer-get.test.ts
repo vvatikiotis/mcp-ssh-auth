@@ -195,6 +195,25 @@ describe.skipIf(!dockerImageAvailable())("ssh_get on a Linux Host (Docker sshd)"
       expect(await local.read(join(f.workDir, "out"))).toBe("keep\n");
     });
 
+    test.each([
+      ["the file's folder", "private/app.conf"],
+      ["a folder further up", "private/sub/app.conf"],
+      ["a folder that a symlink leads into", "link/app.conf"],
+    ])("a path in a folder that the Login user cannot open: %s; the error never says that the file does not exist", async (_, path) => {
+      const f = await connected();
+      asUser(`mkdir -p ${remote}/private/sub && ln -s ${remote}/private/sub ${remote}/link`);
+      sshd.exec(`chown root ${remote}/private && chmod 0700 ${remote}/private`);
+      const source = join(remote, path);
+
+      const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "a" });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        `ssh_get from example-host-4:${source} failed: The Login user ${USER} cannot open the folder ${remote}/private, so it is not known if ${source} exists. ssh_get_sudo reads through sudo. The local file was not changed.`,
+      );
+      expect(await local.exists(join(f.workDir, "a"))).toBe(false);
+    });
+
     test("refuses a remote symlink, naming the real path, and a remote FIFO", async () => {
       const f = await connected();
       host.write(join(remote, "real"), "x");
