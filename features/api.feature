@@ -359,7 +359,7 @@ Feature: Calling a REST API
   Scenario: An `api_write` request fails after it may have reached the API
     Given an `api_write` request fails after it may have reached the API (it timed out, the connection dropped, or the Connection vanished)
     Then the error says the API may still have applied the change
-    And it does not say so when the MCP server is sure that the request was not sent, for example when the check of the API's certificate failed
+    And it does not say so when the MCP server is sure that the request was not sent, for example when the check of the API's certificate failed, or when the request timed out or the connection dropped before that check was complete
     And in case of doubt, it says so
 
   @id-api-write-aborted-warning @approved
