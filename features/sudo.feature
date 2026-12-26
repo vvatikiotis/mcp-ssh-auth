@@ -11,7 +11,7 @@ Feature: Running commands with sudo
   @id-sudo-limits-as-run @approved
   Scenario: Result, timeout and output limits as for `ssh_run`
     Given `ssh_run_sudo` runs a command
-    Then its result, timeout and output limits are as for `ssh_run`: `id-run-result`, `id-run-error-result`, `id-run-timeout-range`, `id-run-timeout-invalid`, `id-run-timeout-kills`, `id-run-output-limits` and `id-run-output-limit-below-zero`
+    Then its result, timeout and output limits are as for `ssh_run`: `id-run-result`, `id-run-error-result`, `id-run-timeout-range`, `id-run-timeout-invalid`, `id-run-timeout-kills`, `id-run-timeout-line`, `id-run-signal`, `id-run-client-not-started`, `id-run-output-limits` and `id-run-output-limit-below-zero`
 
   @id-sudo-not-allowed @approved
   Scenario: The Allowlist entry does not allow sudo
@@ -21,13 +21,17 @@ Feature: Running commands with sudo
   @id-sudo-no-entry @approved
   Scenario: No `pass` entry for the Login user
     Given no `pass` entry for the Login user
-    Then the sudo tools fail with "no pass entry", without running
+    Then the sudo tools fail without running
+    And on example-host-2, Login user example-user, the error is:
+      """
+      sudo is unavailable on 'example-host-2': no pass entry <…>/example-host-2/example-user holds the sudo password of 'example-user'. Nothing was run. For sudo, the Operator adds it: PASSWORD_STORE_DIR=/Users/example-user/.password-store pass insert example-host-2/example-user.
+      """
 
   @id-sudo-store-unreadable @approved
   Scenario: The `pass` store cannot be read
     Given the `pass` store cannot be read (see `id-credentials-store-unreadable`)
     Then the sudo tools fail, naming the `pass` store and the error code, without running
-    And they never fail with "no pass entry"
+    And they never fail with the error of `id-sudo-no-entry`
 
   @id-sudo-command @approved
   Scenario: The command that sudo runs
@@ -53,7 +57,9 @@ Feature: Running commands with sudo
 
   @id-sudo-password-exposed @approved
   Scenario: The output holds the sudo password
-    Given the output of `ssh_run_sudo`, the output of `ssh_put_sudo`, or sudo's error output in `ssh_get_sudo` contains the sudo password used in that call
+    `id-sudo-password-exposed-upload` covers the upload step of `ssh_put_sudo`.
+
+    Given the output of `ssh_run_sudo`, the output of the write step of `ssh_put_sudo`, or sudo's error output in `ssh_get_sudo` contains the sudo password used in that call
     Then the output is withheld (see `features/withheld.feature`)
     And the Connection is closed
     And the error starts with a marker in capitals, so the Operator, who has just approved the call, sees it in the tool result
@@ -61,6 +67,18 @@ Feature: Running commands with sudo
     And on example-host-2 the error is:
       """
       SUDO PASSWORD EXPOSED: the output of sudo on 'example-host-2' contained the sudo password used in this call, so something on the Host may have captured it. Output withheld, and the Connection to 'example-host-2' was closed. The Operator checks the Login user's shell files on 'example-host-2' before approving sudo there again (Operator-Guide.md, "Sudo password exposed").
+      """
+
+  @id-sudo-password-exposed-upload @approved
+  Scenario: The output of the upload step holds the sudo password
+    The upload step runs as the Login user, before sudo, and the MCP server did not send the password to the Host in this call.
+
+    Given the output of the upload step of `ssh_put_sudo` contains the sudo password of that call
+    Then the output is withheld (see `features/withheld.feature`), and the Connection is closed
+    And the write step does not run
+    And on example-host-2 the error is:
+      """
+      SUDO PASSWORD EXPOSED: the output of the upload step on 'example-host-2' contained the sudo password, before sudo ran in this call, so something on the Host may have captured it earlier. Output withheld, and the Connection to 'example-host-2' was closed. The Operator checks the Login user's shell files on 'example-host-2' before approving sudo there again (Operator-Guide.md, "Sudo password exposed").
       """
 
   @id-sudo-password-exposed-exit-status @approved

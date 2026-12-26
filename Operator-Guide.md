@@ -29,8 +29,10 @@ The MCP server takes each Host's address, port, Login user and Route from `~/.ss
 Set `User` in the Host's own block or in a `Host *` block. Without one, ssh would log in as the local username, so the MCP server refuses the Host:
 
 ```text
-~/.ssh/config sets no User for 'example-host'. Not connecting: ssh would fall back to the local username 'example-user'. The Operator adds 'User <name>' to its Host block.
+~/.ssh/config sets no User for 'example-host' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username 'example-user'. Not connecting. The Operator adds 'User <name>' to the Host's own block.
 ```
+
+A Host's own block is a block whose `Host` or `Match` line holds the full alias as a word of its own (`features/connect.feature`). A pattern block, such as `Host web-*`, is not. A `User` there counts only when it differs from the local username (`id-connect-no-user`).
 
 ```sshconfig
 Host example-host
@@ -40,7 +42,7 @@ Host example-host
 
 ### Key-only Hosts
 
-A Host whose own block sets `IdentityFile` is key-only: password login is off, and its `pass` entry is never read for login. An `IdentityFile` in a `Host *` block does not count. Every other Host tries keys first, then the password from its `pass` entry, if it has one (`id-connect-key-only-login`, `id-connect-other-login`). `ssh_hosts` names each Host's login method, as the next section shows.
+A Host whose own block sets `IdentityFile` is key-only: password login is off, and its `pass` entry is never read for login. An `IdentityFile` in a `Host *` block or in a pattern block, such as `Host web-*`, does not count. Every other Host tries keys first, then the password from its `pass` entry, if it has one (`id-connect-key-only-login`, `id-connect-other-login`). `ssh_hosts` names each Host's login method, as the next section shows.
 
 ```sshconfig
 Host example-host-2
@@ -105,7 +107,7 @@ Each message names the Host. Those about an `Include` line end with the file and
 
 | Message starts with | Meaning | What to do |
 |---|---|---|
-| `~/.ssh/config sets no User for '<alias>'` | No `User` for the Host | Add `User <name>` to its Host block |
+| `~/.ssh/config sets no User for '<alias>'` | No `User` in the Host's own block or in a `Host *` block, and ssh would log in as the local username | Add `User <name>` to the Host's own block |
 | `ssh -G cannot resolve '<alias>'` | `ssh -G` failed for this Host; ssh's own reason follows, or, when ssh gives none, `ssh -G timed out after 10 s`, `ssh -G was stopped by <SIGNAL>` or `ssh -G exited with code <n> and gave no reason`, or Node's error message when ssh did not start or printed more than 1 MiB | Fix what ssh reports. `ssh -G <alias>` shows the same error |
 | `Cannot tell which files ~/.ssh/config includes for '<alias>': the Include argument '<arg>' holds <reason>` | One of the refused forms above | Rewrite the `Include` as the table above says |
 | `… the Include argument '<arg>' names the folder …` or `… matches the folder …` | The `Include` reaches a folder | Name files instead |
@@ -117,7 +119,7 @@ Each message names the Host. Those about an `Include` line end with the file and
 
 ## Sudo password exposed
 
-A `_sudo` tool fails with "SUDO PASSWORD EXPOSED: …" when the output of sudo on a Host contained the sudo password used in that call (`id-sudo-password-exposed`). The MCP server withheld that output and closed the Connection, but something on the Host may have captured the password. Before approving sudo on that Host again:
+A `_sudo` tool fails with "SUDO PASSWORD EXPOSED: …" when the output of sudo, or of the upload step of `ssh_put_sudo`, on a Host contained the sudo password of that call (`id-sudo-password-exposed`). The MCP server withheld that output and closed the Connection, but something on the Host may have captured the password. When the error names the output of the upload step, `ssh_put_sudo` found the password there before sudo ran in that call: something on the Host may have captured it in an earlier call (`id-sudo-password-exposed-upload`). Before approving sudo on that Host again:
 
 1. Check the Login user's shell files on the Host (`.bashrc`, `.bash_profile`, `.profile`, `.zshrc`, and the files they read) for anything that changes how the commands the MCP server sends are run there, such as an alias or a function.
 2. Change the password wherever else it is used, and update its `pass` entry.

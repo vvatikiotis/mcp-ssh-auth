@@ -16,7 +16,7 @@ Feature: Listing Hosts
   Scenario: A key-only Host
     The login method is decided as in `features/connect.feature` and `features/credentials.feature`.
 
-    Given a Host whose own `Host` block sets `IdentityFile`
+    Given a Host whose own block (see `features/connect.feature`) sets `IdentityFile`
     When `ssh_hosts` is called
     Then its login method (`login_method`) is `key-only`
     And a `login_note` says why, and what the Operator changes for password login
@@ -28,7 +28,7 @@ Feature: Listing Hosts
 
   @id-hosts-login-note-several-files @approved
   Scenario: A key-only Host whose own blocks in several files set `IdentityFile`
-    Given a Host whose own `Host` blocks in several files set `IdentityFile`
+    Given a Host whose own blocks in several files set `IdentityFile`
     When `ssh_hosts` is called
     Then its `login_note` names every such file
     And for example-host-2, its own blocks in `~/.ssh/config` and in `~/.ssh/conf.d/example-host-2.conf`, read by ssh in that order, each setting `IdentityFile`, the `login_note` is:
@@ -38,7 +38,7 @@ Feature: Listing Hosts
 
   @id-hosts-login-note-three-files @approved
   Scenario: A key-only Host whose own blocks in three or more files set `IdentityFile`
-    Given a Host whose own `Host` blocks in three or more files set `IdentityFile`
+    Given a Host whose own blocks in three or more files set `IdentityFile`
     When `ssh_hosts` is called
     Then the list of files reads `<a>, <b> and <c>`, in both its `login_note` and the error of a refused key-only login (see `features/connect.feature`)
 
@@ -62,9 +62,13 @@ Feature: Listing Hosts
 
   @id-hosts-unresolved-or-no-user @approved
   Scenario: An alias that `ssh -G` cannot resolve, or with no explicit `User`
-    Given an Allowlist alias that `ssh -G` cannot resolve, or that has no explicit `User`
+    Given an Allowlist alias that `ssh -G` cannot resolve, or that has no explicit `User` (see `id-connect-no-user`)
     Then its entry says so
     And the other entries are still returned
+    And for example-host-2 with no explicit `User`, the `problem` is:
+      """
+      ~/.ssh/config sets no User for 'example-host-2' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username. ssh_connect will refuse it. The Operator adds 'User <name>' to the Host's own block.
+      """
 
   @id-hosts-unresolved-problem @approved
   Scenario: The `problem` of an alias that `ssh -G` cannot resolve

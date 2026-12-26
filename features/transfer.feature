@@ -51,7 +51,7 @@ Feature: Transferring files
 
   @id-transfer-linux-host @approved
   Scenario: Transfers need a Linux Host
-    Known limit: on any other Host, transfers fail.
+    Known limit: on any other Host, transfers are not supported.
 
     Given a file transfer
     Then it needs a Linux Host with GNU coreutils (`sha256sum`, `readlink -f`, `stat -c`; for `ssh_put_sudo`, `chroot --userspec` at `/usr/sbin/chroot`) and a readable `/proc`
@@ -64,12 +64,25 @@ Feature: Transferring files
   Scenario: The timeout of a transfer
     Given a file transfer
     Then its timeout is 120 s
+    And for `ssh_put_sudo` the 120 s are the total for the wait for another upload (see `id-transfer-wait-abort`) and both steps
+    And the time spent reading the `pass` entry is not counted (see `id-credentials-read-time-not-counted`)
+
+  @id-transfer-upload-step-timeout @approved
+  Scenario: The upload step of `ssh_put_sudo` uses all the time
+    Given an `ssh_put_sudo` call
+    When its 120 s run out before the upload step ends
+    Then the write step does not start
+    And for example-host-2:/srv/app.conf the error is:
+      """
+      ssh_put_sudo to example-host-2:/srv/app.conf timed out after 120 s. /srv/app.conf was not changed.
+      """
 
   @id-transfer-put-timeout-undo @approved
   Scenario: An upload times out or is aborted
     Given an `ssh_put` or `ssh_put_sudo` call
     When it times out, or the tool call is aborted
     Then it restores the backup or removes a new file, as on a failed write
+    And `id-transfer-not-undone` and `id-transfer-undo-fails` say what happens when it cannot
 
   @id-transfer-get-timeout @approved
   Scenario: A download times out or is aborted
@@ -89,21 +102,31 @@ Feature: Transferring files
   @id-transfer-undo-after-last-line @approved
   Scenario: Undoing runs after the script printed its last line
     Given a timeout or abort of `ssh_put` or `ssh_put_sudo`
-    When undoing runs after the script printed its last line
+    When undoing runs after the script printed its last line, and the script's work folder still exists
     Then it undoes nothing
-    And the error says "The remote step had already ended, so there was nothing to undo; check <path>."
+    And after a timeout the error is "<tool> to <host>:<path> timed out after 120 s. The remote step had already ended, so there was nothing to undo; check <path>."
+
+  @id-transfer-undo-no-work-folder @approved
+  Scenario: Undoing finds no work folder
+    The script creates its work folder first and removes it last, so undoing cannot tell a script that ended from one that did not start.
+
+    Given a timeout or abort of `ssh_put` or `ssh_put_sudo`
+    When undoing finds no work folder of the call
+    Then it undoes nothing
+    And after a timeout the error is "<tool> to <host>:<path> timed out after 120 s. The remote step had already ended, or had not started, so there was nothing to undo; check <path>."
 
   @id-transfer-undo-backup-gone @approved
   Scenario: Undoing finds the recorded backup gone
     Given a timeout or abort of `ssh_put` or `ssh_put_sudo`
     When undoing finds the recorded backup gone, and the script had not printed its last line
     Then the file is not touched
-    And the error says "Not restored: the backup <backup> is gone; check <path>."
+    And after a timeout the error is "<tool> to <host>:<path> timed out after 120 s. Not restored: the backup <backup> is gone; check <path>."
 
   @id-transfer-undo-before-write @approved
   Scenario: A timeout or abort before the write started
     Given a timeout or abort of `ssh_put` or `ssh_put_sudo` before the write of the file started
-    Then undoing restores nothing: the error says "<path> was not changed."
+    Then undoing restores nothing
+    And after a timeout the error is "<tool> to <host>:<path> timed out after 120 s. <path> was not changed.", or the error of `id-transfer-undo-no-work-folder` when the work folder does not exist
     And a finished first backup stays in the Connection's folder as its first backup
 
   @id-transfer-undo-kills-group @approved
@@ -177,13 +200,31 @@ Feature: Transferring files
       | the leader has ended and the group is not empty        | Not undone: the process that started the write on the Host ended while other processes of the write still run, so they could still change <path>.     |
     And undoing tells the MCP server the case only on the last line of its output, so a line the Login user's shell files print cannot fake it
 
+  @id-transfer-undo-fails @approved
+  Scenario: The command that undoes the write fails
+    Given a timeout of `ssh_put` or `ssh_put_sudo`
+    When the command that undoes the write fails or times out itself
+    Then the error reads:
+      """
+      <tool> to <host>:<path> timed out after 120 s. Undoing the write failed (<reason>). <path> may be unchanged, fully written (SHA-256 <sha256>), or partly written. If it existed before, its old content is in the backup <root>/<stamp><path> or <root>/<stamp>-temporary-<id><path>.
+      """
+    And `<reason>` is `timed out`, or the error output of that command, or `exit <n>` when it printed none
+    And the MCP server builds every path in it, as in `id-transfer-vanished-during-write`, never from what the Host printed
+    And the error ends with the copy that may be left on the Host (see `id-transfer-copy-left-put` and `id-transfer-copy-left-put-sudo`)
+
   @id-transfer-aborted-not-undone @approved
-  Scenario: The tool call was aborted, and undoing does not undo
-    Given the tool call of `ssh_put` or `ssh_put_sudo` was aborted, and undoing does not undo
+  Scenario: The tool call was aborted, and undoing does not undo or fails
+    Given the tool call of `ssh_put` or `ssh_put_sudo` was aborted, and undoing does not undo (see `id-transfer-not-undone`)
     Then the MCP server writes one line to stderr, as for a failed clean-up (see `id-process-clean-up-fails`):
       """
-      ssh-secrets-mcp: <tool> to <host>:<path> was aborted. <Not undone text> <path> may be unchanged, … If it existed before, …
+      ssh-secrets-mcp: <tool> to <host>:<path> was aborted. <Not undone text> <path> may be unchanged, fully written (SHA-256 <sha256>), or partly written. If it existed before, its old content is in the backup <root>/<stamp><path> or <root>/<stamp>-temporary-<id><path>.
       """
+    And when the command that undoes the write fails instead, the line is:
+      """
+      ssh-secrets-mcp: <tool> to <host>:<path> was aborted. Undoing the write failed (<reason>). <path> may be unchanged, fully written (SHA-256 <sha256>), or partly written. If it existed before, its old content is in the backup <root>/<stamp><path> or <root>/<stamp>-temporary-<id><path>.
+      """
+    And there `<reason>` is only `timed out` or `exit <n>`: the line never holds text that the Host printed, so no sudo password can reach the harness's log
+    And the line does not name the copy that may be left on the Host
     And every other text of undoing after an abort is dropped, as the call returns no result
 
   @id-transfer-proc-unreadable @approved
@@ -276,11 +317,50 @@ Feature: Transferring files
   @id-transfer-write-cannot-tell @approved
   Scenario: ssh exits with 255 after the write, and the MCP server cannot tell whether the Connection vanished
     Given ssh exits with 255 after the write, and the MCP server cannot tell whether the Connection vanished (see `id-tools-exit-255-socket-unchecked` and `id-tools-check-other-answer`)
-    Then the error's sentence "The command may or may not have run." becomes the two sentences "<path> may be unchanged, …" and "If it existed before, …" of `id-transfer-vanished-during-write`, placed before the sentence on what the Operator checks when the error has one
+    Then the error's sentence "The command may or may not have run." becomes the two sentences "<path> may be unchanged, fully written (SHA-256 <sha256>), or partly written." and "If it existed before, its old content is in the backup <root>/<stamp><path> or <root>/<stamp>-temporary-<id><path>." of `id-transfer-vanished-during-write`, placed before the sentence on what the Operator checks when the error has one
+
+  @id-transfer-signal-write @approved
+  Scenario: A signal stops the local ssh client while the file is written
+    Given `ssh_put`, or the write step of `ssh_put_sudo`, runs
+    When a signal that the MCP server did not send stops the local ssh client
+    Then the call fails with:
+      """
+      <tool> to <host>:<path> failed: the local ssh client was stopped by a signal. <path> may be unchanged, fully written (SHA-256 <sha256>), or partly written. If it existed before, its old content is in the backup <root>/<stamp><path> or <root>/<stamp>-temporary-<id><path>.
+      """
+    And the MCP server builds every path in it, as in `id-transfer-vanished-during-write`, never from what the Host printed
+    And the error ends with the copy that may be left on the Host (see `id-transfer-copy-left-put` and `id-transfer-copy-left-put-sudo`)
+
+  @id-transfer-signal-upload @approved
+  Scenario: A signal stops the local ssh client during the upload step
+    Given the upload step of `ssh_put_sudo` runs
+    When a signal that the MCP server did not send stops the local ssh client
+    Then the write step does not run, and the call fails with "ssh_put_sudo to <host>:<path> failed: the local ssh client was stopped by a signal. <path> was not changed."
+
+  @id-transfer-signal-get @approved
+  Scenario: A signal stops the local ssh client during a download
+    Given an `ssh_get` or `ssh_get_sudo` call
+    When a signal that the MCP server did not send stops the local ssh client
+    Then the call fails with "<tool> from <host>:<path> failed: the local ssh client was stopped by a signal. The local file was not changed."
+
+  @id-transfer-client-not-started @approved
+  Scenario: The local ssh client of a transfer cannot start
+    Given the local ssh client of `ssh_put`, of the upload step of `ssh_put_sudo`, of `ssh_get` or of `ssh_get_sudo` cannot start (see `id-run-client-not-started`)
+    Then nothing runs on the Host
+    And an upload fails with "The local ssh client did not start: <reason>. Nothing was run on '<host>'. <path> was not changed."
+    And a download fails with "The local ssh client did not start: <reason>. Nothing was run on '<host>'. The local file was not changed."
+
+  @id-transfer-write-step-client-not-started @approved
+  Scenario: The local ssh client of the write step cannot start
+    The upload step already ran on the Host, so the error does not say that nothing was run there.
+
+    Given the upload step of `ssh_put_sudo` succeeded
+    And the local ssh client of the write step cannot start (see `id-run-client-not-started`)
+    Then the call fails with "The local ssh client did not start: <reason>. sudo did not run on '<host>'. <path> was not changed."
+    And the sentence of `id-transfer-upload-folder-not-removed` follows on its own line when removing the upload folder did not work
 
   @id-transfer-copy-left-put @approved
   Scenario: The copy that the script of `ssh_put` may leave on the Host
-    Given the error of `id-transfer-vanished-during-write` or `id-transfer-write-cannot-tell` for `ssh_put`
+    Given the error of `id-transfer-vanished-during-write`, `id-transfer-write-cannot-tell`, `id-transfer-undo-fails` or `id-transfer-signal-write` for `ssh_put`
     Then it ends with the copy that the script may leave on the Host, on its own line:
       """
       A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-<id>
@@ -289,7 +369,7 @@ Feature: Transferring files
 
   @id-transfer-copy-left-put-sudo @approved
   Scenario: The copy that the script of `ssh_put_sudo` may leave on the Host
-    Given the error of `id-transfer-vanished-during-write` or `id-transfer-write-cannot-tell` for `ssh_put_sudo`
+    Given the error of `id-transfer-vanished-during-write`, `id-transfer-write-cannot-tell`, `id-transfer-undo-fails` or `id-transfer-signal-write` for `ssh_put_sudo`
     Then it ends with the copy that the script may leave on the Host, on its own line:
       """
       A copy of the file may be left on the Host, in a folder only root can read. Remove it with ssh_run_sudo: rm -rf -- /tmp/ssh-secrets-mcp-put-<id>
@@ -322,7 +402,7 @@ Feature: Transferring files
       ssh_put_sudo to <host>:<path> failed: The upload step named a folder other than this call's ssh-secrets-mcp-up-<id>, so something in the Login user's shell files on '<host>' may print lines of its own. sudo did not run; <path> was not changed. The Operator checks the Login user's shell files on '<host>' (Operator-Guide.md, "Sudo password exposed", step 1).
       """
     And the error never repeats the line the Host printed
-    And the MCP server still removes the call's own upload folder, and the sentence "A copy of the file may be left on the Host, …" follows on its own line when that removal did not work
+    And the MCP server still removes the call's own upload folder, and the sentence of `id-transfer-upload-folder-not-removed` follows on its own line when that removal did not work
     And when a line in the Login user's `~/.bashrc` prints `upload /etc`, for example-host-2:/srv/app.conf, the error is:
       """
       ssh_put_sudo to example-host-2:/srv/app.conf failed: The upload step named a folder other than this call's ssh-secrets-mcp-up-<id>, so something in the Login user's shell files on 'example-host-2' may print lines of its own. sudo did not run; /srv/app.conf was not changed. The Operator checks the Login user's shell files on 'example-host-2' (Operator-Guide.md, "Sudo password exposed", step 1).
@@ -356,18 +436,18 @@ Feature: Transferring files
   Scenario: Root cannot write its copy
     Given the write step of `ssh_put_sudo`
     And root cannot write its copy into its work folder (for example when `/tmp` is full)
-    Then the error is "The upload to /tmp/ssh-secrets-mcp-put-<id> failed; <path> was not changed."
+    Then the error is "ssh_put_sudo to <host>:<path> failed: The upload to /tmp/ssh-secrets-mcp-put-<id> failed; <path> was not changed.", with the copy's own error output, if any, on the lines between `failed: ` and `The upload`
     And that error comes only in this case
 
   @id-transfer-sudo-uid-unset @approved
   Scenario: sudo sets no numeric `SUDO_UID` and `SUDO_GID`
     Given sudo sets no numeric `SUDO_UID` and `SUDO_GID`
-    Then the write step of `ssh_put_sudo` fails without reading, after the checks of the remote path, with "Cannot tell which user ran sudo on the Host (SUDO_UID or SUDO_GID is not set), and ssh_put_sudo reads the upload as that user; <path> was not changed."
+    Then the write step of `ssh_put_sudo` fails without reading, after the checks of the remote path, with "ssh_put_sudo to <host>:<path> failed: Cannot tell which user ran sudo on the Host (SUDO_UID or SUDO_GID is not set), and ssh_put_sudo reads the upload as that user; <path> was not changed."
 
   @id-transfer-no-chroot @approved
   Scenario: The Host has no `/usr/sbin/chroot`
     Given the Host has no `/usr/sbin/chroot`
-    Then the write step of `ssh_put_sudo` fails without reading, after the checks of the remote path, with "The Host has no /usr/sbin/chroot (GNU coreutils), which ssh_put_sudo needs to read the upload as the Login user; <path> was not changed."
+    Then the write step of `ssh_put_sudo` fails without reading, after the checks of the remote path, with "ssh_put_sudo to <host>:<path> failed: The Host has no /usr/sbin/chroot (GNU coreutils), which ssh_put_sudo needs to read the upload as the Login user; <path> was not changed."
 
   @id-transfer-vanished-during-upload @approved
   Scenario: The Connection vanishes during the upload step
@@ -400,7 +480,7 @@ Feature: Transferring files
   @id-transfer-upload-folder-not-removed-also @approved
   Scenario: The sentence on the upload folder after a successful write, a vanished Connection, or a sudo leak
     Given removing the folder of the upload step of `ssh_put_sudo` did not work
-    And the write succeeded, or the Connection vanished during the upload step or the write step, or the call failed with the "SUDO PASSWORD EXPOSED" error (see `id-sudo-password-exposed`)
+    And the write succeeded, or the Connection vanished during the upload step or the write step, or the call failed with the "SUDO PASSWORD EXPOSED" error (see `id-sudo-password-exposed` and `id-sudo-password-exposed-upload`)
     Then the result or the error still adds the sentence of `id-transfer-upload-folder-not-removed`
 
   @id-transfer-copy-left-sentences-last @approved
@@ -420,7 +500,7 @@ Feature: Transferring files
 
     Given the upload step of `ssh_put_sudo` ends before it gives the MCP server the folder's name (the Connection vanished, or the call timed out or was aborted), or the uploaded file's SHA-256 differs from the local file's
     Then the Host's script removes the folder itself, when sshd ends the session
-    And the sentence "A copy of the file may be left on the Host, …" stays
+    And the sentence of `id-transfer-upload-folder-not-removed` stays
 
   @id-transfer-upload-sha-mismatch @approved
   Scenario: The upload arrived incomplete or changed
@@ -488,7 +568,7 @@ Feature: Transferring files
   @id-transfer-backup-path-not-regular @approved
   Scenario: Something other than a regular file is at the path of the first backup
     Given something other than a regular file is at the path of the first backup (a folder, or a symlink, also one that points nowhere)
-    Then the call fails without writing: "The backup to <path> failed: it exists and is not a regular file; <remote path> was not changed."
+    Then the call fails without writing: "<tool> to <host>:<path> failed: The backup to <backup> failed: it exists and is not a regular file; <path> was not changed."
 
   @id-transfer-same-path-waits @approved
   Scenario: Two uploads of the same remote path on one Connection
@@ -506,7 +586,7 @@ Feature: Transferring files
   Scenario: A call that waits
     Given an upload waits for another upload of the same remote path, as in `id-transfer-same-path-waits`
     Then it can be aborted
-    And its 120 s count from the start of the call, the wait included
+    And its 120 s count from the start of the call, the wait included (see `id-transfer-timeout`)
 
   @id-transfer-wait-timeout @approved
   Scenario: The 120 s run out while an upload waits
@@ -555,6 +635,24 @@ Feature: Transferring files
     And the result names the owner, group and mode the file got
     And an existing file is named in the same words, in the line about its backup (see `id-transfer-backup-first-change`)
 
+  @id-transfer-mode-invalid @approved
+  Scenario: A `mode` in a wrong format
+    Given an `ssh_put` or `ssh_put_sudo` call whose `mode` is not three or four octal digits
+    Then the call fails before the MCP server contacts the Host
+    And for `mode: "rw-r--r--"` the error is:
+      """
+      mode must be three or four octal digits, such as 0644; got 'rw-r--r--'. Nothing was written.
+      """
+
+  @id-transfer-owner-invalid @approved
+  Scenario: An `owner` in a wrong format
+    Given an `ssh_put_sudo` call whose `owner` is not `user` or `user:group`
+    Then the call fails before the MCP server contacts the Host
+    And for `owner: "www-data:"` the error is:
+      """
+      owner must be 'user' or 'user:group', such as www-data:www-data; got 'www-data:'. Nothing was written.
+      """
+
   @id-transfer-new-file-owner-put @approved
   Scenario: The owner of a new file written with `ssh_put`
     Given `ssh_put` writes a new file
@@ -577,7 +675,7 @@ Feature: Transferring files
   Scenario: The owner, group and mode of a new file cannot be read
     Given `ssh_put` or `ssh_put_sudo` has written a new file
     When the owner, group and mode of that file cannot be read on the Host
-    Then the new file is removed and the call fails: "Cannot read the owner, group and mode of <path>; removed the new file."
+    Then the new file is removed and the call fails: "<tool> to <host>:<path> failed: Cannot read the owner, group and mode of <path>; removed the new file.", with the reason that `stat` gave, if any, before it (see `id-transfer-stat-reason`)
 
   @id-transfer-result-only-read-values @approved
   Scenario: The result names only values read from the file
@@ -598,7 +696,9 @@ Feature: Transferring files
   Scenario: `stat` prints something other than three fields
     Given `stat` exits without error for the remote file, existing or new
     When it prints anything other than three fields, an owner, a group and a mode of octal digits
-    Then the owner, group and mode count as not read: an existing file is not written, a new file is removed, and the call fails with "Cannot read the owner, group and mode of <path>"
+    Then the owner, group and mode count as not read
+    And an existing file is not written, and the call fails with "<tool> to <host>:<path> failed: Cannot read the owner, group and mode of <path>."
+    And a new file is removed, and the call fails with "<tool> to <host>:<path> failed: Cannot read the owner, group and mode of <path>; removed the new file."
 
   @id-transfer-existing-file-keeps @approved
   Scenario: An existing file keeps its owner, group and mode
@@ -609,6 +709,61 @@ Feature: Transferring files
   Scenario: `mode` or `owner` passed for an existing file
     Given `mode` or `owner` is passed for an existing file
     Then the call fails without writing, naming the file's current owner, group and mode
+
+  @id-transfer-put-not-writable @approved
+  Scenario: `ssh_put` to an existing file that the Login user cannot write
+    Given an `ssh_put` call to an existing file that the Login user cannot write
+    Then the call fails without writing
+    And for example-host-2:/etc/app.conf, Login user example-user, the error is:
+      """
+      ssh_put to example-host-2:/etc/app.conf failed: /etc/app.conf (owner root, group root, mode 0644) is not writable by the Login user example-user. ssh_put_sudo writes through sudo.
+      """
+
+  @id-transfer-put-folder-not-writable @approved
+  Scenario: `ssh_put` of a new file in a folder where the Login user cannot create files
+    Given an `ssh_put` call to a new file in a folder where the Login user cannot create files
+    Then the call fails without writing
+    And for example-host-2:/etc/new.conf, Login user example-user, the error is:
+      """
+      ssh_put to example-host-2:/etc/new.conf failed: The Login user example-user cannot create files in /etc. ssh_put_sudo writes through sudo.
+      """
+
+  @id-transfer-put-folder-closed @approved
+  Scenario: `ssh_put` to a path in a folder that the Login user cannot open
+    Given an `ssh_put` call to a path in a folder that the Login user cannot open
+    Then the call fails without writing, and it never says that the file or the folder does not exist
+    And for example-host-2:/srv/private/app.conf, Login user example-user, the error is:
+      """
+      ssh_put to example-host-2:/srv/private/app.conf failed: The Login user example-user cannot open the folder /srv/private, so it is not known if /srv/private/app.conf exists. ssh_put_sudo writes through sudo.
+      """
+
+  @id-transfer-get-not-readable @approved
+  Scenario: `ssh_get` of a file that the Login user cannot read
+    Given an `ssh_get` call for a file that the Login user cannot read
+    Then the call fails
+    And for example-host-2:/etc/app/secret.conf, Login user example-user, the error is:
+      """
+      ssh_get from example-host-2:/etc/app/secret.conf failed: /etc/app/secret.conf is not readable by the Login user example-user. ssh_get_sudo reads through sudo. The local file was not changed.
+      """
+
+  @id-transfer-get-folder-closed @approved
+  Scenario: `ssh_get` of a path in a folder that the Login user cannot open
+    Given an `ssh_get` call for a path in a folder that the Login user cannot open
+    Then the call fails, and it never says that the file does not exist
+    And for example-host-2:/srv/private/app.conf, Login user example-user, the error is:
+      """
+      ssh_get from example-host-2:/srv/private/app.conf failed: The Login user example-user cannot open the folder /srv/private, so it is not known if /srv/private/app.conf exists. ssh_get_sudo reads through sudo. The local file was not changed.
+      """
+
+  @id-transfer-get-file-grows @approved
+  Scenario: The remote file grows past the size limit during the download
+    Given an `ssh_get` or `ssh_get_sudo` call for a file within the limit of `id-transfer-size-limit`
+    When the file grows past that limit during the download
+    Then the call fails
+    And for `ssh_get` from example-host-2:/var/log/app.log the error is:
+      """
+      ssh_get from example-host-2:/var/log/app.log failed: the file grew past the 100 MB limit during the download. The local file was not changed.
+      """
 
   @id-transfer-get-existing-local @approved
   Scenario: A download to an existing local file
@@ -636,6 +791,13 @@ Feature: Transferring files
   Scenario: A local file created during the download
     Given no local file existed when the call began, `overwrite` is not set, and one was created at that path before the download was written
     Then the call fails, leaving that file as it is: "The local file <path> was created during the download; it was not replaced. Set overwrite: true to replace it."
+
+  @id-transfer-get-local-path-moved @approved
+  Scenario: The local path leads to another place after the download
+    Given an `ssh_get` or `ssh_get_sudo` call
+    When the MCP server resolves `local_path` again after the download, before it writes the local file, and it leads to another place than before
+    Then the call fails: "REFUSED: local path '<local_path>' now resolves to <new path>, not <old path>. The local file was not changed."
+    And when the new place breaks a rule of `id-transfer-local-path-places` or `id-transfer-local-path-harness-files`, the call fails with the usual error of that rule instead
 
   @id-transfer-get-write-fails @approved
   Scenario: Writing the local file fails any other way

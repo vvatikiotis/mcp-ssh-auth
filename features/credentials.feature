@@ -70,7 +70,7 @@ Feature: Reading Credentials
 
     Given the MCP server looks for `pass` and `gpg`
     When the MCP server reads a Credential
-    Then before the read it deletes anything else in the private folder of `id-credentials-private-gpg-folder`
+    Then before the read it deletes anything else in the private folder of `id-credentials-private-gpg-folder`, except a link that another read is making there
     And it remakes each link there that leads elsewhere than the chosen `gpg`
 
   @id-credentials-other-gpg2 @approved
@@ -84,7 +84,7 @@ Feature: Reading Credentials
     Given the MCP server looks for `pass` and `gpg`
     And a file was added to the private folder, or its `gpg2` link was changed, since the last read
     When the MCP server next reads a Credential
-    Then the folder again holds only `gpg` and `gpg2`, both leading to the chosen `gpg`, before `pass` runs
+    Then the folder again holds only `gpg` and `gpg2`, both leading to the chosen `gpg`, before `pass` runs, and any link that another read is making there
 
   @id-credentials-not-found @approved
   Scenario: `pass` or `gpg` is not found
@@ -108,7 +108,15 @@ Feature: Reading Credentials
   @id-credentials-host-entry-ambiguous @approved
   Scenario: Two or more SSH/sudo entries of a Host
     Given two or more SSH/sudo entries of a Host, as in `id-credentials-host-entry`
-    Then `ssh_connect` and the sudo tools fail with "ambiguous", listing them
+    Then `ssh_connect` and the sudo tools fail, listing them
+    And for example-host-2 as example-user, with the entries `example-host-2/example-user` and `work/example-host-2/example-user`, the error of `ssh_connect` is:
+      """
+      The pass entry of 'example-host-2' as 'example-user' is ambiguous: example-host-2/example-user, work/example-host-2/example-user (every entry named example-host-2/example-user, or ending with /example-host-2/example-user, matches). Not connecting: the Operator keeps one of them.
+      """
+    And the error of a sudo tool is:
+      """
+      The pass entry of 'example-host-2' as 'example-user' is ambiguous: example-host-2/example-user, work/example-host-2/example-user (every entry named example-host-2/example-user, or ending with /example-host-2/example-user, matches). Nothing was run: the Operator keeps one of them.
+      """
 
   @id-credentials-host-entry-ambiguous-key-only @approved
   Scenario: Two or more SSH/sudo entries of a key-only Host

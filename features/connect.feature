@@ -8,6 +8,8 @@ Feature: Connecting
 
   A root Login user is one named `root`, or one whose user id is 0.
 
+  A Host's own block is a block whose `Host` or `Match` line holds the full alias as a word of its own. A pattern block, such as `Host web-*`, is not a Host's own block, and neither is `Match originalhost example-host,example-host-2`.
+
   Known limit: on a Connection with a root Login user, `ssh_run` runs as root without a prompt, and in pi the Operator can allow `ssh_put` and `ssh_get` for the session.
 
   Every scenario from `id-connect-not-allowlisted` on applies to both tools; in them, "`ssh_connect`" means either.
@@ -16,7 +18,7 @@ Feature: Connecting
   Scenario: When the MCP server checks for a root Login user
     Given `ssh_connect` or `ssh_connect_root` opens a Connection
     Then the MCP server checks the name of the Login user from `ssh -G` before connecting
-    And it runs `id -u` right after login
+    And when that name is not `root`, it runs `id -u` right after login
 
   @id-connect-root-named @approved
   Scenario: `ssh_connect` with a Login user named `root`
@@ -31,18 +33,36 @@ Feature: Connecting
   @id-connect-root-tool-not-root @approved
   Scenario: `ssh_connect_root` with a Login user that is not root
     Given a Login user that is not root
-    Then `ssh_connect_root` fails the same way, as `ssh_connect` does in `id-connect-root-named` and `id-connect-root-uid-0`: it tells the agent to use `ssh_connect`
+    Then `ssh_connect_root` logs in and runs `id -u`, then closes the new Connection at once, before any other call can use it
+    And it fails and tells the agent to use `ssh_connect`
+    And the error does not hold the user id, which comes from the Host (see `id-connect-id-u-output`)
+    And for example-host-2, Login user example-user, the error is:
+      """
+      'example-host-2' logs in as 'example-user', whose user id is not 0, so it is not root. Closed the new Connection: use ssh_connect for a Login user that is not root.
+      """
 
   @id-connect-not-allowlisted @approved
   Scenario: A `host` that is not in the Allowlist
     Given `host` is not in the Allowlist
-    Then `ssh_connect` fails with "'<host>' is not in the Allowlist", without connecting
+    Then `ssh_connect` fails without connecting
+    And for `example-host-9` the error is:
+      """
+      'example-host-9' is not in the Allowlist. ssh_hosts lists the Hosts in it; only the Operator adds one, under hosts: in /Users/example-user/.config/ssh-secrets-mcp/config.yaml.
+      """
 
   @id-connect-no-user @approved
   Scenario: `~/.ssh/config` sets no `User` for the alias
-    Given `~/.ssh/config` sets no `User` for the alias
-    Then `ssh_connect` fails and says so
+    A user name from `ssh -G` that differs from the local username is accepted, wherever `~/.ssh/config` sets it.
+    For example, a `User` with the local username only in a pattern block, such as `Host web-*`, does not count.
+
+    Given the user name that `ssh -G` gives for the alias is the local username
+    And neither the Host's own block nor a `Host *` block sets `User`
+    Then `ssh_connect` fails without connecting
     And it never falls back to the local username
+    And for example-host-2, with the local username `example-user`, the error is:
+      """
+      ~/.ssh/config sets no User for 'example-host-2' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username 'example-user'. Not connecting. The Operator adds 'User <name>' to the Host's own block.
+      """
 
   @id-connect-route-differs @approved
   Scenario: The stated Route differs from `ssh -G`
@@ -58,8 +78,10 @@ Feature: Connecting
 
   @id-connect-key-only-login @approved
   Scenario: Login to a key-only Host
+    An `IdentityFile` in a pattern block, such as `Host web-*`, or in a `Host *` block does not make a Host key-only.
+
     Given `address` and `via` match the values of `ssh -G`
-    And a key-only Host (its own `Host` block sets `IdentityFile`)
+    And a key-only Host (its own block sets `IdentityFile`)
     Then password and keyboard-interactive login are off
     And `pass` is not read for login
 
@@ -136,11 +158,11 @@ Feature: Connecting
     When the control socket of the new Connection exists but cannot be checked
     Then `ssh_connect` fails, the MCP server does not count the Connection as open, and it sends the new master `ssh -O exit`
     And the error says the login succeeded, and names the control socket and the error code
-    And for example-host-2 as example-user, with the error code `EACCES`, the error starts:
+    And for example-host-2 as example-user, with the error code `EACCES`, the error is:
       """
-      Login to 'example-host-2' as 'example-user' succeeded, but the control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 of the new Connection cannot be checked: EACCES. Not connected: the MCP server sent the new master ssh -O exit.
+      Login to 'example-host-2' as 'example-user' succeeded, but the control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 of the new Connection cannot be checked: EACCES. Not connected: the MCP server sent the new master ssh -O exit. The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld /tmp/ssh-secrets-mcp-501 /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78' (Operator-Guide.md, "A control socket cannot be checked").
       """
-    And it goes on with the sentence on what the Operator checks (see `features/unreadable.feature`)
+    And it ends with the sentence on what the Operator checks (see `id-unreadable-operator-check-sentence`)
 
   @id-connect-already-open @approved
   Scenario: A Connection to the Host is already open
@@ -156,13 +178,17 @@ Feature: Connecting
   @id-connect-being-opened @approved
   Scenario: A Connection to the Host is being opened by another call
     Given a Connection to the Host is being opened by another call
-    Then the call fails with "REFUSED: a Connection … is being opened"
+    Then the call fails and opens nothing
+    And for example-host-2 the error is:
+      """
+      REFUSED: a Connection to 'example-host-2' is being opened by another call. Only one Connection per Host; retry after it completes.
+      """
 
   @id-connect-concurrent @approved
   Scenario: Two `ssh_connect` calls for one Host at the same time
     Given two `ssh_connect` calls for one Host run at the same time
     Then at most one opens a Connection, also when one waits on the check of an earlier Connection's control socket
-    And the other fails with "REFUSED: … already open" or "REFUSED: … being opened"
+    And the other fails with the error of `id-connect-already-open` or of `id-connect-being-opened`
 
   @id-connect-login-fails @approved
   Scenario: The login fails
@@ -176,16 +202,18 @@ Feature: Connecting
     Then the error names the file that holds the `IdentityFile` line of the Host's own block, as the `login_note` of `ssh_hosts` does (see `id-hosts-login-method-key-only`): written with `~/` for the home folder, a file outside it by its full path
     And for example-host-2, its own block in `~/.ssh/conf.d/example-host-2.conf` (included by `~/.ssh/config`) setting `IdentityFile`, the error is:
       """
+      Login to 'example-host-2' as 'example-user' failed: example-user@192.0.2.10: Permission denied (publickey).
       'example-host-2' is key-only (its Host block in ~/.ssh/conf.d/example-host-2.conf sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for 'example-user'.
       """
 
   @id-connect-key-refused-several-files @approved
   Scenario: A key-only Host whose own blocks in several files set `IdentityFile` refuses the key
-    Given a key-only Host whose own `Host` blocks in several files set `IdentityFile`
+    Given a key-only Host whose own blocks in several files set `IdentityFile`
     When the login fails because the Host refused the key
     Then the error names every such file
     And for example-host-2, its own blocks in `~/.ssh/config` and in `~/.ssh/conf.d/example-host-2.conf` each setting `IdentityFile`, the error is:
       """
+      Login to 'example-host-2' as 'example-user' failed: example-user@192.0.2.10: Permission denied (publickey).
       'example-host-2' is key-only (its Host blocks in ~/.ssh/config and ~/.ssh/conf.d/example-host-2.conf set IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for 'example-user'.
       """
 
@@ -262,13 +290,44 @@ Feature: Connecting
   Scenario: A Host that never answers
     Given an `ssh_connect` call
     And a Host that never answers
-    Then the error reads `timed out after 10 s.` followed by ssh's line (for example `Connection timed out during banner exchange`)
+    Then the error gives the 10 s of ssh's `ConnectTimeout`, then ssh's line
+    And for example-host-2 as example-user, with ssh's line `Connection timed out during banner exchange`, the error is:
+      """
+      Login to 'example-host-2' as 'example-user' failed: timed out after 10 s.
+      Connection timed out during banner exchange
+      """
 
   @id-connect-cap-runs-out @approved
-  Scenario: The cap of the call runs out first
-    Given an `ssh_connect` call
+  Scenario: The cap of the call runs out during the login
+    When ssh printed lines, they follow the error, by the rules of `id-connect-known-errors` and `id-connect-other-lines`.
+
+    Given an `ssh_connect` call that started the login
     And the 11 s cap of `id-connect-timeouts` runs out first (for example a slow `Match exec`)
-    Then the error reads `timed out after 11 s.`
+    Then the error gives the 11 s of the cap
+    And for example-host-2 as example-user, when ssh printed no line, the error is:
+      """
+      Login to 'example-host-2' as 'example-user' failed: timed out after 11 s.
+      """
+
+  @id-connect-ssh-g-timeout @approved
+  Scenario: `ssh -G` runs past its own time limit
+    Given an `ssh_connect` call
+    And `ssh -G` runs past its time limit of 10 s (for example a slow `Match exec`) and gives no reason
+    Then the call fails without connecting, with the same text as the `problem` of `ssh_hosts` (see `id-hosts-unresolved-timeout`)
+    And for example-host-2 the error is:
+      """
+      ssh -G cannot resolve 'example-host-2': ssh -G timed out after 10 s ('ssh -G example-host-2' shows the same error; Operator-Guide.md, "Error messages").
+      """
+
+  @id-connect-cap-before-login @approved
+  Scenario: The cap of the call runs out before the login starts
+    Given an `ssh_connect` call
+    And the 11 s cap of `id-connect-timeouts` runs out before the login starts (in `ssh -G`, or while the MCP server looks up the Host's `pass` entry)
+    Then the call fails without connecting
+    And for example-host-2 the error is:
+      """
+      Connecting to 'example-host-2' timed out after 11 s, before the login started (in ssh -G, or looking up its pass entry). The Operator checks that 'ssh -G example-host-2' answers at once.
+      """
 
   @id-connect-idle-close @approved
   Scenario: A Connection closes after 30 minutes idle

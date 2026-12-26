@@ -59,6 +59,24 @@ Feature: Tools and default approvals
     Then `ssh_hosts` and `api_get` carry the MCP annotation `readOnlyHint`
     And every other tool keeps the MCP default, destructive
 
+  @id-tools-missing-argument @approved
+  Scenario: A call without an argument that the tool needs
+    Given a call of one of the MCP server's tools without an argument that the tool needs
+    Then nothing runs, and the call fails with "Invalid arguments for <tool>: <problem>", which names the argument
+    And for `ssh_connect` without `address` the error is:
+      """
+      Invalid arguments for ssh_connect: Missing key at ["address"]
+      """
+
+  @id-tools-unknown-argument @approved
+  Scenario: A call with an argument that the tool does not know
+    Given a call of one of the MCP server's tools with an argument that the tool does not know
+    Then nothing runs, and the call fails with "Invalid arguments for <tool>: <problem>", which names the argument
+    And for `ssh_run` with the argument `sudo` the error is:
+      """
+      Invalid arguments for ssh_run: Expected no excess property at ["sudo"]
+      """
+
   @id-tools-no-connection @approved
   Scenario: No open Connection to the Host a call needs
     Given no open Connection to the Host a call needs
@@ -147,11 +165,11 @@ Feature: Tools and default approvals
     And its control socket exists but cannot be checked
     Then the call fails, saying the command may or may not have run
     And the MCP server still counts the Connection as open: it never counts as vanished
-    And on example-host-2, with the error code `EACCES`, the error starts:
+    And on example-host-2, with the error code `EACCES`, the error is:
       """
-      Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 cannot be checked: EACCES. The command may or may not have run.
+      Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 cannot be checked: EACCES. The command may or may not have run. The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld /tmp/ssh-secrets-mcp-501 /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78' (Operator-Guide.md, "A control socket cannot be checked").
       """
-    And it goes on with the sentence on what the Operator checks (see `features/unreadable.feature`)
+    And it ends with the sentence on what the Operator checks (see `id-unreadable-operator-check-sentence`)
 
   @id-tools-exit-255-socket-gone @approved
   Scenario: ssh exits with 255, and the control socket is gone
