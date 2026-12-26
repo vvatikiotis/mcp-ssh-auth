@@ -510,7 +510,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   };
 
   /** Stop the MCP server's running ssh client, not its master, with a signal that the MCP server did not send. */
-  const killClient = (f: Fixture) => spawnSync("pkill", ["-KILL", "-f", `ControlMaster=no.*ControlPath=${f.socketDir}/`]);
+  const killClient = (f: Fixture, signal: "KILL" | "TERM") => spawnSync("pkill", [`-${signal}`, "-f", `ControlMaster=no.*ControlPath=${f.socketDir}/`]);
 
   /** The fake programs running on the Host, one per line. */
   const slowedPrograms = () => sshd.exec("pgrep -a -f '^/bin/sh /usr/local/bin/' || true").trim();
@@ -779,7 +779,11 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       );
     });
 
-    test("when a signal stops the local ssh client during the write, the error says what the file may be, and names the copy on its own line", async () => {
+    // ssh catches SIGTERM and exits with 255.
+    test.each([
+      ["KILL", "the local ssh client was stopped by a signal"],
+      ["TERM", "exit 255"],
+    ] as const)("when SIG%s stops the local ssh client during the write, the error says what the file may be, and names the copy on its own line", async (signal, reason) => {
       const f = await connected({ clock: testClock() });
       const target = join(remote, "app.conf");
       host.write(target, "old\n");
@@ -789,13 +793,13 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
       await eventually(() => expect(host.read(target)).toBe("new\n"));
       const { id } = workFolder();
-      killClient(f);
+      killClient(f, signal);
       const result = await call;
       wakeSlowed();
       await eventually(() => noScriptLeft());
 
       expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: the local ssh client was stopped by a signal. ${writeOutcome(target, id)}\n${copyLeft(id)}`,
+        `ssh_put to example-host-4:${target} failed: ${reason}. ${writeOutcome(target, id)}\n${copyLeft(id)}`,
       );
     });
 

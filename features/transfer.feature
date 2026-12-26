@@ -330,6 +330,20 @@ Feature: Transferring files
     And the MCP server builds every path in it, as in `id-transfer-vanished-during-write`, never from what the Host printed
     And the error ends with the copy that may be left on the Host (see `id-transfer-copy-left-put` and `id-transfer-copy-left-put-sudo`)
 
+  @id-transfer-exit-255-write @approved
+  Scenario: ssh exits with 255 while the file is written, and the Connection is open
+    ssh catches some signals, such as `SIGTERM`, and exits with 255. The script on the Host never exits with 255.
+
+    Given `ssh_put`, or the write step of `ssh_put_sudo`, runs
+    When ssh exits with 255, and the Connection is still open (see `id-tools-check-open`)
+    Then the call fails with:
+      """
+      <tool> to <host>:<path> failed: <reason>. <path> may be unchanged, fully written (SHA-256 <sha256>), or partly written. If it existed before, its old content is in the backup <root>/<stamp><path> or <root>/<stamp>-temporary-<id><path>.
+      """
+    And `<reason>` is the error output, without a closing period, or `exit 255` when there is none
+    And the MCP server builds every path in it, as in `id-transfer-vanished-during-write`, never from what the Host printed
+    And the error ends with the copy that may be left on the Host (see `id-transfer-copy-left-put` and `id-transfer-copy-left-put-sudo`)
+
   @id-transfer-signal-upload @approved
   Scenario: A signal stops the local ssh client during the upload step
     Given the upload step of `ssh_put_sudo` runs
@@ -361,7 +375,7 @@ Feature: Transferring files
 
   @id-transfer-copy-left-put @approved
   Scenario: The copy that the script of `ssh_put` may leave on the Host
-    Given the error of `id-transfer-vanished-during-write`, `id-transfer-write-cannot-tell`, `id-transfer-undo-fails` or `id-transfer-signal-write` for `ssh_put`
+    Given the error of `id-transfer-vanished-during-write`, `id-transfer-write-cannot-tell`, `id-transfer-undo-fails`, `id-transfer-signal-write` or `id-transfer-exit-255-write` for `ssh_put`
     Then it ends with the copy that the script may leave on the Host, on its own line:
       """
       A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-<id>
@@ -370,7 +384,7 @@ Feature: Transferring files
 
   @id-transfer-copy-left-put-sudo @approved
   Scenario: The copy that the script of `ssh_put_sudo` may leave on the Host
-    Given the error of `id-transfer-vanished-during-write`, `id-transfer-write-cannot-tell`, `id-transfer-undo-fails` or `id-transfer-signal-write` for `ssh_put_sudo`
+    Given the error of `id-transfer-vanished-during-write`, `id-transfer-write-cannot-tell`, `id-transfer-undo-fails`, `id-transfer-signal-write` or `id-transfer-exit-255-write` for `ssh_put_sudo`
     Then it ends with the copy that the script may leave on the Host, on its own line:
       """
       A copy of the file may be left on the Host, in a folder only root can read. Remove it with ssh_run_sudo: rm -rf -- /tmp/ssh-secrets-mcp-put-<id>
