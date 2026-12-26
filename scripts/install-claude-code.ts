@@ -16,6 +16,7 @@ import {
   InstallError,
   isObject,
   type Json,
+  type JsonObject,
   type PassKeys,
   parseJsonFile,
   readIfExists,
@@ -104,8 +105,8 @@ const sandboxLocks = [
  * Throws if the Operator's settings set one of `sandboxLocks` otherwise (the merge would silently undo their choice),
  * or have entries in `sandbox.excludedCommands`, whose commands Claude Code runs outside the sandbox.
  */
-function checkExisting(file: string, existing: Json | undefined) {
-  const sandbox = isObject(existing) ? existing["sandbox"] : undefined;
+function checkExisting(file: string, existing: JsonObject | undefined) {
+  const sandbox = existing?.["sandbox"];
   if (!isObject(sandbox)) return;
   for (const [key, value, why] of sandboxLocks) {
     if (key in sandbox && sandbox[key] !== value) {

@@ -54,8 +54,8 @@ const ours = (entry: Json, key: "id" | "description") => {
  * Adds the shipped guardrails settings to `existing`: the shipped rules and auto-deny patterns replace any earlier
  * copy of them (an earlier install), the Operator's own stay, and the shipped `enabled` and `features` switches win.
  */
-function merge(existing: Json | undefined, shipped: JsonObject): JsonObject {
-  const base = isObject(existing) ? existing : {};
+function merge(existing: JsonObject | undefined, shipped: JsonObject): JsonObject {
+  const base = existing ?? {};
   return {
     ...base,
     enabled: shipped["enabled"] ?? true,

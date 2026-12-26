@@ -55,10 +55,11 @@ function parseJson(text: string): Json | undefined {
   }
 }
 
-/** The JSON in `file`'s text; refuses when it is not valid JSON. */
-export function parseJsonFile(file: string, text: string): Json {
+/** The JSON object in `file`'s text; refuses when it is not valid JSON or not an object. */
+export function parseJsonFile(file: string, text: string): JsonObject {
   const json = parseJson(text);
   if (json === undefined) throw new InstallError(`${file}: not valid JSON. Fix the file and run this again.`);
+  if (!isObject(json)) throw new InstallError(`${file}: not a JSON object. Fix the file and run this again.`);
   return json;
 }
 
@@ -110,10 +111,12 @@ export interface PassKeys {
   readonly gpg_path?: string;
 }
 
+const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 /**
  * The `pass_store`, `pass_path` and `gpg_path` of the config file, normalised, without a trailing `/`; none when the
- * file is missing. Refuses a file that is not valid YAML, a key the MCP server does not know (at the top level or in a
- * Host entry), or a key that is not an absolute path, as the MCP server would.
+ * file is missing or empty. Refuses a file that is not valid YAML or not a mapping, a key the MCP server does not know
+ * (at the top level or in a Host entry), or a key that is not an absolute path, as the MCP server would.
  */
 export async function readPassKeys(file: string): Promise<PassKeys> {
   const text = await readIfExists(file);
@@ -125,10 +128,10 @@ export async function readPassKeys(file: string): Promise<PassKeys> {
     const why = (e instanceof Error ? e.message : String(e)).split("\n")[0]?.replace(/:$/, "") ?? "";
     throw new InstallError(`${file}: not valid YAML: ${why}. Fix the file and run this again.`, { cause: e });
   }
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
-  const unknown = unknownConfigKey(raw as Record<string, unknown>);
+  if (!isMapping(raw)) throw new InstallError(`${file}: the file must be a YAML mapping. Fix the file and run this again.`);
+  const unknown = unknownConfigKey(raw);
   if (unknown !== undefined) throw new InstallError(`${file}: ${unknown}: unknown field. Fix the file and run this again.`);
-  const checked = checkPassKeyPaths(raw as Record<string, unknown>);
+  const checked = checkPassKeyPaths(raw);
   if ("problem" in checked) throw new InstallError(`${file}: ${checked.problem}`);
   return Object.fromEntries(Object.entries(checked).map(([key, value]) => [key, normalize(value).replace(/(.)\/+$/, "$1")]));
 }
