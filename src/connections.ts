@@ -173,10 +173,11 @@ export interface Connections {
    */
   readonly sudo: (request: HostRequest) => Effect.Effect<SudoAccess, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
   /**
-   * The output of sudo in a `_sudo` tool contained the sudo password: close the Connection and fail with the
-   * "SUDO PASSWORD EXPOSED" error, carrying none of the output.
+   * The output of `step` in a `_sudo` tool contained the sudo password: close the Connection and fail with the
+   * "SUDO PASSWORD EXPOSED" error, carrying none of the output. `upload`: the upload step of `ssh_put_sudo`, before
+   * sudo ran in the call.
    */
-  readonly withhold: (host: string) => Effect.Effect<never, ToolError, FileSystem.FileSystem>;
+  readonly withhold: (host: string, step: "sudo" | "upload") => Effect.Effect<never, ToolError, FileSystem.FileSystem>;
   /**
    * The local Unix socket of the forward `key` on the open Connection to `host`, to `remote` as seen from the Host.
    * The first call for a key adds it to the master (`ssh -O forward`: no new login); later calls reuse it. It closes
@@ -950,13 +951,15 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       return { connection, password };
     });
 
-  const withhold: Connections["withhold"] = (host) =>
+  const withhold = (host: string, step: "sudo" | "upload" = "sudo") =>
     Effect.gen(function* () {
       const connection = open.get(host);
       if (connection) yield* closeConnection(host, connection);
       return yield* new ToolError({
         message:
-          `SUDO PASSWORD EXPOSED: the output of sudo on '${host}' contained the sudo password used in this call, so something on the Host may have captured it. ` +
+          (step === "sudo"
+            ? `SUDO PASSWORD EXPOSED: the output of sudo on '${host}' contained the sudo password used in this call, so something on the Host may have captured it. `
+            : `SUDO PASSWORD EXPOSED: the output of the upload step on '${host}' contained the sudo password, before sudo ran in this call, so something on the Host may have captured it earlier. `) +
           `Output withheld, and the Connection to '${host}' was closed. The Operator checks the Login user's shell files on '${host}' ` +
           `before approving sudo there again (Operator-Guide.md, "Sudo password exposed").`,
         cause: undefined,

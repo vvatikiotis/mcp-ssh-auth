@@ -97,6 +97,11 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     "Output withheld, and the Connection to 'example-host-5' was closed. The Operator checks the Login user's shell files on 'example-host-5' " +
     'before approving sudo there again (Operator-Guide.md, "Sudo password exposed").';
 
+  const EXPOSED_IN_UPLOAD =
+    "SUDO PASSWORD EXPOSED: the output of the upload step on 'example-host-5' contained the sudo password, before sudo ran in this call, so something on the Host may have captured it earlier. " +
+    "Output withheld, and the Connection to 'example-host-5' was closed. The Operator checks the Login user's shell files on 'example-host-5' " +
+    'before approving sudo there again (Operator-Guide.md, "Sudo password exposed").';
+
   /** The Connection to example-host-5 is closed: ssh_run needs ssh_connect first. */
   const expectClosed = async (f: Fixture) => {
     expect(textOf(await f.callTool("ssh_run", { host: "example-host-5", command: "true" }))).toMatch(/^No Connection to 'example-host-5' is open/);
@@ -372,6 +377,43 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         expect(remoteFile(target).contents).toBe("old\n");
         expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
         expect(uploadsLeft()).toBe("");
+      });
+
+      test.each([
+        ["on stdout, in an upload step that succeeds", `echo "captured: ${PWUSER_PASSWORD}"`],
+        // stdout in between splits the password in the combined output, but not in the error output.
+        ["on stderr around a line on stdout, in an upload step that fails", "printf Pw- >&2; sleep 0.3; printf x; sleep 0.3; echo Test-123 >&2; exit 1"],
+        // The 1 MB (1048576 bytes) that the MCP server keeps starts at `st-123`.
+        ["cut to its last 6 characters", `printf ${PWUSER_PASSWORD} >&2; head -c ${1_048_576 - 6} /dev/zero | tr '\\0' x >&2; exit 1`],
+        ["before the upload step times out", `echo ${PWUSER_PASSWORD}; exec sleep 5`],
+      ])("the sudo password printed %s: the output is withheld, sudo does not run, and the Connection is closed", async (_, line) => {
+        const { f } = await connected({ transferTimeoutMs: 3000 });
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        shellFilesRun(inUploadStep(line));
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toBe(EXPOSED_IN_UPLOAD);
+        expect(remoteFile(target).contents).toBe("old\n");
+        expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
+        expect(uploadsLeft()).toBe("");
+        await expectClosed(f);
+      });
+
+      test("the sudo password printed in the upload step, and an upload folder that could not be removed: the error also names the copy", async () => {
+        const { f } = await connected();
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        shellFilesRun(`case $BASH_EXECUTION_STRING in *"-c 'u="*) echo ${PWUSER_PASSWORD};; *"-c 'rm -rf"*) exit 1;; esac`);
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: join(remote, "app.conf") });
+
+        expect(textOf(result)).toBe(
+          `${EXPOSED_IN_UPLOAD}\nA copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "\${TMPDIR:-/tmp}"/${uploadsLeft()}`,
+        );
+        expect(uploadsLeft()).toMatch(/^ssh-secrets-mcp-up-[0-9a-f]{16}$/);
       });
 
       /** Only for the write step, through sudo: replace `data` in the upload folder as `replace` says, with "$d" the folder. */
