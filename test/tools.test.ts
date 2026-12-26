@@ -41,6 +41,19 @@ describe("config file errors", () => {
     );
   });
 
+  test("a config file whose folder is not a folder is missing too", async () => {
+    fixture = await startFixture({
+      config: null,
+      beforeStart: async ({ configDir }) => {
+        await rm(configDir, { recursive: true });
+        await writeFile(configDir, "");
+      },
+    });
+    expect(textOf(await fixture.callTool("ssh_hosts"))).toBe(
+      `${fixture.configFile}: the file is missing; create it with a hosts: section (the Allowlist). Fix the file and restart the MCP server.`,
+    );
+  });
+
   test("a file that is not valid YAML fails every tool call, naming the file and the problem", async () => {
     fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: true\n" });
     const text = textOf(await fixture.callTool("ssh_hosts"));

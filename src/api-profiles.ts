@@ -8,7 +8,7 @@ import { dirname, resolve } from "node:path";
 import { Exit, Schema } from "effect";
 import type { AllowlistEntry } from "./config.ts";
 import { configProblem, inFile, type Problem, problemOf, problemText, under } from "./config-problem.ts";
-import { errorCode, isInside } from "./files.ts";
+import { codeOf, isInside, isMissing } from "./files.ts";
 
 /** How the Credential is sent: one `auth.type` per way. */
 export type ApiAuth =
@@ -170,8 +170,7 @@ const readCaFile = (value: string, configDir: string): { readonly ca: string } |
     if (!isInside(realpathSync(path), realpathSync(configDir))) return outside;
     text = readFileSync(path, "utf8");
   } catch (e) {
-    const code = errorCode(e);
-    return { problem: code === "ENOENT" ? `'${path}' does not exist` : `'${path}' cannot be read (${code ?? "no error code"})` };
+    return { problem: isMissing(e) ? `'${path}' does not exist` : `'${path}' cannot be read (${codeOf(e)})` };
   }
   const blocks = [...text.matchAll(PEM_BLOCK)];
   if (blocks.length === 0 || !blocks.every(([block]) => isCertificate(block))) {
