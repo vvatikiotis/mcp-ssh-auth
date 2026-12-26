@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TestClock } from "effect/testing";
 import { Effect } from "effect";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { shQuote } from "../src/shell.ts";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
 import { type Fixture, runsAsRoot, startFixture, testClock, textOf } from "./fixture.ts";
@@ -166,6 +166,43 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       const { f } = await connected();
       await f.callTool("ssh_close", { host: "example-host-5" });
       expect(textOf(await transfer(f, tool))).toMatch(/^No Connection to 'example-host-5' is open\. Call ssh_connect/);
+    });
+  });
+
+  describe("when the local ssh client cannot start", () => {
+    test.each([
+      ["ssh_put_sudo", "app.conf", (target: string) => `${target} was not changed.`],
+      ["ssh_get_sudo", "copy", () => "The local file was not changed."],
+    ] as const)("%s says that nothing was run and that the file was not changed", async (tool, localPath, unchanged) => {
+      const { f } = await connected();
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+      const target = join(remote, "app.conf");
+      // ssh inherits the environment of the MCP server: one this large is too long for the operating system.
+      vi.stubEnv("SST_TOO_LONG", "x".repeat(4_000_000));
+      let result;
+      try {
+        result = await f.callTool(tool, { host: "example-host-5", local_path: localPath, remote_path: target });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(`The local ssh client did not start: spawn E2BIG. Nothing was run on 'example-host-5'. ${unchanged(target)}`);
+    });
+
+    /** Only the command of the write step holds the remote path: one this long is too long for the operating system. */
+    const tooLong = `/srv/${"a".repeat(4_000_000)}`;
+
+    test("for the write step of ssh_put_sudo, the error says that sudo did not run, and the upload folder is removed", async () => {
+      const { f } = await connected();
+      await writeFile(join(f.workDir, "app.conf"), "new\n");
+
+      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: tooLong });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result).replaceAll(tooLong, "<path>")).toBe(
+        "The local ssh client did not start: spawn E2BIG. sudo did not run on 'example-host-5'. <path> was not changed.",
+      );
+      expect(uploadsLeft()).toBe("");
     });
   });
 
@@ -418,6 +455,21 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
           `${EXPOSED_IN_UPLOAD}\nA copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "\${TMPDIR:-/tmp}"/${uploadsLeft()}`,
         );
         expect(uploadsLeft()).toMatch(/^ssh-secrets-mcp-up-[0-9a-f]{16}$/);
+      });
+
+      test("a write step whose local ssh client cannot start, and an upload folder that could not be removed: the error also names the copy", async () => {
+        const { f } = await connected();
+        const target = `/srv/${"a".repeat(4_000_000)}`;
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        shellFilesRun(`case $BASH_EXECUTION_STRING in *"-c 'rm -rf"*) exit 1;; esac`);
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+        expect(uploadsLeft()).toMatch(/^ssh-secrets-mcp-up-[0-9a-f]{16}$/);
+        expect(textOf(result).replaceAll(target, "<path>")).toBe(
+          "The local ssh client did not start: spawn E2BIG. sudo did not run on 'example-host-5'. <path> was not changed.\n" +
+            `A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "\${TMPDIR:-/tmp}"/${uploadsLeft()}`,
+        );
       });
 
       /** Only for the write step, through sudo: replace `data` in the upload folder as `replace` says, with "$d" the folder. */

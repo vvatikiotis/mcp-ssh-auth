@@ -28,7 +28,7 @@ import { randomText } from "./random-text.ts";
 import type { RunResult } from "./run-process.ts";
 import { shQuote, sudoCommand, sudoThen } from "./shell.ts";
 import { mustWithhold } from "./withheld.ts";
-import { runRemote, type ConnectionHandle } from "./ssh-args.ts";
+import { clientNotStarted, runRemote, type ConnectionHandle } from "./ssh-args.ts";
 
 /** The largest file either tool moves, in bytes (100 MB). */
 export const TRANSFER_MAX_BYTES = 100 * 1024 * 1024;
@@ -628,6 +628,9 @@ const notUndoneText = (line: string | undefined, path: string): string | undefin
         ? `Not undone: the process that started the write on the Host ended while other processes of the write still run, so they could still change ${path}.`
         : undefined;
 
+/** What the error says when the local ssh client of a transfer's first step on the Host did not start. */
+const nothingRan = (reason: string, host: string) => `${clientNotStarted(reason)} Nothing was run on '${host}'.`;
+
 /** What an error says when a signal that the MCP server did not send stopped the local ssh client, without its period. */
 const STOPPED_BY_SIGNAL = "the local ssh client was stopped by a signal";
 
@@ -718,13 +721,14 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     );
 
   /**
-   * Turn the result of a write that did not succeed into the call's failure: withheld first, then timed out, vanished,
-   * stopped by a signal, or failed.
+   * Turn the result of a write that did not succeed into the call's failure: withheld first, then not started, timed
+   * out, vanished, stopped by a signal, or failed.
    */
   const checkWriteSucceeded = (o: {
     readonly tool: string;
     readonly host: string;
     readonly where: string;
+    readonly remotePath: string;
     readonly handle: ConnectionHandle;
     readonly password: Redacted.Redacted<string> | undefined;
     readonly result: RunResult;
@@ -732,9 +736,14 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
     readonly vanish: ReturnType<typeof writeVanished>;
   }) =>
     Effect.gen(function* () {
-      const { tool, host, where, handle, password, result, undone, vanish } = o;
+      const { tool, host, where, remotePath, handle, password, result, undone, vanish } = o;
       if (password !== undefined && (holdsPassword(result, password) || (undone !== undefined && holdsPassword(undone.result, password)))) {
         return yield* connections.withhold(host, "sudo");
+      }
+      if (result.notStarted !== undefined) {
+        // Through sudo, the upload step already ran on the Host.
+        const why = password === undefined ? nothingRan(result.notStarted, host) : `${clientNotStarted(result.notStarted)} sudo did not run on '${host}'.`;
+        return yield* new ToolError({ message: `${why} ${remotePath} was not changed.`, cause: undefined });
       }
       if (result.timedOut) {
         return yield* new ToolError({ message: `${tool} to ${where} timed out after ${seconds}. ${undone?.text}`, cause: undefined });
@@ -751,7 +760,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       }
       if (result.code !== 0) {
         return yield* new ToolError({
-          message: `${tool} to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`}`,
+          message: `${tool} to ${where} failed: ${sshReason(result.stderr) || `exit ${result.code}`}`,
           cause: undefined,
         });
       }
@@ -867,7 +876,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           const printed = parsePutOutput(result.out);
           const note = backupNote(printed, recorded);
           const first = note === undefined ? undefined : firstBackupOf(note);
-          const report = yield* checkWriteSucceeded({ tool, host, where, handle, password, result, undone, vanish }).pipe(
+          const report = yield* checkWriteSucceeded({ tool, host, where, remotePath, handle, password, result, undone, vanish }).pipe(
             Effect.andThen(checkPutReport({ tool, where, hash, printed, note })),
             Effect.onExit((exit) =>
               first === undefined || (first._tag === "Created" && exit._tag === "Failure") ? Effect.void : record(first),
@@ -903,7 +912,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           const uploaded = [...up.out.matchAll(/^upload (\/.*)$/gm)].at(-1)?.[1];
           if (up.code !== 0 || uploaded === undefined) {
             return yield* new ToolError({
-              message: `${tool} to ${where} failed: ${sshReason(up.stderr) || `exit ${up.code ?? "unknown"}`} ${remotePath} was not changed.`,
+              message: `${tool} to ${where} failed: ${sshReason(up.stderr) || `exit ${up.code}`} ${remotePath} was not changed.`,
               cause: undefined,
             });
           }
@@ -919,13 +928,15 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         });
 
       /**
-       * Through sudo, both steps: upload the file as the Login user into `folder`, then write it. `Exposed`: the upload
-       * step printed the sudo password, so the write step did not run.
+       * Through sudo, both steps: upload the file as the Login user into `folder`, then write it. The write step does not
+       * run after `Exposed`, an upload step that printed the sudo password, or `NotStarted`, one whose local ssh client
+       * did not start.
        */
       const bothSteps = (password: Redacted.Redacted<string>, recorded: FirstBackup | undefined) =>
         Effect.gen(function* () {
           const up = yield* runScript(handle, uploadScript(folder, hash), { input: data, timeoutMs: Math.max(1, yield* timeLeft) });
           if (holdsPassword(up, password)) return { _tag: "Exposed" } as const;
+          if (up.notStarted !== undefined) return { _tag: "NotStarted", reason: up.notStarted } as const;
           const uploaded = yield* checkUploadResult(up);
           if ((yield* timeLeft) <= 0) return yield* uploadTimedOut;
           return yield* write(uploaded, recorded);
@@ -933,19 +944,31 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
 
       /**
        * Through sudo: upload the file as the Login user, write it, and remove that upload in any case, also when the
-       * call is aborted. When the removal did not work, the result or the error ends with `copyLeft`.
+       * call is aborted, unless the upload never started. When the removal did not work, the result or the error ends with `copyLeft`.
        */
       const uploadThenWrite = (password: Redacted.Redacted<string>, upload: Upload) =>
         Effect.gen(function* () {
           const { written, removed } = yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
               const written = yield* Effect.exit(restore(bothSteps(password, upload.recorded)));
+              if (written._tag === "Success" && written.value._tag === "NotStarted") return { written, removed: true };
               const rm = yield* runScript(handle, `rm -rf -- ${folder}`, { timeoutMs: UNDO_TIMEOUT_MS });
               return { written, removed: rm.code === 0 && !rm.timedOut };
             }),
           );
           // Only now: withholding closes the Connection, which removing the folder needs.
-          const finished = written.pipe(Effect.flatMap((w) => (w._tag === "Exposed" ? connections.withhold(host, "upload") : finish(w, upload))));
+          const finished = written.pipe(
+            Effect.flatMap((w) => {
+              switch (w._tag) {
+                case "Exposed":
+                  return connections.withhold(host, "upload");
+                case "NotStarted":
+                  return Effect.fail(new ToolError({ message: `${nothingRan(w.reason, host)} ${remotePath} was not changed.`, cause: undefined }));
+                case "Written":
+                  return finish(w, upload);
+              }
+            }),
+          );
           if (removed) return yield* finished;
           const left = copyLeft(folder, "login-user");
           return yield* finished.pipe(
@@ -1022,8 +1045,8 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
 
   /**
    * Turn the download's result into the call's failure: withheld first (sudo's error output holding the sudo password
-   * closes the Connection; only the file holding it leaves it open), then over the size limit, timed out, vanished or
-   * failed. Otherwise, the downloaded bytes.
+   * closes the Connection; only the file holding it leaves it open), then not started, over the size limit, timed out,
+   * vanished, stopped by a signal or failed. Otherwise, the downloaded bytes.
    */
   const checkGetResult = (o: {
     readonly tool: string;
@@ -1043,6 +1066,9 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           message: `Output withheld: ${where} contains the sudo password used in this call. The local file was not changed; the Connection to '${host}' stays open.`,
           cause: undefined,
         });
+      }
+      if (result.notStarted !== undefined) {
+        return yield* new ToolError({ message: `${nothingRan(result.notStarted, host)} The local file was not changed.`, cause: undefined });
       }
       if (result.stdoutOverLimit) {
         return yield* new ToolError({
@@ -1065,7 +1091,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       }
       if (result.code !== 0) {
         return yield* new ToolError({
-          message: `${tool} from ${where} failed: ${sshReason(result.stderr) || `exit ${result.code ?? "unknown"}`} The local file was not changed.`,
+          message: `${tool} from ${where} failed: ${sshReason(result.stderr) || `exit ${result.code}`} The local file was not changed.`,
           cause: undefined,
         });
       }

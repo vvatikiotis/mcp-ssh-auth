@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
@@ -342,6 +342,26 @@ describe("ssh_get", () => {
     expect(textOf(result)).toBe("The remote path 'var/log/x' must be absolute.");
   });
 
+});
+
+test.each([
+  ["ssh_put", (): string => `${join(remote, "uploaded")} was not changed.`],
+  ["ssh_get", (): string => "The local file was not changed."],
+] as const)("%s, when the local ssh client cannot start, says that nothing was run and that the file was not changed", async (tool, unchanged) => {
+  const f = await connected();
+  if (tool === "ssh_put") await writeFile(join(f.workDir, "file"), "local\n");
+  // ssh inherits the environment of the MCP server: one this large is too long for the operating system.
+  vi.stubEnv("SST_TOO_LONG", "x".repeat(4_000_000));
+  let result;
+  try {
+    result = await transferWith(f, tool, "file");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(result.isError).toBe(true);
+  expect(textOf(result)).toBe(`The local ssh client did not start: spawn E2BIG. Nothing was run on 'example-host-4'. ${unchanged()}`);
+  expect(existsSync(join(remote, "uploaded"))).toBe(false);
+  expect(existsSync(join(f.workDir, "file"))).toBe(tool === "ssh_put");
 });
 
 describe.each(["ssh_put", "ssh_get"] as const)("%s without an open Connection", (tool) => {
