@@ -413,6 +413,56 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       expect(host.exists(join(remote, "missing"))).toBe(false);
     });
 
+    test.each([
+      ["the file's folder", "private", "private/app.conf", "private"],
+      ["a folder further up", "private/sub", "private/sub/app.conf", "private"],
+      ["a folder with spaces, quotes and a pattern in its name", `a "b" 'c' * $d/sub`, `a "b" 'c' * $d/sub/app.conf`, `a "b" 'c' * $d`],
+    ])("a path in a folder that the Login user cannot open: %s", async (_, folder, path, closed) => {
+      const f = await connected();
+      await local.write(join(f.workDir, "a"), "new\n");
+      host.mkdir(join(remote, folder));
+      sshd.exec(`chown root ${shQuote(join(remote, closed))} && chmod 0700 ${shQuote(join(remote, closed))}`);
+      const target = join(remote, path);
+
+      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "a", remote_path: target });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        `ssh_put to example-host-4:${target} failed: The Login user ${USER} cannot open the folder ${join(remote, closed)}, so it is not known if ${target} exists. ssh_put_sudo writes through sudo.`,
+      );
+      expect(sshd.exec(`ls -A ${shQuote(join(remote, folder))}`)).toBe("");
+    });
+
+    test.each([
+      ["an absolute symlink", (dir: string) => `${dir}/private/sub`],
+      ["a relative symlink", () => "other/../private/sub"],
+    ])("a path through %s into a folder that the Login user cannot open, naming that folder", async (_, linkTo) => {
+      const f = await connected();
+      await local.write(join(f.workDir, "a"), "new\n");
+      host.mkdir(join(remote, "private", "sub"));
+      host.mkdir(join(remote, "other"));
+      host.symlink(linkTo(remote), join(remote, "link"));
+      sshd.exec(`chown root ${remote}/private && chmod 0700 ${remote}/private`);
+      const target = join(remote, "link", "app.conf");
+
+      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "a", remote_path: target });
+
+      expect(textOf(result)).toContain(`failed: The Login user ${USER} cannot open the folder ${remote}`);
+      expect(textOf(result)).toContain(`/private, so it is not known if ${target} exists. ssh_put_sudo writes through sudo.`);
+    });
+
+    test("a folder that is a symlink to nothing, or to itself, as missing", async () => {
+      const f = await connected();
+      await local.write(join(f.workDir, "a"), "new\n");
+      host.symlink(join(remote, "missing"), join(remote, "nowhere"));
+      host.symlink("loop", join(remote, "loop"));
+      for (const name of ["nowhere", "loop"]) {
+        const target = join(remote, name, "a");
+        const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "a", remote_path: target });
+        expect(textOf(result)).toContain(`failed: The remote folder ${join(remote, name)} does not exist; ssh_put does not create folders.`);
+      }
+    });
+
     test("a remote directory, suggesting ssh_run with tar", async () => {
       const f = await connected();
       await local.write(join(f.workDir, "a"), "new\n");

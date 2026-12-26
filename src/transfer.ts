@@ -136,6 +136,32 @@ const PROC_STAT = `procstat() {
 const NOT_UNDONE = "ssh-secrets-mcp-not-undone-";
 
 /**
+ * The shell function `closed_folder <path>` of `putScript` and `getScript`: true if the user it runs as cannot open a
+ * folder on the way to the absolute `<path>`, so no test of `<path>` can tell whether it exists; `$p` is then that
+ * folder. A symlink that does not lead to a folder it can see is followed by hand, as the closed folder may be behind it.
+ */
+const CLOSED_FOLDER = `closed_folder() {
+  p=; rest=$1; links=0
+  while :; do
+    while [ "\${rest#/}" != "$rest" ]; do rest=\${rest#/}; done
+    [ -n "$rest" ] || return 1
+    if [ ! -x "\${p:-/}" ]; then p=\${p:-/}; return 0; fi
+    case $rest in */*) ;; *) return 1;; esac
+    parent=$p; p=$p/\${rest%%/*}; rest=\${rest#*/}
+    [ ! -d "$p" ] || continue
+    [ -L "$p" ] && [ $links -lt 40 ] || return 1
+    links=$((links + 1))
+    link=$(readlink -- "$p") || return 1
+    rest=$link/$rest
+    case $link in /*) p=;; *) p=$parent;; esac
+  done
+}
+`;
+
+/** What `ssh_put` and `ssh_get` say, as the Login user, after `closed_folder <path>` was true: a part of a shell word in double quotes. */
+const closedFolder = (path: string) => `The Login user $(id -un) cannot open the folder $p, so it is not known if ${path} exists.`;
+
+/**
  * Through sudo, the command of `putScript` that copies the upload into `$w/data`: it reads `<upload>/data` as the
  * Login user, who controls that folder, and keeps at most `size` bytes. Fails first, without reading, when sudo set
  * no numeric `SUDO_UID` and `SUDO_GID` or the Host has no `/usr/sbin/chroot`.
@@ -213,7 +239,8 @@ stats() {
 describe() { set -f; set -- $1; set +f; printf 'owner %s, group %s, mode %04d' "$1" "$2" "$3"; }
 if [ -L "$t" ]; then fail "REFUSED: $t is a symlink to $(readlink -f -- "$t"). Give the real path."; fi
 if [ -d "$t" ]; then fail "$t is a directory. ${TAR_HINT}."; fi
-d=$(dirname -- "$t")
+${o.sudo ? "" : `${CLOSED_FOLDER}if closed_folder "$t"; then fail "${closedFolder("$t")} ssh_put_sudo writes through sudo."; fi
+`}d=$(dirname -- "$t")
 [ -d "$d" ] || fail "The remote folder $d does not exist; ${o.tool} does not create folders. Create it first (mkdir -p, with ssh_run or ssh_run_sudo)."
 if [ -e "$t" ]; then
   [ -f "$t" ] || fail "REFUSED: $t is not a regular file (a FIFO, device or socket)."
@@ -344,10 +371,11 @@ rm -rf -- "$w"
 `;
 
 /** The `ssh_get` and `ssh_get_sudo` script: prints the file on stdout, or a reason on stderr. */
-const getScript = (tool: string, path: string) => `f=${shQuote(path)}
-if [ -L "$f" ]; then echo "REFUSED: $f is a symlink to $(readlink -f -- "$f"). Give the real path." >&2; exit 2
+const getScript = (tool: string, path: string, sudo: boolean) => `f=${shQuote(path)}
+${sudo ? "" : CLOSED_FOLDER}if [ -L "$f" ]; then echo "REFUSED: $f is a symlink to $(readlink -f -- "$f"). Give the real path." >&2; exit 2
 elif [ -d "$f" ]; then echo "$f is a directory. ${TAR_HINT}, then ssh_get the archive." >&2; exit 2
-elif [ ! -e "$f" ]; then echo "$f does not exist." >&2; exit 2
+${sudo ? "" : `elif [ ! -e "$f" ] && closed_folder "$f"; then echo "${closedFolder("$f")} ssh_get_sudo reads through sudo." >&2; exit 2
+`}elif [ ! -e "$f" ]; then echo "$f does not exist." >&2; exit 2
 elif [ ! -f "$f" ]; then echo "REFUSED: $f is not a regular file (a FIFO, device or socket)." >&2; exit 2
 elif [ ! -r "$f" ]; then echo "$f is not readable by the Login user $(id -un). ssh_get_sudo reads through sudo." >&2; exit 2
 fi
@@ -1009,7 +1037,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
         password,
       } = yield* connectionFor({ host, entry }, sudo);
       const where = `${host}:${remotePath}`;
-      const result = yield* runScript(handle, getScript(tool, remotePath), {
+      const result = yield* runScript(handle, getScript(tool, remotePath, sudo), {
         password,
         timeoutMs: options.timeoutMs,
         stdoutLimit: TRANSFER_MAX_BYTES,
