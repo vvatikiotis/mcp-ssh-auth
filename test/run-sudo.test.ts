@@ -256,6 +256,14 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       expect(textOf(result)).toBe("[exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]");
     });
 
+    test("a command too long for the OS fails, saying that ssh did not start and nothing was run", async () => {
+      const { f } = await start();
+      await connect(f);
+      const result = await sudo(f, `: ${"x".repeat(3_000_000)}`);
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe("The local ssh client did not start: spawn E2BIG. Nothing was run on 'example-host-5'.");
+    });
+
     test("long output is cut to the last 2000 lines, with a notice first", async () => {
       const { f } = await start();
       await connect(f);

@@ -14,6 +14,7 @@ import { type RunResult, runProcess } from "./run-process.ts";
 import {
   CONNECT_TIMEOUT_S,
   checkArgs,
+  clientNotStarted,
   exitArgs,
   forwardArgs,
   type LoginMethod,
@@ -619,7 +620,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
   /**
    * The Login user's user id, from `id -u` on the new master. Its last line of output counts, so a shell
    * start-up file that prints something does not hide it. Fails if `id -u` fails or prints no number, giving only
-   * its exit status: what it printed comes from the Host, and is never returned.
+   * its exit status, or why ssh did not start: what it printed comes from the Host, and is never returned.
    */
   const loginUserId = (host: string, handle: ConnectionHandle, timeoutMs: number, stop: AbortSignal) =>
     Effect.gen(function* () {
@@ -629,7 +630,9 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       if (result.code === 0 && !result.timedOut && /^\d+$/.test(last)) return Number(last);
       const why = result.timedOut
         ? `it timed out (the ${CONNECT_CAP_S} s limit of ssh_connect ran out)`
-        : `it exited with ${result.code ?? "a signal"}${result.code === 0 ? " but printed no user id" : ""} (its output is never shown: it comes from the Host)`;
+        : result.notStarted !== undefined
+          ? `the local ssh client did not start: ${result.notStarted}`
+          : `it exited with ${result.code ?? "a signal"}${result.code === 0 ? " but printed no user id" : ""} (its output is never shown: it comes from the Host)`;
       return yield* new ToolError({
         message: `Could not check whether the Login user '${handle.loginUser}' of '${host}' is root: 'id -u' failed: ${why}. Closed the new Connection.`,
         cause: undefined,
@@ -869,6 +872,12 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     return { output, text: `${output.text}${separator}${status}`, isError: result.timedOut || result.code !== 0 };
   };
 
+  /** Fails when the local ssh client did not start, so a remote command never ran. */
+  const requireStarted = (host: string, result: RunResult) =>
+    result.notStarted === undefined
+      ? Effect.void
+      : Effect.fail(new ToolError({ message: `${clientNotStarted(result.notStarted)} Nothing was run on '${host}'.`, cause: undefined }));
+
   const run: Connections["run"] = (host, command, timeoutMs) =>
     Effect.gen(function* () {
       const { handle } = yield* requireOpen(host);
@@ -877,6 +886,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         timeoutMs,
         warn: options.warn,
       });
+      yield* requireStarted(host, result);
       if (yield* vanished(host, handle, result, COMMAND_OUTCOME_UNKNOWN)) return yield* vanishedError(host);
       const { text, isError } = commandResult(result, timeoutMs);
       return { text, isError };
@@ -946,6 +956,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         input: Buffer.from(`${Redacted.value(password)}\n`),
         warn: options.warn,
       });
+      yield* requireStarted(host, result);
       const { output, text, isError } = commandResult(result, timeoutMs);
       // Both what the MCP server kept and what the agent would see: a cut can start inside a printed password.
       if (mustWithhold(result.out, password, result.outTruncated) || mustWithhold(output.shown, password, output.cut)) {
