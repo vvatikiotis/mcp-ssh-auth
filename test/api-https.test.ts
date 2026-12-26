@@ -290,6 +290,11 @@ describe("ca_file", () => {
       problem: () => "gone.pem' does not exist",
     },
     {
+      name: "a path through a file that is not a folder",
+      caFile: () => "ca.pem/gone.pem",
+      problem: () => "ca.pem/gone.pem' does not exist",
+    },
+    {
       name: "unreadable",
       caFile: () => "locked.pem",
       files: async (dir: string) => {

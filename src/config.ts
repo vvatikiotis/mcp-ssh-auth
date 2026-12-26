@@ -4,7 +4,7 @@ import { Data, Effect, Exit, type FileSystem, Schema } from "effect";
 import { parseDocument } from "yaml";
 import { type ApiProfiles, parseApiProfiles } from "./api-profiles.ts";
 import { configProblem, problemOf, problemText } from "./config-problem.ts";
-import { checkExecutable, codeOf, errorCode, isMissing, nodeError, readText } from "./files.ts";
+import { checkExecutable, codeOf, isMissing, nodeError, readText } from "./files.ts";
 
 /** The config file is not usable. Every tool call fails with `message`. */
 export class ConfigError extends Data.TaggedError("ConfigError")<{ readonly message: string; readonly cause: unknown }> {}
@@ -178,16 +178,15 @@ const decodeConfig = (file: string, raw: Record<string, unknown>): Effect.Effect
 export const loadConfig = (file: string): Effect.Effect<Config, ConfigError, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const text = yield* readText(file).pipe(
-      Effect.mapError((e) => {
-        const code = errorCode(e);
-        return fail(
+      Effect.mapError((e) =>
+        fail(
           file,
-          code === "ENOENT"
+          isMissing(e)
             ? "the file is missing; create it with a hosts: section (the Allowlist)"
-            : `the file cannot be read (${code ?? "no error code"})`,
+            : `the file cannot be read (${codeOf(e)})`,
           nodeError(e),
-        );
-      }),
+        ),
+      ),
     );
     const raw = yield* asMapping(file, yield* parseYaml(file, text));
     const config = yield* decodeConfig(file, raw);
