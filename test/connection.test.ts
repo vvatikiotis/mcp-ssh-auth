@@ -900,6 +900,15 @@ describe("ssh_run", () => {
     );
   });
 
+  test("a command too long for the OS fails, saying that ssh did not start and nothing was run; the Connection stays usable", async () => {
+    const f = await start();
+    await connect(f);
+    const result = await run(f, `: ${"x".repeat(3_000_000)}`);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("The local ssh client did not start: spawn E2BIG. Nothing was run on 'example-host-4'.");
+    expect(textOf(await run(f, "echo again"))).toBe("again\n[exit 0]");
+  });
+
   test("more than 2000 lines: the last 2000 reach the agent, with the truncation stated first", async () => {
     const f = await start();
     await connect(f);
@@ -1110,6 +1119,24 @@ describe("ssh_connect returns no text that can come from the Host", () => {
       reset.close();
     }
   });
+});
+
+test("an 'id -u' whose local ssh client does not start fails ssh_connect, saying so and naming no signal", async () => {
+  // An environment too long for the OS from the check of the new control socket on, until the clean-up checks it again.
+  let checks = 0;
+  const f = await start({
+    fileSystem: failingFileSystem((method, p) => {
+      if (method === "access" && basename(p).startsWith("ctl-")) vi.stubEnv("SST_TOO_LONG", ++checks === 1 ? "x".repeat(3_000_000) : undefined);
+      return undefined;
+    }),
+  });
+  const result = await connect(f).finally(() => vi.unstubAllEnvs());
+  expect(result.isError).toBe(true);
+  expect(textOf(result)).toBe(
+    `Could not check whether the Login user '${sshd.user}' of 'example-host-4' is root: 'id -u' failed: the local ssh client did not start: spawn E2BIG. Closed the new Connection.`,
+  );
+  noMasterRuns(f);
+  await expectNoConnection(f);
 });
 
 describe("ssh_connect never returns what 'id -u' printed", () => {
