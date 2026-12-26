@@ -100,7 +100,7 @@ describe.skipIf(!dockerImageAvailable())("root Login users (Docker sshd)", () =>
     const result = await f.callTool("ssh_connect_root", { host: "dkey", address: sshd.address });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      "'dkey' logs in as 'keyuser', whose user id is 1001, not root. Closed the new Connection: use ssh_connect for a Login user that is not root.",
+      "'dkey' logs in as 'keyuser', whose user id is not 0, so it is not root. Closed the new Connection: use ssh_connect for a Login user that is not root.",
     );
     await expectNoConnection(f);
     expectNoSshProcess(f);
@@ -123,11 +123,10 @@ describe("local test sshd (a Login user that is not root)", () => {
 
   test("ssh_connect_root closes the new Connection and points to ssh_connect", async () => {
     const f = await start();
-    const uid = process.getuid?.();
     const result = await f.callTool("ssh_connect_root", { host: "example-host-4", address: sshd.address });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `'example-host-4' logs in as '${sshd.user}', whose user id is ${uid}, not root. Closed the new Connection: use ssh_connect for a Login user that is not root.`,
+      `'example-host-4' logs in as '${sshd.user}', whose user id is not 0, so it is not root. Closed the new Connection: use ssh_connect for a Login user that is not root.`,
     );
     await expectNoConnection(f);
     expectNoSshProcess(f);
