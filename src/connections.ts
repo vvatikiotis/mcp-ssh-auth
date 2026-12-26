@@ -742,7 +742,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       const { loginUser, route } = resolved;
       if (!resolved.explicitUser) {
         return yield* new ToolError({
-          message: `~/.ssh/config sets no User for '${host}'. Not connecting: ssh would fall back to the local username '${loginUser}'. The Operator adds 'User <name>' to its Host block.`,
+          message: `~/.ssh/config sets no User for '${host}' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username '${loginUser}'. Not connecting. The Operator adds 'User <name>' to the Host's own block.`,
           cause: undefined,
         });
       }

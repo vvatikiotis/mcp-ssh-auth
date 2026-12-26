@@ -325,7 +325,7 @@ describe("ssh_hosts", () => {
       address: "192.0.2.14:22",
       sudo_allowed: true,
       connection_open: false,
-      problem: "~/.ssh/config sets no User for 'nouser'. ssh_connect will refuse it rather than log in as the local username. The Operator adds 'User <name>' to its Host block.",
+      problem: "~/.ssh/config sets no User for 'nouser' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username. ssh_connect will refuse it. The Operator adds 'User <name>' to the Host's own block.",
     });
     expect(exampleHost2).toMatchObject({ host: "example-host-2", login_user: "example-user" });
   });
@@ -405,7 +405,7 @@ describe("ssh_hosts", () => {
         address: "192.0.2.14:22",
         sudo_allowed: false,
         connection_open: false,
-        problem: "~/.ssh/config sets no User for 'nouser'. ssh_connect will refuse it rather than log in as the local username. The Operator adds 'User <name>' to its Host block.",
+        problem: "~/.ssh/config sets no User for 'nouser' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username. ssh_connect will refuse it. The Operator adds 'User <name>' to the Host's own block.",
       },
     ]);
   });
@@ -509,7 +509,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
   test("lines before the first Host of a file included at the top level are not the alias's own block", async () => {
     await files({ "global.conf": `User ${me}\nIdentityFile ~/.ssh/id_all\n` });
     const entry = await listExampleHost2(`Include ${inc}/global.conf\n${exampleHost2}`);
-    expect(entry).toMatchObject({ problem: expect.stringMatching(/^~\/\.ssh\/config sets no User for 'example-host-2'\./) });
+    expect(entry).toMatchObject({ problem: expect.stringMatching(/^~\/\.ssh\/config sets no User for 'example-host-2' in the Host's own block /) });
   });
 
   // A file the glob does not match would set example-host-2's Port, which the address would show.
@@ -552,7 +552,7 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
   test("a User from an Include inside another Host's block does not count for the alias", async () => {
     await files({ "other.conf": `User ${me}\nHost example-host-2\n  User ${me}\n` });
     const entry = await listExampleHost2(`Host other\n  Include ${inc}/other.conf\n${exampleHost2}`);
-    expect(entry).toMatchObject({ problem: expect.stringMatching(/^~\/\.ssh\/config sets no User for 'example-host-2'\./) });
+    expect(entry).toMatchObject({ problem: expect.stringMatching(/^~\/\.ssh\/config sets no User for 'example-host-2' in the Host's own block /) });
   });
 
   test("an IdentityFile from an Include inside another Host's block does not make the alias key-only", async () => {

@@ -65,7 +65,7 @@ const describeHost = (
     if (resolved._tag === "Failure") return { ...base, ...tail, problem: resolved.failure.message };
     const host = resolved.success;
     if (!host.explicitUser) {
-      const problem = `~/.ssh/config sets no User for '${entry.alias}'. ssh_connect will refuse it rather than log in as the local username. The Operator adds 'User <name>' to its Host block.`;
+      const problem = `~/.ssh/config sets no User for '${entry.alias}' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username. ssh_connect will refuse it. The Operator adds 'User <name>' to the Host's own block.`;
       return { ...base, ...host.route, ...tail, problem };
     }
     const found = yield* Effect.result(findPassEntries(options.passStore, entry.alias, host.loginUser));
