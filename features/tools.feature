@@ -197,13 +197,13 @@ Feature: Tools and default approvals
 
   @id-tools-check-open @approved
   Scenario: `ssh -O check` exits with 0
-    For example, `ssh_run` on example-host-2 with the command `echo 'Control socket connect(/tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56): Connection refused' >&2; exit 255` returns that line, then `[exit 255]`, as an error result, and `ssh_hosts` still reports the Connection open.
+    For example, `ssh_run` on example-host-2 with the command `echo 'Control socket connect(/tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56): Connection refused' >&2; exit 255` returns that line, then the line of `id-run-exit-255`, as an error result, and `ssh_hosts` still reports the Connection open.
 
     Given ssh exits with 255 after a call on a Connection
     And its control socket exists and can be checked
     And `ssh -O check` exits with 0
-    Then the Connection is open, and the agent gets only the command's own result: its output, then `[exit 255]`
-    And nothing is added
+    Then the Connection is open, and the agent gets only the command's own result: its output, then the line of `id-run-exit-255`
+    And nothing else is added
 
   @id-tools-check-refused @approved
   Scenario: `ssh -O check` says the master is gone

@@ -11,7 +11,7 @@ Feature: Running commands with sudo
   @id-sudo-limits-as-run @approved
   Scenario: Result, timeout and output limits as for `ssh_run`
     Given `ssh_run_sudo` runs a command
-    Then its result, timeout and output limits are as for `ssh_run`: `id-run-result`, `id-run-error-result`, `id-run-timeout-range`, `id-run-timeout-invalid`, `id-run-timeout-kills`, `id-run-timeout-line`, `id-run-signal`, `id-run-client-not-started`, `id-run-output-limits` and `id-run-output-limit-below-zero`
+    Then its result, timeout and output limits are as for `ssh_run`: `id-run-result`, `id-run-error-result`, `id-run-timeout-range`, `id-run-timeout-invalid`, `id-run-timeout-kills`, `id-run-timeout-line`, `id-run-signal`, `id-run-exit-255`, `id-run-client-not-started`, `id-run-output-limits` and `id-run-output-limit-below-zero`
 
   @id-sudo-not-allowed @approved
   Scenario: The Allowlist entry does not allow sudo

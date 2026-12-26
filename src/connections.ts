@@ -391,6 +391,7 @@ const permissionDeniedHint = ({ host, loginUser, resolved, login, entry, events,
 const failedLoginReason = (failed: FailedLogin) => {
   const { host, loginUser, resolved, entry, result, events, expired, tag, readTimeoutMs } = failed;
   const hosts = new Set([host, resolved.hostname, ...resolved.jumpHosts].map((name) => name.toLowerCase()));
+  if (result.notStarted !== undefined) return `the local ssh client did not start: ${result.notStarted}. Nothing was opened.`;
   const { shown, text: reason } = loginReason(result.stderr, tag, { loginUser, hosts }, host);
   if (expired === "read") {
     const retry = " On a retry, the Operator answers the pinentry if it asks for the gpg passphrase.";
@@ -399,6 +400,7 @@ const failedLoginReason = (failed: FailedLogin) => {
   if (expired === "connect") {
     return `timed out after ${CONNECT_CAP_S} s.${reason ? `\n${reason}` : ""}`;
   }
+  if (result.code === null) return `the local ssh client was stopped by a signal.${reason ? `\n${reason}` : ""}`;
   if (/timed out/i.test(shown)) {
     return `timed out after ${CONNECT_TIMEOUT_S} s.${reason ? `\n${reason}` : ""}`;
   }
@@ -464,7 +466,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       return undefined;
     });
 
-  /** Tell the master to exit, and remove its socket file if ssh left it behind. */
+  /** Tell the master to exit, and remove its socket file if ssh left it behind. Writes one line when ssh cannot start for it. */
   const exitMaster = (handle: ConnectionHandle) =>
     Effect.gen(function* () {
       const there = yield* exists(handle.controlPath).pipe(
@@ -476,7 +478,14 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         ),
       );
       if (there) {
-        yield* runProcess(SSH_BIN, exitArgs(handle), { env: sshEnv(options.ssh.env), timeoutMs: CONTROL_TIMEOUT_MS, warn: options.warn });
+        const { notStarted } = yield* runProcess(SSH_BIN, exitArgs(handle), {
+          env: sshEnv(options.ssh.env),
+          timeoutMs: CONTROL_TIMEOUT_MS,
+          warn: options.warn,
+        });
+        if (notStarted !== undefined) {
+          options.warn(`ssh-secrets-mcp: could not close the master of ${handle.controlPath}: the local ssh client did not start: ${notStarted}`);
+        }
       }
       yield* cleanUp(handle.controlPath, { recursive: false }, options.warn);
     });
@@ -862,16 +871,24 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       cause: undefined,
     });
 
-  /** The result of a remote command: its output as the agent sees it, then `[exit N]`, the timeout, or that a signal stopped ssh. */
+  /** The last line of a remote command's result: its exit status, the timeout, or that a signal stopped ssh. */
+  const statusLine = (result: RunResult, timeoutMs: number) => {
+    if (result.timedOut) {
+      return `[timed out after ${timeoutMs / 1000} s; the local ssh client was killed, the remote command may still be running]`;
+    }
+    if (result.code === null) return "[exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]";
+    // ssh exits with 255 itself after an error, or a signal it catches, such as SIGTERM.
+    if (result.code === 255) {
+      return "[exit 255; the remote command exited with 255, or the local ssh client failed or was stopped and the remote command may still be running]";
+    }
+    return `[exit ${result.code}]`;
+  };
+
+  /** The result of a remote command: its output as the agent sees it, then `statusLine`. */
   const commandResult = (result: RunResult, timeoutMs: number) => {
     const output = cutForAgent(result.out, result.outTruncated);
     const separator = output.text === "" || output.text.endsWith("\n") ? "" : "\n";
-    const status = result.timedOut
-      ? `[timed out after ${timeoutMs / 1000} s; the local ssh client was killed, the remote command may still be running]`
-      : result.code === null
-        ? "[exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]"
-        : `[exit ${result.code}]`;
-    return { output, text: `${output.text}${separator}${status}`, isError: result.timedOut || result.code !== 0 };
+    return { output, text: `${output.text}${separator}${statusLine(result, timeoutMs)}`, isError: result.timedOut || result.code !== 0 };
   };
 
   /** Fails when the local ssh client did not start, so a remote command never ran. */

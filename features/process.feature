@@ -196,6 +196,18 @@ Feature: Process and lifetime
     And removing that control socket then fails too
     Then a second line names it, as `id-process-clean-up-fails` does
 
+  @id-process-close-client-not-started @approved
+  Scenario: Closing a master when the local ssh client cannot start
+    The master then stays open until its idle limit (see `id-connect-idle-close`), but no tool can use it.
+
+    Given the MCP server closes a master (after `ssh_close`, after a failed `ssh_connect` or `ssh_connect_root`, after a sudo leak, or when it exits)
+    And the local ssh client cannot start for `ssh -O exit`
+    Then the call's result does not change
+    And the MCP server writes one line to stderr naming the control socket and the reason:
+      """
+      ssh-secrets-mcp: could not close the master of /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56: the local ssh client did not start: spawn /usr/bin/ssh EAGAIN
+      """
+
   @id-process-no-secret-on-disk @approved
   Scenario: No Credential or Access token on disk
     Given the MCP server runs

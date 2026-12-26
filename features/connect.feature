@@ -195,6 +195,28 @@ Feature: Connecting
     Given the login fails
     Then the error says why (timed out, key-only and key refused, no entry so no password offered), without any Credential
 
+  @id-connect-client-not-started @approved
+  Scenario: The local ssh client cannot start for the login
+    For example, the operating system has no room for another process.
+
+    Given `ssh_connect` logs in to a Host
+    And the local ssh client cannot start for the login
+    Then the error gives the reason and says that nothing was opened
+    And for example-host-2 as example-user, the error is:
+      """
+      Login to 'example-host-2' as 'example-user' failed: the local ssh client did not start: spawn /usr/bin/ssh EAGAIN. Nothing was opened.
+      """
+
+  @id-connect-login-signal @approved
+  Scenario: A signal stops the local ssh client during the login
+    Given `ssh_connect` logs in to a Host
+    When a signal that the MCP server did not send stops the local ssh client during the login
+    Then the error says so, followed by ssh's lines as in `id-connect-known-errors` and `id-connect-other-lines` when ssh printed any
+    And for example-host-2 as example-user, when ssh printed no line, the error is:
+      """
+      Login to 'example-host-2' as 'example-user' failed: the local ssh client was stopped by a signal.
+      """
+
   @id-connect-key-refused @approved
   Scenario: A key-only Host refuses the key
     Given a key-only Host
