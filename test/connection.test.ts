@@ -885,6 +885,21 @@ describe("ssh_run", () => {
     expect(textOf(await run(f, "echo again"))).toBe("again\n[exit 0]");
   });
 
+  test("a signal that stops the local ssh client is an error, saying the remote command may still be running", async () => {
+    const f = await start();
+    await connect(f);
+    const begun = join(f.dir, "begun");
+    const running = run(f, `echo begun; touch ${begun}; sleep 5`);
+    await expect.poll(() => existsSync(begun)).toBe(true);
+    // Only the local client has both the control socket and the command in its arguments.
+    expect(spawnSync("/usr/bin/pkill", ["-KILL", "-f", "--", `${await controlSocket(f)}.*touch ${begun}`]).status).toBe(0);
+    const result = await running;
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      "begun\n[exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]",
+    );
+  });
+
   test("more than 2000 lines: the last 2000 reach the agent, with the truncation stated first", async () => {
     const f = await start();
     await connect(f);

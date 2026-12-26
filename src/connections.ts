@@ -857,13 +857,15 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       cause: undefined,
     });
 
-  /** The result of a remote command: its output as the agent sees it, then `[exit N]` or the timeout. */
+  /** The result of a remote command: its output as the agent sees it, then `[exit N]`, the timeout, or that a signal stopped ssh. */
   const commandResult = (result: RunResult, timeoutMs: number) => {
     const output = cutForAgent(result.out, result.outTruncated);
     const separator = output.text === "" || output.text.endsWith("\n") ? "" : "\n";
     const status = result.timedOut
       ? `[timed out after ${timeoutMs / 1000} s; the local ssh client was killed, the remote command may still be running]`
-      : `[exit ${result.code ?? "unknown"}]`;
+      : result.code === null
+        ? "[exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]"
+        : `[exit ${result.code}]`;
     return { output, text: `${output.text}${separator}${status}`, isError: result.timedOut || result.code !== 0 };
   };
 
