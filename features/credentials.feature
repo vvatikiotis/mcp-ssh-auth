@@ -138,9 +138,10 @@ Feature: Reading Credentials
   @id-credentials-store-unreadable
   Scenario: The `pass` store exists but cannot be read
     Given the `pass` store folder exists but cannot be read (for example its permissions refuse it, or a folder inside it cannot be read)
-    Then every call that looks up a Host's entry fails, naming the `pass` store and the error code ("no error code" when the error has none)
+    Then every call that needs a Host's entry fails, naming the `pass` store and the error code ("no error code" when the error has none)
     And it never acts as if the store held no entries
-    And for the entry of `example-host-2` as `example-user`, with the error code `EACCES`, the error is:
+    And `ssh_hosts` does not fail, and reports it as `id-hosts-store-unreadable` says
+    And for the entry of `example-host-2` as `example-user`, with the error code `EACCES`, the error of a sudo tool is:
       """
       The pass store '/Users/example-user/.password-store' cannot be read (EACCES), so the pass entry of 'example-host-2' as 'example-user' cannot be looked up. The Operator makes it, and every folder in it, readable by this OS user. Nothing was run.
       """
