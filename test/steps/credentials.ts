@@ -68,6 +68,7 @@ interface World extends ScenarioWorld {
   searched: ReadonlyArray<string>;
   missing: ReadonlyArray<Tried & { readonly message: string }>;
   entries: ReadonlyArray<{ readonly entry: string; readonly connected: string; readonly runs: ReadonlyArray<ProgramRun> }>;
+  listings: ReadonlyArray<Tried & { readonly code: string; readonly store: string }>;
   unreadable: ReadonlyArray<Tried & { readonly code: string; readonly store: string }>;
   privateFolders: ReadonlyArray<ReadonlyArray<string>>;
   changes: ReadonlyArray<{ readonly name: string; readonly make: () => Promise<void> }>;
@@ -777,20 +778,23 @@ Given(
       },
     ];
     const unreadable: World["unreadable"][number][] = [];
+    const listings: World["listings"][number][] = [];
     for (const { name, code, make } of cases) {
       const { server } = await startWithOwnPrograms(world, { fileSystem });
       const { passStore } = server.f;
       const tried = await tryAfterStoreChange(server, () => make(passStore));
       tried.push({ name: "ssh_connect to a Host that accepts the keys", result: await connect(server, "example-host-6") });
       unreadable.push(...tried.map((one) => ({ ...one, name: `${one.name}, ${name}`, code, store: passStore })));
+      listings.push({ name, code, store: passStore, result: await server.f.callTool("ssh_hosts") });
       nothingRanWithSudo(server);
     }
     world.unreadable = unreadable;
+    world.listings = listings;
   },
 );
 
 Then(
-  /^every call that looks up a Host's entry fails, naming the `pass` store and the error code \("no error code" when the error has none\)$/,
+  /^every call that needs a Host's entry fails, naming the `pass` store and the error code \("no error code" when the error has none\)$/,
   (world: World) => {
     expect(world.unreadable).toHaveLength(15);
     for (const { code, store, ...tried } of world.unreadable) expectFailure(tried, `The pass store '${store}' cannot be read (${code})`);
@@ -801,8 +805,20 @@ Then("it never acts as if the store held no entries", (world: World) => {
   for (const { name, result } of world.unreadable) expect(textOf(result), name).not.toMatch(/no pass entry|^Connected to/i);
 });
 
+Then("`ssh_hosts` does not fail, and reports it as `id-hosts-store-unreadable` says", (world: World) => {
+  expect(world.listings).toHaveLength(3);
+  for (const { name, result, code, store } of world.listings) {
+    expect(result.isError ?? false, name).toBe(false);
+    for (const host of ["example-host-2 as example-user", "example-host-5 as keyuser", "example-host-6 as keyuser"]) {
+      const [alias, user] = host.split(" as ");
+      const problem = `The pass store '${store}' cannot be read (${code}), so the pass entry of '${alias}' as '${user}' cannot be looked up.`;
+      expect(textOf(result), name).toContain(problem);
+    }
+  }
+});
+
 Then(
-  "for the entry of `example-host-2` as `example-user`, with the error code `EACCES`, the error is:",
+  "for the entry of `example-host-2` as `example-user`, with the error code `EACCES`, the error of a sudo tool is:",
   (world: World, error: { toString: () => string }) => {
     const sudo = world.unreadable.filter(({ name, code }) => name.includes("_sudo") && code === "EACCES");
     expect(sudo).toHaveLength(6);
