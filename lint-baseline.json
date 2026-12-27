@@ -75,7 +75,6 @@
     "typescript(no-non-null-assertion)": 1
   },
   "test/control-dir.test.ts": {
-    "effecttsgo(global-date)": 2,
     "effecttsgo(node-builtin-import)": 1
   },
   "test/credentials.test.ts": {

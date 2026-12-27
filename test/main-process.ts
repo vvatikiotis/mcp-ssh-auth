@@ -16,10 +16,11 @@ export const ACCOUNT_HOME_IS_HOME: ReadonlyArray<string> = [
     const home = process.env.HOME;
     const { userInfo } = os;
     os.userInfo = (options) => ({ ...userInfo(options), homedir: home });
-    const { execFile } = childProcess;
+    const { execFile, spawn } = childProcess;
     const config = existsSync(home + "/.ssh/config") ? home + "/.ssh/config" : "none";
     const fromHome = (file, args) => (file === "/usr/bin/ssh" ? ["-F", config, ...args] : args);
     childProcess.execFile = (file, args, ...rest) => execFile(file, fromHome(file, args), ...rest);
+    childProcess.spawn = (file, args, ...rest) => spawn(file, fromHome(file, args), ...rest);
     syncBuiltinESMExports();
   `)}`,
 ];

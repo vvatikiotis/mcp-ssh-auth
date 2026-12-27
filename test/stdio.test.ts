@@ -1,5 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -101,12 +101,6 @@ describe("MCP server over stdio", () => {
     const { request } = await startProcess("hosts: {}\n");
     const response = await request("tools/call", { name: "ssh_hosts", arguments: {} });
     expect(response.result).toEqual({ content: [{ type: "text", text: "[]" }] });
-  });
-
-  test("creates the control socket folder /tmp/ssh-secrets-mcp-<uid> with mode 0700", async () => {
-    await startProcess("hosts: {}\n");
-    const info = await stat(controlDirPath(process.getuid?.() ?? -1));
-    expect(info.mode & 0o777).toBe(0o700);
   });
 
   test.runIf(process.platform === "linux")("opens no network port", async () => {

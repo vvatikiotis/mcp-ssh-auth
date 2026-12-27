@@ -924,23 +924,6 @@ describe("ssh_hosts reads Keyword=value lines in ~/.ssh/config", () => {
   });
 });
 
-describe("control socket folder", () => {
-  test("a folder that cannot be used fails every tool call", async () => {
-    fixture = await startFixture({
-      config: "hosts: {}\n",
-      beforeStart: async ({ controlDir }) => {
-        await writeFile(controlDir, "a file, not a folder");
-      },
-    });
-    const result = await fixture.callTool("ssh_hosts");
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `Control socket folder ${fixture.controlDir} is not a folder; not using it. The Operator checks it with 'ls -ld ${fixture.controlDir}', removes it, and restarts the MCP server, which then creates it.`,
-    );
-  });
-});
-
-
 describe("error results", () => {
   test("carry an error's message only, never what its cause holds", async () => {
     // The debug line is left out of the message, but stays in the error ssh -G failed with: the cause.
