@@ -14,7 +14,7 @@ import { Given, Then } from "quickpickle";
 import { expect, vi } from "vitest";
 import { type Fixture, onLocal, startFixture, textOf } from "../fixture.ts";
 import { expectFailure, listHosts, onlyOne, type ProgramsWorld, programsOf, temporaryFolder } from "./example-hosts.ts";
-import { localSshd } from "./servers.ts";
+import { localSshd, type ScenarioWorld } from "./servers.ts";
 
 type Files = Readonly<Record<string, string>>;
 
@@ -68,7 +68,8 @@ const CANNOT_TELL = `Cannot tell which files ~/.ssh/config includes for '${HOST}
 
 const includeLine = (include: string) => (include.startsWith("=") ? `Include${include}` : `Include ${include}`);
 
-const write = (path: string, text: string) =>
+/** Write the file `path`, and make the folders above it. */
+export const write = (path: string, text: string) =>
   onLocal((fs) => Effect.andThen(fs.makeDirectory(dirname(path), { recursive: true }), fs.writeFileString(path, text)));
 
 const start = async (world: World, { sshConfig, files = {}, links = {}, nameInBytes, sshGBin }: Setup): Promise<Fixture> => {
@@ -89,7 +90,8 @@ const start = async (world: World, { sshConfig, files = {}, links = {}, nameInBy
   return f;
 };
 
-const fakeSsh = async (world: World, script: string) => {
+/** A program with this bash script, to run as `ssh -G`. */
+export const fakeSsh = async (world: ScenarioWorld, script: string) => {
   const path = join(await temporaryFolder(world, "sst-ssh-"), "ssh");
   await onLocal((fs) => fs.writeFileString(path, `#!/bin/bash\n${script}\n`, { mode: 0o755 }));
   return path;
@@ -100,7 +102,8 @@ const sshWithDebugOutput = (world: World, ...edits: string[]) => {
   return fakeSsh(world, `exec 3>&1\n/usr/bin/ssh "$@" 2>&1 1>&3 3>&- | sed ${edit} >&2\nexit "\${PIPESTATUS[0]}"`);
 };
 
-const configOf = (f: Fixture) => join(f.dir, "ssh_config");
+/** The file that plays `~/.ssh/config`. */
+export const configOf = (f: Fixture) => join(f.dir, "ssh_config");
 
 const listed = async (f: Fixture) => onlyOne(await listHosts(f), "Hosts");
 

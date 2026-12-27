@@ -68,15 +68,8 @@ Host example-host
   IdentityFile ~/.ssh/id_example-host
 `;
 
-/** The login_note of a key-only Host whose own block sets IdentityFile in `where` ("block in <file> sets", or "blocks in … set"). */
-const keyOnlyNote = (where: string, those = "that block") =>
-  `Its own Host ${where} IdentityFile: password login is off, and its pass entry is never read for login. ` +
-  `For password login, take IdentityFile out of ${those} (an IdentityFile in a Host * block does not turn password login off).`;
 /** The ssh config file the fixture's `ssh -G` reads, which the MCP server scans in place of ~/.ssh/config. */
 const scannedFile = () => join(fixture?.dir ?? "", "ssh_config");
-const keysNote = (alias: string, user: string, passStore: string) =>
-  `No pass entry named ${alias}/${user}, or ending with /${alias}/${user}, exists: ssh_connect offers no password, and the sudo tools fail. ` +
-  `For password login or sudo, the Operator adds that entry: PASSWORD_STORE_DIR=${passStore} pass insert ${alias}/${user}.`;
 
 const hostsOf = async (f: Fixture) => {
   const result = await f.callTool("ssh_hosts");
@@ -85,53 +78,10 @@ const hostsOf = async (f: Fixture) => {
 };
 
 describe("ssh_hosts", () => {
-  test("returns one entry per Allowlist alias with its Route, sudo, login method and Connection", async () => {
-    fixture = await startFixture({
-      config: "hosts:\n  example-host-2: { sudo: true }\n  example-host: { sudo: false }\n",
-      sshConfig,
-      passEntries: ["example-user/example-host-2/example-user", "example-user/example-host-2/root", "other/example-host-3/example-user"],
-    });
-    expect(await hostsOf(fixture)).toEqual([
-      {
-        host: "example-host-2",
-        login_user: "example-user",
-        address: "192.0.2.10:22",
-        sudo_allowed: true,
-        login_method: "keys then password",
-        connection_open: false,
-      },
-      {
-        host: "example-host",
-        login_user: "admin",
-        address: "example-host.example.test:2222",
-        via: "bastion",
-        sudo_allowed: false,
-        login_method: "key-only",
-        login_note: keyOnlyNote(`block in ${scannedFile()} sets`),
-        connection_open: false,
-      },
-    ]);
-  });
-
   test("login_note follows login_method in each entry", async () => {
     fixture = await startFixture({ config: "hosts:\n  example-host: { sudo: false }\n", sshConfig });
     const text = textOf(await fixture.callTool("ssh_hosts"));
     expect(text).toMatch(/"login_method": "key-only",\n\s*"login_note": "/);
-  });
-
-  test("an alias ssh -G cannot resolve is reported in its entry; other entries still return", async () => {
-    fixture = await startFixture({
-      config: "hosts:\n  broken: { sudo: true }\n  example-host-2: { sudo: false }\n",
-      sshConfig: `${sshConfig}\nHost broken\n  HostName %Z\n  User example-user\n`,
-    });
-    const [broken, exampleHost2] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
-    expect(broken).toEqual({
-      host: "broken",
-      sudo_allowed: true,
-      connection_open: false,
-      problem: expect.stringMatching(/^ssh -G cannot resolve 'broken': .*%Z/),
-    });
-    expect(exampleHost2).toMatchObject({ host: "example-host-2", login_user: "example-user", address: "192.0.2.10:22" });
   });
 
   describe("when ssh -G fails after printing its version and debug lines", () => {
@@ -198,22 +148,6 @@ describe("ssh_hosts", () => {
     ]);
   });
 
-  test("an alias with no explicit User is reported in its entry; other entries still return", async () => {
-    fixture = await startFixture({
-      config: "hosts:\n  nouser: { sudo: true }\n  example-host-2: { sudo: false }\n",
-      sshConfig: `${sshConfig}\nHost nouser\n  HostName 192.0.2.14\n`,
-    });
-    const [nouser, exampleHost2] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
-    expect(nouser).toEqual({
-      host: "nouser",
-      address: "192.0.2.14:22",
-      sudo_allowed: true,
-      connection_open: false,
-      problem: "~/.ssh/config sets no User for 'nouser' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username. ssh_connect will refuse it. The Operator adds 'User <name>' to the Host's own block.",
-    });
-    expect(exampleHost2).toMatchObject({ host: "example-host-2", login_user: "example-user" });
-  });
-
   test("a User that names the local username is explicit when the config sets it", async () => {
     const me = userInfo().username;
     fixture = await startFixture({
@@ -225,89 +159,6 @@ describe("ssh_hosts", () => {
     expect(mine).not.toHaveProperty("problem");
     expect(wild).toMatchObject({ host: "wild", login_user: me });
     expect(wild).not.toHaveProperty("problem");
-  });
-
-  test("a single pass entry, or none, is not listed: only the login method says whether one exists, and a Host with none says what that means", async () => {
-    fixture = await startFixture({
-      config: "hosts:\n  example-host-2: { sudo: true }\n  example-host-3: { sudo: true }\n",
-      sshConfig: `${sshConfig}\nHost example-host-3\n  HostName 192.0.2.11\n  User example-user\n`,
-      passEntries: ["work/example-host-2/example-user"],
-    });
-    const [exampleHost2, exampleHost3] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
-    expect(exampleHost2).toMatchObject({ login_method: "keys then password" });
-    expect(exampleHost2).not.toHaveProperty("login_note");
-    expect(exampleHost3).toMatchObject({ login_method: "keys", login_note: keysNote("example-host-3", "example-user", fixture.passStore) });
-    for (const entry of [exampleHost2, exampleHost3]) {
-      expect(entry).not.toHaveProperty("pass_entry");
-      expect(entry).not.toHaveProperty("pass_entries");
-    }
-  });
-
-  test("two or more matching pass entries show ambiguous with the list", async () => {
-    fixture = await startFixture({
-      config: "hosts:\n  example-host-2: { sudo: true }\n",
-      sshConfig,
-      passEntries: ["example-host-2/example-user", "work/example-host-2/example-user", "example-user/example-host-2/root"],
-    });
-    const [exampleHost2] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
-    expect(exampleHost2).toMatchObject({ pass_entry: "ambiguous", pass_entries: ["example-host-2/example-user", "work/example-host-2/example-user"] });
-  });
-
-  test.skipIf(runsAsRoot)("a pass store that cannot be read is reported in each Host's entry; every entry still returns", async () => {
-    fixture = await startFixture({
-      config: "hosts:\n  example-host-2: { sudo: true }\n  example-host: { sudo: false }\n  nouser: { sudo: false }\n",
-      sshConfig: `${sshConfig}\nHost nouser\n  HostName 192.0.2.14\n`,
-      passEntries: ["example-user/example-host-2/example-user"],
-    });
-    await chmod(fixture.passStore, 0o000);
-    const cannotLookUp = (host: string, user: string) =>
-      `The pass store '${fixture?.passStore}' cannot be read (EACCES), so the pass entry of '${host}' as '${user}' cannot be looked up. ` +
-      "The Operator makes it, and every folder in it, readable by this OS user. " +
-      "ssh_connect (unless the Host is key-only) and the sudo tools will fail rather than act as if there were none.";
-    expect(await hostsOf(fixture)).toEqual([
-      {
-        host: "example-host-2",
-        login_user: "example-user",
-        address: "192.0.2.10:22",
-        sudo_allowed: true,
-        connection_open: false,
-        problem: cannotLookUp("example-host-2", "example-user"),
-      },
-      {
-        host: "example-host",
-        login_user: "admin",
-        address: "example-host.example.test:2222",
-        via: "bastion",
-        sudo_allowed: false,
-        connection_open: false,
-        login_method: "key-only",
-        login_note: keyOnlyNote(`block in ${scannedFile()} sets`),
-        problem: cannotLookUp("example-host", "admin"),
-      },
-      {
-        host: "nouser",
-        address: "192.0.2.14:22",
-        sudo_allowed: false,
-        connection_open: false,
-        problem: "~/.ssh/config sets no User for 'nouser' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username. ssh_connect will refuse it. The Operator adds 'User <name>' to the Host's own block.",
-      },
-    ]);
-  });
-
-  test("a pass store folder that does not exist holds no entries: a Host that is not key-only logs in with keys, with no problem", async () => {
-    fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: true }\n", sshConfig });
-    await rm(fixture.passStore, { recursive: true });
-    expect(await hostsOf(fixture)).toEqual([
-      {
-        host: "example-host-2",
-        login_user: "example-user",
-        address: "192.0.2.10:22",
-        sudo_allowed: true,
-        login_method: "keys",
-        login_note: keysNote("example-host-2", "example-user", fixture.passStore),
-        connection_open: false,
-      },
-    ]);
   });
 });
 
@@ -337,12 +188,6 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     const [entry] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
     return entry;
   };
-
-  test("the key-only login_note names every file whose block for the alias sets IdentityFile", async () => {
-    await files({ "key.conf": "Host example-host-2\n  IdentityFile ~/.ssh/id_other\n" });
-    const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\nInclude ${inc}/key.conf\n`);
-    expect(entry).toMatchObject({ login_note: keyOnlyNote(`blocks in ${scannedFile()} and ${inc}/key.conf set`, "those blocks") });
-  });
 
   test("braces in an Include path are literal, as in ssh", async () => {
     await files({ "conf.d/a.conf": "" });

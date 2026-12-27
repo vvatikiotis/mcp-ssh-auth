@@ -25,7 +25,17 @@ import { connectExampleHost4, GUI_PINENTRY, startApiFixture } from "../api-serve
 import { type Fixture, isWaiting, onLocal, startFixture, testClock, textOf } from "../fixture.ts";
 import { startHarnessProcess } from "../harness-process.ts";
 import { importing, type Machine, MAIN, onMachine } from "../main-process.ts";
-import { apiProfile, callEveryTool, expectFailure, onlyOne, type ProgramsWorld, programsOf, temporaryFolder, type Tried } from "./example-hosts.ts";
+import {
+  apiProfile,
+  callEveryTool,
+  exists,
+  expectFailure,
+  onlyOne,
+  type ProgramsWorld,
+  programsOf,
+  temporaryFolder,
+  type Tried,
+} from "./example-hosts.ts";
 import { localSshd, testApi } from "./servers.ts";
 
 /** An Operator's account: a machine with a home folder that has a setup, and the default control socket folder of its uid. */
@@ -99,8 +109,6 @@ const STOPS_BEFORE_THE_RENAME = importing(`
   };
   syncBuiltinESMExports();
 `);
-
-const exists = (path: string) => onLocal((fs) => fs.exists(path));
 
 const list = (folder: string) => onLocal((fs) => fs.readDirectory(folder)).then((names) => names.sort());
 

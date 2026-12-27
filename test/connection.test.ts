@@ -424,15 +424,6 @@ describe("Connection lifetime", () => {
     );
   });
 
-  test("ssh_hosts shows whether a Connection is open", async () => {
-    const f = await start();
-    expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
-    await connect(f);
-    expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
-    await f.callTool("ssh_close", { host: "example-host-4" });
-    expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
-  });
-
   test("ssh_close with no open Connection says so", async () => {
     const f = await start();
     const result = await f.callTool("ssh_close", { host: "example-host-4" });
@@ -679,27 +670,6 @@ describe("a control socket that exists but cannot be checked", () => {
 
       failing = "";
       expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
-    } finally {
-      spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
-    }
-  });
-
-  test.skipIf(runsAsRoot)("ssh_hosts puts the check error after a problem the Host's entry already has", async () => {
-    let failing = "";
-    const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "access" && p === failing ? "EACCES" : undefined)) });
-    try {
-      await connect(f);
-      const socket = await controlSocket(f);
-      failing = socket;
-      await chmod(f.passStore, 0o000);
-      expect(await hostsEntry(f)).toMatchObject({
-        connection_open: true,
-        problem:
-          `The pass store '${f.passStore}' cannot be read (EACCES), so the pass entry of 'example-host-4' as '${sshd.user}' cannot be looked up. ` +
-          "The Operator makes it, and every folder in it, readable by this OS user. " +
-          "ssh_connect (unless the Host is key-only) and the sudo tools will fail rather than act as if there were none. " +
-          `Cannot tell whether the Connection to 'example-host-4' is still open: its control socket ${socket} cannot be checked: EACCES. Nothing was done on 'example-host-4'. ${fix(f)}`,
-      });
     } finally {
       spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
     }

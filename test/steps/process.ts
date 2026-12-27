@@ -40,6 +40,8 @@ import {
   connect,
   connected,
   CREDENTIAL,
+  type DocString,
+  exists,
   expectFailure,
   mastersIn,
   onlyOne,
@@ -119,11 +121,7 @@ interface World extends ProgramsWorld {
   secretsOnDisk: { readonly locally: ReadonlyArray<string>; readonly onHost: string };
 }
 
-type DocString = { toString: () => string };
-
 const EXAMPLE_HOME = "/Users/example-user";
-
-const exists = (path: string) => onLocal((fs) => fs.exists(path));
 
 const processesNaming = (text: string) => spawnSync("pgrep", ["-f", "--", text], { encoding: "utf8" }).stdout;
 

@@ -4,7 +4,7 @@ Feature: Listing Hosts
   I want `ssh_hosts` to give the agent each Host's Login user, Route, login method and problems, without reading a Credential
   So that the agent learns the Hosts without reading `~/.ssh`, and I see what to change for a Host that does not work
 
-  @id-hosts-entry-per-alias @approved
+  @id-hosts-entry-per-alias
   Scenario: One entry per Allowlist alias
     Known limit: when a Connection's ssh master process alone was killed, `ssh_hosts` reports the Connection open until the next call on that Host finds it gone. Checking sooner would mean contacting the master, which restarts its idle time.
 
@@ -12,7 +12,7 @@ Feature: Listing Hosts
     Then it returns one entry per Allowlist alias, with the values `ssh -G` reports: the Login user, `address` as `hostname:port`, and `via` (the `ProxyJump` or `ProxyCommand`, absent when unset or `none`)
     And each entry says whether sudo is allowed (from the Allowlist), the login method, and whether a Connection is open
 
-  @id-hosts-login-method-key-only @approved
+  @id-hosts-login-method-key-only
   Scenario: A key-only Host
     The login method is decided as in `features/connect.feature` and `features/credentials.feature`.
 
@@ -26,7 +26,7 @@ Feature: Listing Hosts
       Its own Host block in ~/.ssh/conf.d/example-host-2.conf sets IdentityFile: password login is off, and its pass entry is never read for login. For password login, take IdentityFile out of that block (an IdentityFile in a Host * block does not turn password login off).
       """
 
-  @id-hosts-login-note-several-files @approved
+  @id-hosts-login-note-several-files
   Scenario: A key-only Host whose own blocks in several files set `IdentityFile`
     Given a Host whose own blocks in several files set `IdentityFile`
     When `ssh_hosts` is called
@@ -36,13 +36,13 @@ Feature: Listing Hosts
       Its own Host blocks in ~/.ssh/config and ~/.ssh/conf.d/example-host-2.conf set IdentityFile: password login is off, and its pass entry is never read for login. For password login, take IdentityFile out of those blocks (an IdentityFile in a Host * block does not turn password login off).
       """
 
-  @id-hosts-login-note-three-files @approved
+  @id-hosts-login-note-three-files
   Scenario: A key-only Host whose own blocks in three or more files set `IdentityFile`
     Given a Host whose own blocks in three or more files set `IdentityFile`
     When `ssh_hosts` is called
     Then the list of files reads `<a>, <b> and <c>`, in both its `login_note` and the error of a refused key-only login (see `features/connect.feature`)
 
-  @id-hosts-login-method-keys @approved
+  @id-hosts-login-method-keys
   Scenario: A Host with no `pass` entry
     Given a Host that is not key-only and has no `pass` entry
     When `ssh_hosts` is called
@@ -54,13 +54,13 @@ Feature: Listing Hosts
       No pass entry named example-host-2/example-user, or ending with /example-host-2/example-user, exists: ssh_connect offers no password, and the sudo tools fail. For password login or sudo, the Operator adds that entry: PASSWORD_STORE_DIR=/Users/example-user/.password-store pass insert example-host-2/example-user.
       """
 
-  @id-hosts-login-method-keys-then-password @approved
+  @id-hosts-login-method-keys-then-password
   Scenario: A Host that is not key-only and has its `pass` entry
     Given a Host that is not key-only and has its `pass` entry
     When `ssh_hosts` is called
     Then its login method (`login_method`) is `keys then password`
 
-  @id-hosts-unresolved-or-no-user @approved
+  @id-hosts-unresolved-or-no-user
   Scenario: An alias that `ssh -G` cannot resolve, or with no explicit `User`
     Given an Allowlist alias that `ssh -G` cannot resolve, or that has no explicit `User` (see `id-connect-no-user`)
     Then its entry says so
@@ -111,26 +111,26 @@ Feature: Listing Hosts
     And `ssh -G` did not start or printed more than 1 MiB on its output or its error output
     Then the reason is Node's error message, which holds no output of ssh
 
-  @id-hosts-ambiguous @approved
+  @id-hosts-ambiguous
   Scenario: Two or more matching `pass` entries
     Given two or more matching `pass` entries of a Host (see `id-credentials-host-entry`)
     Then that Host's entry in the result of `ssh_hosts` says "ambiguous" and lists them
 
-  @id-hosts-store-unreadable @approved
+  @id-hosts-store-unreadable
   Scenario: The `pass` store cannot be read
     Given the `pass` store cannot be read (see `id-credentials-store-unreadable`)
     Then each entry it affects says so in its `problem`, naming the `pass` store and the error code
     And it gives the login method, with its `login_note`, only for a key-only Host
     And the other entries are still returned
 
-  @id-hosts-socket-unchecked @approved
+  @id-hosts-socket-unchecked
   Scenario: A control socket that cannot be checked
     Given the MCP server counts a Connection to the Host as open and its control socket exists but cannot be checked
     Then its entry says the Connection is open, and its `problem` names the control socket and the error code, as the error of a call on that Connection does (see `features/unreadable.feature`)
     And that text comes after any other problem of the entry
     And the other entries are still returned
 
-  @id-hosts-no-credential-read @approved
+  @id-hosts-no-credential-read
   Scenario: No Credential is read
     Given a call of `ssh_hosts`
     Then no Credential is read

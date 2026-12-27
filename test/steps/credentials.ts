@@ -8,7 +8,6 @@ import { Given, Then, When } from "quickpickle";
 import { expect, vi } from "vitest";
 import { connectExampleHost4 } from "../api-server.ts";
 import type { FakePrograms, ProgramRun } from "../fake-programs.ts";
-import { type FailingCode, failingFileSystem } from "../failing-file-system.ts";
 import { addPassEntry, type Fixture, type FixtureOptions, onLocal, runsAsRoot, textOf } from "../fixture.ts";
 import { ACCOUNT_HOME_IS_HOME, MAIN } from "../main-process.ts";
 import {
@@ -33,6 +32,7 @@ import {
   temporaryFolder,
   type Tried,
   tryAfterStoreChange,
+  unreadableStores,
 } from "./example-hosts.ts";
 import { realPassStore } from "./servers.ts";
 
@@ -633,7 +633,8 @@ Then("`ssh_connect` to it connects as usual", async (world: World) => {
   expect(await connected(world.server, "example-host-5")).toMatch(/login: key-only\)\.$/);
 });
 
-const expectNoEntry = async (world: World) => {
+/** With no entry for them, `ssh_connect` offers example-host-2 no password, and a sudo tool fails on example-host-6. */
+export const expectNoEntry = async (world: ProgramsWorld & { readonly server: Server }) => {
   const { server } = world;
   const refused = await connect(server, "example-host-2");
   expectFailure({ name: "ssh_connect to a Host that refuses the keys", result: refused }, /no pass entry <…>\/example-host-2\/example-user exists, so no password was offered/);
@@ -661,24 +662,7 @@ Given(
   /^the `pass` store folder exists but cannot be read \(for example its permissions refuse it, or a folder inside it cannot be read\)$/,
   async (world: World) => {
     world.context.skip(runsAsRoot, "root can read every folder");
-    let failsWith: FailingCode | undefined;
-    const fileSystem = failingFileSystem((method, path) => (method === "readDirectory" && path.endsWith("/password-store") ? failsWith : undefined));
-    const lock = (folder: string) => {
-      world.context.onTestFinished(() => onLocal((fs) => fs.chmod(folder, 0o700)));
-      return onLocal((fs) => fs.chmod(folder, 0o000));
-    };
-    const cases: ReadonlyArray<{ readonly name: string; readonly code: string; readonly make: (store: string) => Promise<void> }> = [
-      { name: "its permissions refuse it", code: "EACCES", make: (store) => lock(store) },
-      { name: "a folder inside it cannot be read", code: "EACCES", make: (store) => lock(join(store, "example-host-2")) },
-      {
-        name: "an error without a code",
-        code: "no error code",
-        make: () => {
-          failsWith = "no error code";
-          return Promise.resolve();
-        },
-      },
-    ];
+    const { fileSystem, cases } = unreadableStores(world);
     const unreadable: World["unreadable"][number][] = [];
     const listings: World["listings"][number][] = [];
     for (const { name, code, make } of cases) {

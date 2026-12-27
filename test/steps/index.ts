@@ -3,6 +3,7 @@ import "./config-include.ts";
 import "./config.ts";
 import "./control-sockets.ts";
 import "./credentials.ts";
+import "./hosts.ts";
 import "./process.ts";
 import "./sudo.ts";
 import "./withheld.ts";

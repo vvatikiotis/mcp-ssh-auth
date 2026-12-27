@@ -51,6 +51,7 @@ interface World extends ProgramsWorld {
   server: Server;
   tried: ReadonlyArray<Tried>;
   store: string;
+  makeStoreUnreadable: (store: string) => Promise<void>;
   readsBefore: number;
   socketUnchecked: boolean;
   leaks: ReadonlyArray<Leak>;
@@ -348,12 +349,13 @@ Then("on example-host-2, Login user example-user, the error is:", (world: World,
   expectText(world.tried, error.toString().replace("/Users/example-user/.password-store", world.store));
 });
 
-Given(/^the `pass` store cannot be read \(see `id-credentials-store-unreadable`\)$/, async (world: World) => {
+Given(/^the `pass` store cannot be read \(see `id-credentials-store-unreadable`\)$/, (world: World) => {
   world.context.skip(runsAsRoot, "root can read every folder");
-  await trySudoAfterStoreChange(world, (store) => onLocal((fs) => fs.chmod(store, 0o000)));
+  world.makeStoreUnreadable = (store) => onLocal((fs) => fs.chmod(store, 0o000));
 });
 
 Then("the sudo tools fail, naming the `pass` store and the error code, without running", async (world: World) => {
+  await trySudoAfterStoreChange(world, world.makeStoreUnreadable);
   expect(world.tried).toHaveLength(3);
   for (const tried of world.tried) {
     expectFailure(tried, `The pass store '${world.store}' cannot be read (EACCES)`);

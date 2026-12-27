@@ -18,6 +18,7 @@ import {
   apiProfile,
   callEveryTool,
   CREDENTIAL,
+  type DocString,
   expectFailure,
   expectText,
   listHosts,
@@ -25,11 +26,7 @@ import {
   programsOf,
   type Tried,
 } from "./example-hosts.ts";
-import { httpsApi, localSshd, testApi } from "./servers.ts";
-
-interface DocString {
-  readonly toString: () => string;
-}
+import { httpsApi, localSshd, type ScenarioWorld, testApi } from "./servers.ts";
 
 interface Problem {
   readonly name: string;
@@ -94,7 +91,8 @@ const EXAMPLE_PROFILE = "example-host-2-app";
 const EXAMPLE_HOST_4 = "hosts:\n  example-host-4: { sudo: false }\n";
 const API_PATH = "/a";
 
-const start = async (world: World, options: FixtureOptions): Promise<Fixture> => {
+/** An MCP server that stops after the scenario. */
+export const start = async (world: ScenarioWorld, options: FixtureOptions): Promise<Fixture> => {
   const f = await startFixture(options);
   world.context.onTestFinished(() => f.close());
   return f;
