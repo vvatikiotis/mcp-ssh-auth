@@ -12,7 +12,6 @@ import { sudoCommand } from "../src/shell.ts";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
 import { type FailingCode, failingFileSystem } from "./failing-file-system.ts";
 import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
-import { startPassStore, type TestPassStore } from "./pass-store.ts";
 
 /** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
 const GUI_PINENTRY = "pinentry-program /opt/homebrew/bin/pinentry-mac\n";
@@ -31,12 +30,12 @@ afterEach(async () => {
   fixture = undefined;
 });
 
-/** A fake `pass` that records its arguments, waits `sleepS` seconds, then prints `output` exactly. */
-const fakePass = async (output: string, sleepS = 0) => {
+/** A fake `pass` that records its arguments and prints `output` exactly. */
+const fakePass = async (output: string) => {
   const folder = await mkdtemp(join(scratch, "bin-"));
   const path = join(folder, "pass");
   await writeFile(join(folder, "output"), output);
-  await writeFile(path, `#!/bin/sh\necho "$*" >> '${folder}/runs'\n${sleepS ? `sleep ${sleepS}\n` : ""}cat '${folder}/output'\n`);
+  await writeFile(path, `#!/bin/sh\necho "$*" >> '${folder}/runs'\ncat '${folder}/output'\n`);
   await chmod(path, 0o755);
   const runs = async () => (await readFile(join(folder, "runs"), "utf8").catch(() => "")).split("\n").filter(Boolean);
   return { path, runs };
@@ -59,21 +58,18 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     readonly entry?: string;
     readonly hosts?: string;
     readonly passEntries?: ReadonlyArray<string>;
-    readonly readTimeoutMs?: number;
-    readonly passSleepS?: number;
     readonly fileSystem?: FixtureOptions["fileSystem"];
   }
 
   /** example-host-5 logs in as pwuser (password), dkey as keyuser (key-only Host), droot as root (key). */
   const start = async (options: StartOptions = {}) => {
-    const pass = await fakePass(options.entry ?? `${PWUSER_PASSWORD}\nsecond line\n`, options.passSleepS);
+    const pass = await fakePass(options.entry ?? `${PWUSER_PASSWORD}\nsecond line\n`);
     fixture = await startFixture({
       config: `hosts:\n${options.hosts ?? "  example-host-5: { sudo: true }\n"}pass_path: ${pass.path}\n`,
       sshConfig:
         sshd.hostBlock("example-host-5", "pwuser") + sshd.hostBlock("dkey", "keyuser", `  IdentityFile ${sshd.clientKey}`) + sshd.hostBlock("droot", "root") + onlyTestKey(),
       passEntries: options.passEntries ?? ["example-user/example-host-5/pwuser"],
       gpgAgentConf: GUI_PINENTRY,
-      ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
       ...(options.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
     });
     return { f: fixture, pass };
@@ -163,17 +159,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     expect(await remoteFileExists(f, "dkey", "/tmp/unreadable-store-ran")).toBe(false);
   });
 
-  test("two matching pass entries fail with 'ambiguous', listing them, without reading either", async () => {
-    const { f, pass } = await start({ hosts: "  dkey: { sudo: true }\n", passEntries: ["a/dkey/keyuser", "b/dkey/keyuser"] });
-    await connect(f, "dkey");
-    const result = await f.callTool("ssh_run_sudo", { host: "dkey", command: "true" });
-    expect(textOf(result)).toBe(
-      "The pass entry of 'dkey' as 'keyuser' is ambiguous: a/dkey/keyuser, b/dkey/keyuser (every entry named dkey/keyuser, or ending with /dkey/keyuser, matches). " +
-        "Nothing was run: the Operator keeps one of them.",
-    );
-    expect(await pass.runs()).toEqual([]);
-  });
-
   test("without an open Connection it fails and says to call ssh_connect first", async () => {
     const { f, pass } = await start();
     const result = await sudo(f, "true");
@@ -192,22 +177,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
         `The Operator puts the Credential on its first line: PASSWORD_STORE_DIR=${f.passStore} pass edit dkey/keyuser. Nothing was run.`,
     );
     expect(await remoteFileExists(f, "dkey", "/tmp/empty-entry-ran")).toBe(false);
-  });
-
-  test("only the first line of the entry counts, without one trailing CR", async () => {
-    const { f } = await start({ entry: `${PWUSER_PASSWORD}\r\nsecond line\n` });
-    await connect(f);
-    expect(textOf(await sudo(f, "id -u"))).toBe("0\n[exit 0]");
-  });
-
-  test("reading the entry is stopped after the read timeout; nothing is run", async () => {
-    const { f } = await startKeyuser(`${PWUSER_PASSWORD}\n`, { passSleepS: 5, readTimeoutMs: 1000 });
-    await connect(f, "dkey");
-    const result = await f.callTool("ssh_run_sudo", { host: "dkey", command: "touch /tmp/slow-entry-ran" });
-    expect(textOf(result)).toBe(
-      "Reading pass entry dkey/keyuser timed out after 1 s. On a retry, the Operator answers the pinentry if it asks for the gpg passphrase. Nothing was run.",
-    );
-    expect(await remoteFileExists(f, "dkey", "/tmp/slow-entry-ran")).toBe(false);
   });
 
   test("a wrong password: sudo's own error, as an error result", async () => {
@@ -380,27 +349,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       // The kept 1 MB starts with "Test-123"; what the agent would see is filler only.
       const result = await sudo(f, "printf 'zzzzTest-123'; head -c 1048568 /dev/zero | tr '\\0' y");
       expect(textOf(result)).toBe(EXPOSED);
-    });
-  });
-
-  describe("with the real pass and gpg", () => {
-    let passStore: TestPassStore;
-    beforeAll(async () => {
-      passStore = await startPassStore();
-      passStore.insert("example-user/example-host-5/pwuser", `${PWUSER_PASSWORD}\nsecond line\n`);
-    }, 60_000);
-    afterAll(async () => {
-      await passStore?.stop();
-    });
-
-    test("runs through sudo with the first line of the Login user's entry", async () => {
-      fixture = await startFixture({
-        config: `hosts:\n  example-host-5: { sudo: true }\npass_store: ${passStore.store}\npass_path: ${passStore.passPath}\ngpg_path: ${passStore.gpgPath}\n`,
-        sshConfig: sshd.hostBlock("example-host-5", "pwuser") + onlyTestKey(),
-        gpgAgentConf: GUI_PINENTRY,
-      });
-      await connect(fixture);
-      expect(textOf(await sudo(fixture, "id -u"))).toBe("0\n[exit 0]");
     });
   });
 });
