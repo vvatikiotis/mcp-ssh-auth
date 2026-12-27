@@ -1,0 +1,139 @@
+/**
+ * The MCP server that the steps on Credentials and sudo call, and its Hosts: example-host-2 asks for the password of its
+ * entry; example-host-5 is key-only; example-host-6 accepts the key of the `Host *` block; example-host-7 asks for root's
+ * password. All four are the Docker sshd. The API profile `app` is on example-host-4, the local test sshd. The fake
+ * `pass` prints CREDENTIAL for every entry, so each use of it shows which program was run, and how.
+ */
+import { join } from "node:path";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { expect } from "vitest";
+import { connectExampleHost4, GUI_PINENTRY, type TestApi } from "../api-server.ts";
+import { type DockerSshd, PWUSER_PASSWORD } from "../docker-sshd.ts";
+import { type FakePrograms, startFakePrograms } from "../fake-programs.ts";
+import { type Fixture, type FixtureOptions, onLocal, startFixture, textOf } from "../fixture.ts";
+import type { TestSshd } from "../sshd.ts";
+import { dockerSshd, localSshd, type ScenarioWorld, testApi } from "./servers.ts";
+
+export interface Server {
+  readonly f: Fixture;
+  readonly docker: DockerSshd;
+  readonly local: TestSshd;
+  readonly api: TestApi;
+}
+
+export interface Tried {
+  readonly name: string;
+  readonly result: CallToolResult;
+}
+
+/** A world whose fake programs `programsOf` makes at their first use. */
+export interface ProgramsWorld extends ScenarioWorld {
+  programs?: FakePrograms;
+}
+
+export const CREDENTIAL = PWUSER_PASSWORD;
+export const LOGIN_ENTRY = "example-host-2/example-user";
+export const KEY_ONLY_ENTRY = "example-host-5/keyuser";
+export const ROOT_ENTRY = "example-host-7/root";
+export const API_ENTRY = "api/app";
+
+export interface ServerOptions extends Partial<FixtureOptions> {
+  /** The Allowlist's `sudo` of example-host-2, instead of true. */
+  readonly sudoOnExampleHost2?: boolean;
+}
+
+export const programsOf = async (world: ProgramsWorld): Promise<FakePrograms> => {
+  if (world.programs !== undefined) return world.programs;
+  const programs = await startFakePrograms();
+  world.context.onTestFinished(() => programs.remove());
+  await programs.answer(`${CREDENTIAL}\nsecond line\n`, 0);
+  world.programs = programs;
+  return programs;
+};
+
+export const startServer = async (world: ProgramsWorld, config: string, options: ServerOptions): Promise<Server> => {
+  const docker = await dockerSshd(world);
+  const [local, api] = await Promise.all([localSshd(), testApi()]);
+  api.reset();
+  const { sudoOnExampleHost2: sudo = true, ...fixtureOptions } = options;
+  const f = await startFixture({
+    config:
+      `hosts:\n  example-host-2: { sudo: ${sudo} }\n` +
+      "  example-host-4: { sudo: false }\n  example-host-5: { sudo: true }\n  example-host-6: { sudo: true }\n  example-host-7: { sudo: false }\n" +
+      `${config}api:\n  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: ${API_ENTRY} }\n    deny_paths: []\n`,
+    sshConfig:
+      docker.hostBlock("example-host-2", "example-user") +
+      docker.hostBlock("example-host-5", "keyuser", `  IdentityFile ${docker.clientKey}`) +
+      docker.hostBlock("example-host-6", "keyuser") +
+      docker.hostBlock("example-host-7", "root", "  PubkeyAuthentication no") +
+      local.hostBlock("example-host-4") +
+      `Host *\n  IdentityFile ${docker.clientKey}\n  IdentitiesOnly yes\n`,
+    passEntries: [LOGIN_ENTRY, KEY_ONLY_ENTRY, ROOT_ENTRY],
+    gpgAgentConf: GUI_PINENTRY,
+    ...fixtureOptions,
+  });
+  world.context.onTestFinished(() => f.close());
+  return { f, docker, local, api };
+};
+
+export const startWithOwnPrograms = async (world: ProgramsWorld, options: ServerOptions) => {
+  const programs = await programsOf(world);
+  const [pass, gpg] = [await programs.add("own-pass", "pass"), await programs.add("own-gpg", "gpg")];
+  const server = await startServer(world, `pass_path: ${pass}\ngpg_path: ${gpg}\n`, options);
+  return { server, pass, gpg, programs };
+};
+
+export const connect = ({ f, docker }: Server, host: string, signal?: AbortSignal) =>
+  f.callTool("ssh_connect", { host, address: docker.address }, signal);
+
+export const connected = async (server: Server, host: string) => {
+  const text = textOf(await connect(server, host));
+  expect(text).toMatch(new RegExp(`^Connected to '${host}'`));
+  return text;
+};
+
+export const openWithoutCredential = async (server: Server) => {
+  await connected(server, "example-host-5");
+  await connectExampleHost4(server.f, server.local);
+  await onLocal((fs) => fs.writeFileString(join(server.f.workDir, "upload"), "uploaded"));
+};
+
+export const SUDO_MARKER = "/srv/written-with-sudo";
+
+export const nothingRanWithSudo = ({ docker }: Server) => {
+  expect(docker.exec(`test -e ${SUDO_MARKER} && echo written || echo nothing`)).toBe("nothing\n");
+};
+
+export const onlyOne = <A>(values: ReadonlyArray<A>, what: string): A => {
+  const [only, ...others] = values;
+  if (only === undefined || others.length > 0) throw new Error(`${what}: ${values.length}, not 1`);
+  return only;
+};
+
+export const expectFailure = ({ name, result }: Tried, text: string | RegExp) => {
+  expect(result.isError, name).toBe(true);
+  expect(textOf(result), name).toMatch(text);
+};
+
+export const expectText = (tried: ReadonlyArray<Tried>, text: string) => {
+  expect(tried.length).toBeGreaterThan(0);
+  for (const { name, result } of tried) expect(textOf(result), name).toBe(text);
+};
+
+export const trySudoTools = async ({ f }: Server): Promise<Tried[]> => {
+  const host = "example-host-2";
+  return [
+    { name: "ssh_run_sudo", result: await f.callTool("ssh_run_sudo", { host, command: `touch ${SUDO_MARKER}` }) },
+    { name: "ssh_put_sudo", result: await f.callTool("ssh_put_sudo", { host, local_path: "upload", remote_path: SUDO_MARKER }) },
+    { name: "ssh_get_sudo", result: await f.callTool("ssh_get_sudo", { host, remote_path: "/etc/shadow", local_path: "shadow" }) },
+  ];
+};
+
+export const tryAfterStoreChange = async (server: Server, change: () => Promise<void>): Promise<Tried[]> => {
+  await openWithoutCredential(server);
+  await connected(server, "example-host-2");
+  await change();
+  const sudo = await trySudoTools(server);
+  await server.f.callTool("ssh_close", { host: "example-host-2" });
+  return [...sudo, { name: "ssh_connect", result: await connect(server, "example-host-2") }];
+};
