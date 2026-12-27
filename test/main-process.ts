@@ -70,6 +70,9 @@ export const CRASHES_ON_SIGUSR2: ReadonlyArray<string> = importing(`
     });
   `);
 
+/** Node arguments that keep every program from starting: an environment too long for the OS, set in the process itself. */
+export const NO_PROGRAM_STARTS: ReadonlyArray<string> = importing(`process.env.SST_TOO_LONG = "x".repeat(3_000_000);`);
+
 /**
  * Node arguments with which Effect makes a wrong JSON Schema from the arguments of `ssh_run`, as a bug in the MCP
  * server's Schema could: `wrong` replaces the keys it gives in that JSON Schema.

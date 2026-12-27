@@ -19,6 +19,7 @@ import {
   forwardArgs,
   type LoginMethod,
   masterArgs,
+  masterNotClosed,
   runRemote,
   type ConnectionHandle,
 } from "./ssh-args.ts";
@@ -484,9 +485,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
           timeoutMs: CONTROL_TIMEOUT_MS,
           warn: options.warn,
         });
-        if (notStarted !== undefined) {
-          options.warn(`ssh-secrets-mcp: could not close the master of ${handle.controlPath}: the local ssh client did not start: ${notStarted}`);
-        }
+        if (notStarted !== undefined) options.warn(masterNotClosed(handle.controlPath, notStarted));
       }
       yield* cleanUp(handle.controlPath, { recursive: false }, options.warn);
     });

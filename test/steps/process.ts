@@ -28,7 +28,7 @@ import type { DockerSshd } from "../docker-sshd.ts";
 import { failingFileSystem } from "../failing-file-system.ts";
 import { addPassEntry, type Fixture, isWaiting, onLocal, runsAsRoot, startFixture, testClock, textOf } from "../fixture.ts";
 import { type HarnessProcess, startHarnessProcess } from "../harness-process.ts";
-import { CRASHES_ON_SIGUSR2, type Machine, MAIN, onMachine, wrongJsonSchema } from "../main-process.ts";
+import { CRASHES_ON_SIGUSR2, type Machine, MAIN, NO_PROGRAM_STARTS, onMachine, wrongJsonSchema } from "../main-process.ts";
 import { copyRepo } from "../repo-copy.ts";
 import type { TestSshd } from "../sshd.ts";
 import {
@@ -105,6 +105,7 @@ interface World extends ProgramsWorld {
   sessions: ReadonlyArray<Session>;
   local: TestSshd;
   endedSessions: ReadonlyArray<Session>;
+  endedSockets: ReadonlyArray<string>;
   running: Session;
   next: HarnessProcess;
   configWasRead: boolean;
@@ -730,11 +731,10 @@ Given(
     expect(await crashed.ended).toBeGreaterThan(0);
     expect(crashed.output.stderr).toContain("a bug in the MCP server");
     world.endedSessions = [killed, crashed];
-    for (const session of world.endedSessions) {
-      const sockets = await socketsIn(session, "ctl-");
-      expect(sockets).toHaveLength(2);
-      for (const socket of sockets) expect(masterAnswers(socket), socket).toBe(true);
-    }
+    world.endedSockets = [...(await socketsIn(killed, "ctl-")), ...(await socketsIn(crashed, "ctl-"))];
+    expect(world.endedSockets).toHaveLength(4);
+    for (const socket of world.endedSockets) expect(masterAnswers(socket), socket).toBe(true);
+    world.faults = NO_FAULTS;
   },
 );
 
@@ -748,7 +748,7 @@ When("an MCP server process next starts", async (world: World) => {
   );
   await onLocal((fs) => fs.writeFileString(machine.sshRuns, ""));
   const before = (await world.local.authCount()).connections;
-  world.next = await startSession(world, account, []);
+  world.next = await startSession(world, account, world.faults.clientCannotStart ? NO_PROGRAM_STARTS : []);
   world.connectionsToHost = { before, after: (await world.local.authCount()).connections };
   world.configWasRead = await exists(configRead);
   await writeSshConfig(machine, sshConfigOf(world.local));
@@ -768,6 +768,19 @@ Then("it never closes the Connections of a process that is still running", async
   expect(sockets).toHaveLength(2);
   for (const socket of sockets) expect(masterAnswers(socket), socket).toBe(true);
   for (const host of ["example-host-4", "example-host-9"]) expect(await echo(running, host), host).toBe(OPEN);
+});
+
+Then("it writes the same line to stderr as `id-process-close-client-not-started`", ({ next, endedSockets }: World) => {
+  const lines = endedSockets.map(
+    (socket) => `ssh-secrets-mcp: could not close the master of ${socket}: the local ssh client did not start: ${TOO_LONG_ENVIRONMENT}`,
+  );
+  expect(next.output.stderr.trimEnd().split("\n").toSorted()).toEqual(lines.toSorted());
+});
+
+Then("the socket is still removed, and the MCP server still starts", async ({ next, endedSessions }: World) => {
+  expect(endedSessions).toHaveLength(2);
+  for (const { subfolder } of endedSessions) expect(await exists(subfolder), subfolder).toBe(false);
+  expect((await next.client.listTools()).tools).not.toEqual([]);
 });
 
 const sshRunsAtNextStart = async ({ running: { account } }: World) => {

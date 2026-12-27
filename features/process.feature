@@ -147,6 +147,14 @@ Feature: Process and lifetime
     And it closes each one with `ssh -O exit` and no config file (`-F /dev/null`)
     And `~/.ssh/config` is never read, so ssh cannot connect to the Host, whatever `ControlMaster` it sets
 
+  @id-process-clean-up-ended-client-not-started
+  Scenario: The next MCP server process closes the Connections of an ended one, and the local ssh client cannot start
+    Given an MCP server process ended without closing its Connections (it was killed with `SIGKILL`, or crashed)
+    And the local ssh client cannot start for `ssh -O exit`
+    When an MCP server process next starts
+    Then it writes the same line to stderr as `id-process-close-client-not-started`
+    And the socket is still removed, and the MCP server still starts
+
   @id-process-liveness-refused-thrice
   Scenario: A refused check is tried 3 times
     While it runs, each MCP server process listens on a socket in its subfolder of the control socket folder. On macOS a running process refuses the check when that socket's listen queue is full, so one refusal is not enough.
