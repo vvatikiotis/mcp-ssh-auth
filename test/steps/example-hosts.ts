@@ -37,6 +37,10 @@ export const KEY_ONLY_ENTRY = "example-host-5/keyuser";
 export const ROOT_ENTRY = "example-host-7/root";
 export const API_ENTRY = "api/app";
 
+/** The API profile `app` on example-host-4, whose Credential is API_ENTRY. */
+export const apiProfile = (port: number) =>
+  `  app:\n    host: example-host-4\n    base_url: http://localhost:${port}\n    auth: { type: bearer, entry: ${API_ENTRY} }\n    deny_paths: []\n`;
+
 export interface ServerOptions extends Partial<FixtureOptions> {
   /** The Allowlist's `sudo` of example-host-2, instead of true. */
   readonly sudoOnExampleHost2?: boolean;
@@ -60,7 +64,7 @@ export const startServer = async (world: ProgramsWorld, config: string, options:
     config:
       `hosts:\n  example-host-2: { sudo: ${sudo} }\n` +
       "  example-host-4: { sudo: false }\n  example-host-5: { sudo: true }\n  example-host-6: { sudo: true }\n  example-host-7: { sudo: false }\n" +
-      `${config}api:\n  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: ${API_ENTRY} }\n    deny_paths: []\n`,
+      `${config}api:\n${apiProfile(api.port)}`,
     sshConfig:
       docker.hostBlock("example-host-2", "example-user") +
       docker.hostBlock("example-host-5", "keyuser", `  IdentityFile ${docker.clientKey}`) +
