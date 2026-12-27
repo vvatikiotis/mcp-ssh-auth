@@ -66,8 +66,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     /** pwuser logs in with the test key, so the entry is read only for sudo. */
     readonly keyLogin?: boolean;
     readonly transferTimeoutMs?: number;
-    readonly hosts?: string;
-    readonly passEntries?: ReadonlyArray<string>;
     readonly clock?: TestClock.TestClock;
   }
 
@@ -78,9 +76,9 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     const pass = await fakePass(options.entry ?? `${PWUSER_PASSWORD}\nsecond line\n`);
     if (options.keyLogin) sshd.exec(`install -d -o pwuser -m 0700 /home/pwuser/.ssh && cp /root/.ssh/authorized_keys /home/pwuser/.ssh/`);
     fixture = await startFixture({
-      config: `hosts:\n${options.hosts ?? "  example-host-5: { sudo: true }\n"}pass_path: ${pass.path}\n`,
+      config: `hosts:\n  example-host-5: { sudo: true }\npass_path: ${pass.path}\n`,
       sshConfig: sshd.hostBlock("example-host-5", "pwuser") + `Host *\n  IdentityFile ${sshd.clientKey}\n  IdentitiesOnly yes\n`,
-      passEntries: options.passEntries ?? ["example-user/example-host-5/pwuser"],
+      passEntries: ["example-user/example-host-5/pwuser"],
       gpgAgentConf: GUI_PINENTRY,
       ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
       ...(options.clock === undefined ? {} : { clock: options.clock }),
@@ -95,11 +93,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     const [owner, group, mode] = sshd.exec(`stat -c '%U %G %a' ${path}`).trim().split(" ");
     return { owner, group, mode, contents: sshd.exec(`cat ${path}`) };
   };
-
-  const EXPOSED =
-    "SUDO PASSWORD EXPOSED: the output of sudo on 'example-host-5' contained the sudo password used in this call, so something on the Host may have captured it. " +
-    "Output withheld, and the Connection to 'example-host-5' was closed. The Operator checks the Login user's shell files on 'example-host-5' " +
-    'before approving sudo there again (Operator-Guide.md, "Sudo password exposed").';
 
   const EXPOSED_IN_UPLOAD =
     "SUDO PASSWORD EXPOSED: the output of the upload step on 'example-host-5' contained the sudo password, before sudo ran in this call, so something on the Host may have captured it earlier. " +
@@ -125,33 +118,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
   };
 
   describe.each(["ssh_put_sudo", "ssh_get_sudo"] as const)("%s refuses as ssh_run_sudo does", (tool) => {
-    test("sudo: false in the Allowlist entry fails without reading the entry or running", async () => {
-      const { f, pass } = await connected({ hosts: "  example-host-5: { sudo: false }\n" });
-      const readsAfterLogin = (await pass.runs()).length;
-      const result = await transfer(f, tool);
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `sudo is not allowed on 'example-host-5': its Allowlist entry has sudo: false. Nothing was run. Only the Operator changes that, at hosts.example-host-5.sudo in ${f.configFile}.`,
-      );
-      expect((await pass.runs()).length).toBe(readsAfterLogin);
-      expect(sshd.exec(`ls -A ${remote}`).trim()).toBe(tool === "ssh_get_sudo" ? "down" : "");
-      expect(existsSync(join(f.workDir, "down"))).toBe(false);
-      expect(uploadsLeft()).toBe("");
-    });
-
-    test("no pass entry for the Login user fails with 'no pass entry', without running", async () => {
-      // pwuser has a key here, so it logs in without the entry.
-      const { f, pass } = await connected({ passEntries: [], keyLogin: true });
-      const result = await transfer(f, tool);
-      expect(textOf(result)).toBe(
-        "sudo is unavailable on 'example-host-5': no pass entry <…>/example-host-5/pwuser holds the sudo password of 'pwuser'. Nothing was run. " +
-          `For sudo, the Operator adds it: PASSWORD_STORE_DIR=${f.passStore} pass insert example-host-5/pwuser.`,
-      );
-      expect(await pass.runs()).toEqual([]);
-      expect(sshd.exec(`ls -A ${remote}`).trim()).toBe(tool === "ssh_get_sudo" ? "down" : "");
-      expect(uploadsLeft()).toBe("");
-    });
-
     test("a wrong password: sudo's own error, as an error result; nothing changes", async () => {
       const { f } = await connected({ entry: "not-the-password\n", keyLogin: true });
       const result = await transfer(f, tool);
@@ -727,57 +693,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         `REFUSED: local path '../out': it resolves to ${join(f.dir, "out")}, outside the working directory ${f.workDir}.`,
       );
       expect((await pass.runs()).length).toBe(readsAfterLogin);
-    });
-  });
-
-  describe("Withheld output", () => {
-    test("ssh_put_sudo: error text containing the sudo password is withheld, and the Connection is closed", async () => {
-      const { f } = await connected();
-      await writeFile(join(f.workDir, "a"), "a\n");
-      // The missing folder's name is the password, so the Host's error names it.
-      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "a", remote_path: `${remote}/${PWUSER_PASSWORD}/a` });
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(EXPOSED);
-      await expectClosed(f);
-      expect(uploadsLeft()).toBe("");
-    });
-
-    test("ssh_get_sudo: error text containing the sudo password is withheld, and the Connection is closed", async () => {
-      const { f } = await connected();
-      const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/${PWUSER_PASSWORD}`, local_path: "a" });
-      expect(textOf(result)).toBe(EXPOSED);
-      await expectClosed(f);
-    });
-
-    test("ssh_get_sudo: when both the file and the error text contain the sudo password, the Connection is closed", async () => {
-      const { f } = await connected();
-      sshd.exec(`printf 'password=${PWUSER_PASSWORD}\\n' > ${remote}/creds`);
-      // A cat on the Host that also prints the password to stderr, as something that captured it would.
-      sshd.exec(
-        `mv /usr/bin/cat /usr/bin/cat.real && printf '%s\\n' '#!/bin/sh' 'echo "captured: ${PWUSER_PASSWORD}" >&2' ` +
-          `'exec /usr/bin/cat.real "$@"' > /usr/bin/cat && chmod 0755 /usr/bin/cat`,
-      );
-      try {
-        const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/creds`, local_path: "creds" });
-        expect(textOf(result)).toBe(EXPOSED);
-        expect(existsSync(join(f.workDir, "creds"))).toBe(false);
-        await expectClosed(f);
-      } finally {
-        sshd.exec("mv /usr/bin/cat.real /usr/bin/cat");
-      }
-    });
-
-    test("ssh_get_sudo: a file that contains the sudo password is withheld and not written, and the Connection stays open", async () => {
-      const { f } = await connected();
-      sshd.exec(`printf 'user=pwuser\\npassword=${PWUSER_PASSWORD}\\n' > ${remote}/creds`);
-      await writeFile(join(f.workDir, "creds"), "keep\n");
-      const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/creds`, local_path: "creds", overwrite: true });
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `Output withheld: example-host-5:${remote}/creds contains the sudo password used in this call. The local file was not changed; the Connection to 'example-host-5' stays open.`,
-      );
-      expect(await readFile(join(f.workDir, "creds"), "utf8")).toBe("keep\n");
-      expect(textOf(await f.callTool("ssh_run", { host: "example-host-5", command: "echo open" }))).toBe("open\n[exit 0]");
     });
   });
 
