@@ -314,7 +314,7 @@ Put `~/.ssh/config` back as in the setup when M7 is done, or keep the `Include` 
 
 ### M8. A home folder the MCP server does not start in
 
-`id-process-home-folder-characters`; `Operator-Guide.md`, "Home folder".
+`id-process-home-folder-characters`, `id-process-home-folder-harness-shows-error`; `Operator-Guide.md`, "Home folder".
 
 ```sh
 mkdir -p '/tmp/home-[x]' '/tmp/home-é'

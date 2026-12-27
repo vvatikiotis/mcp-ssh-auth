@@ -1,7 +1,7 @@
 /**
  * The MCP server that the steps on Credentials and sudo call, and its Hosts: example-host-2 asks for the password of its
  * entry; example-host-5 is key-only; example-host-6 accepts the key of the `Host *` block; example-host-7 asks for root's
- * password. All four are the Docker sshd. The API profile `app` is on example-host-4, the local test sshd. The fake
+ * password; example-host-8 logs in as toor, whose user id is 0. All five are the Docker sshd. The API profile `app` is on example-host-4, the local test sshd. The fake
  * `pass` prints CREDENTIAL for every entry, so each use of it shows which program was run, and how.
  */
 import { join } from "node:path";
@@ -63,13 +63,14 @@ export const startServer = async (world: ProgramsWorld, config: string, options:
   const f = await startFixture({
     config:
       `hosts:\n  example-host-2: { sudo: ${sudo} }\n` +
-      "  example-host-4: { sudo: false }\n  example-host-5: { sudo: true }\n  example-host-6: { sudo: true }\n  example-host-7: { sudo: false }\n" +
+      "  example-host-4: { sudo: false }\n  example-host-5: { sudo: true }\n  example-host-6: { sudo: true }\n  example-host-7: { sudo: false }\n  example-host-8: { sudo: false }\n" +
       `${config}api:\n${apiProfile(api.port)}`,
     sshConfig:
       docker.hostBlock("example-host-2", "example-user") +
       docker.hostBlock("example-host-5", "keyuser", `  IdentityFile ${docker.clientKey}`) +
       docker.hostBlock("example-host-6", "keyuser") +
       docker.hostBlock("example-host-7", "root", "  PubkeyAuthentication no") +
+      docker.hostBlock("example-host-8", "toor") +
       local.hostBlock("example-host-4") +
       `Host *\n  IdentityFile ${docker.clientKey}\n  IdentitiesOnly yes\n`,
     passEntries: [LOGIN_ENTRY, KEY_ONLY_ENTRY, ROOT_ENTRY],
