@@ -24,7 +24,7 @@ import { ALIVE_SOCKET, BUILDING_PREFIX } from "../../src/control-dir.ts";
 import { connectExampleHost4, GUI_PINENTRY, startApiFixture } from "../api-server.ts";
 import { type Fixture, isWaiting, onLocal, startFixture, testClock, textOf } from "../fixture.ts";
 import { startHarnessProcess } from "../harness-process.ts";
-import { type Machine, MAIN, onMachine } from "../main-process.ts";
+import { importing, type Machine, MAIN, onMachine } from "../main-process.ts";
 import { apiProfile, expectFailure, onlyOne, type ProgramsWorld, programsOf, type Tried } from "./example-hosts.ts";
 import { localSshd, testApi } from "./servers.ts";
 
@@ -85,13 +85,11 @@ interface World extends ProgramsWorld {
   refused: ReadonlyArray<Refused>;
 }
 
-const preload = (script: string) => ["--import", `data:text/javascript,${encodeURIComponent(script)}`];
+const NO_UMASK = importing("process.umask(0);");
 
-const NO_UMASK = preload("process.umask(0);");
+const hasPid = (pid: number) => importing(`Object.defineProperty(process, "pid", { value: ${pid} });`);
 
-const hasPid = (pid: number) => preload(`Object.defineProperty(process, "pid", { value: ${pid} });`);
-
-const STOPS_BEFORE_THE_RENAME = preload(`
+const STOPS_BEFORE_THE_RENAME = importing(`
   import fs from "node:fs";
   import { syncBuiltinESMExports } from "node:module";
   fs.rename = () => {

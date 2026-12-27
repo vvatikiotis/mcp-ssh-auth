@@ -531,7 +531,6 @@ describe("Connection lifetime", () => {
       await rm(slowDir, { recursive: true, force: true });
     }
   });
-
 });
 
 describe("vanished Connection", () => {
@@ -748,7 +747,6 @@ describe("a control socket that exists but cannot be checked", () => {
       spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
     }
   });
-
 });
 
 describe("ssh_run", () => {

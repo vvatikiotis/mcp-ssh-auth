@@ -5,7 +5,8 @@
  */
 import { join } from "node:path";
 
-const importing = (script: string): ReadonlyArray<string> => ["--import", `data:text/javascript,${encodeURIComponent(script)}`];
+/** Node arguments that run `script`, a module, before the process's entry point. */
+export const importing = (script: string): ReadonlyArray<string> => ["--import", `data:text/javascript,${encodeURIComponent(script)}`];
 
 const accountHomeIs = (home: string) => `
     import childProcess from "node:child_process";

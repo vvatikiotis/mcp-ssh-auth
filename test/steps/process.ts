@@ -9,6 +9,9 @@
  * The other scenarios run the MCP server in the test's own process, where its file system and its clock can be chosen.
  * There, `EACCES` for a socket or a folder comes from `failing-file-system.ts`, and the local ssh client cannot start
  * because the environment is too long for the OS.
+ *
+ * A secret on disk is searched for in the files that were removed too: the MCP server's file system and the Host's `rm`
+ * keep a copy of each file they remove.
  */
 import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
@@ -18,7 +21,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { Effect, FileSystem, Layer } from "effect";
+import { Cause, Effect, FileSystem, Layer } from "effect";
 import type { TestClock } from "effect/testing";
 import { Given, Then, When } from "quickpickle";
 import { expect, vi } from "vitest";
@@ -33,10 +36,12 @@ import { copyRepo } from "../repo-copy.ts";
 import type { TestSshd } from "../sshd.ts";
 import {
   API_ENTRY,
+  apiProfile,
   connect,
   connected,
   CREDENTIAL,
   expectFailure,
+  mastersIn,
   onlyOne,
   openWithoutCredential,
   type ProgramsWorld,
@@ -50,10 +55,8 @@ import { localSshd, type ScenarioWorld, testApi } from "./servers.ts";
 interface Case {
   readonly name: string;
   readonly machine: Machine;
-  /** `HOME` in the MCP server's environment; undefined: not set. */
   readonly home: string | undefined;
   readonly main: string;
-  /** Node arguments that put a fault in the process. */
   readonly faults: ReadonlyArray<string>;
 }
 
@@ -68,12 +71,10 @@ interface Account {
 
 interface Session extends HarnessProcess {
   readonly account: Account;
-  /** Its own subfolder of the control socket folder. */
   readonly subfolder: string;
 }
 
 interface Checked {
-  /** The other process's subfolder. */
   readonly folder: string;
   readonly clock: TestClock.TestClock;
   readonly starting: Promise<Fixture>;
@@ -99,8 +100,8 @@ interface Faults {
 
 interface World extends ProgramsWorld {
   account: string;
-  /** What the scenario set up for "a harness starts the MCP server"; undefined: nothing out of the ordinary. */
   cases?: ReadonlyArray<Case>;
+  setupProblems: ReadonlyArray<SetupProblem>;
   runs: ReadonlyArray<Run>;
   sessions: ReadonlyArray<Session>;
   local: TestSshd;
@@ -130,6 +131,8 @@ const tempFolder = async (world: ScenarioWorld, prefix: string) => {
 const exists = (path: string) => onLocal((fs) => fs.exists(path));
 
 const processesNaming = (text: string) => spawnSync("pgrep", ["-f", "--", text], { encoding: "utf8" }).stdout;
+
+const controlDirOf = ({ uid }: Machine) => controlDirPath(uid ?? -1);
 
 const newMachine = async (world: ScenarioWorld, accountHome: string): Promise<Machine> => {
   const uid = randomInt(3_000_000_000, 4_000_000_000);
@@ -192,7 +195,13 @@ const runOne = async (world: World, one: Case): Promise<Run> => {
 };
 
 const runEach = (world: World, cases: ReadonlyArray<Case>): Promise<Run[]> =>
-  Effect.runPromise(Effect.forEach(cases, (one) => Effect.promise(() => runOne(world, one)), { concurrency: 4 }));
+  Effect.runPromise(
+    Effect.forEach(
+      cases,
+      (one) => Effect.tryPromise({ try: () => runOne(world, one), catch: (cause) => new Cause.UnknownError(cause, `${one.name}: it could not be run`) }),
+      { concurrency: 4 },
+    ),
+  );
 
 const sameHome = (home: string) => ({ home, accountHome: home });
 
@@ -213,7 +222,7 @@ const expectEachNotStarted = async (runs: ReadonlyArray<Run>) => {
 const NO_USER_ID = /^ssh-secrets-mcp cannot run on (\S+): the operating system gives it no user id, [^\n]*\n$/;
 
 const REFUSED_CHARACTER =
-  /^ssh-secrets-mcp cannot run with the home folder ([^\n]+): its path holds '(.)', [^\n]*, which ssh may expand differently from platform to platform\. [^\n]*\n$/u;
+  /^ssh-secrets-mcp cannot run with the home folder ([^\n]+): its path holds '(.)', ([^\n]*), which ssh may expand differently from platform to platform\. [^\n]*\n$/u;
 
 const HOME_MISMATCH = /^ssh-secrets-mcp cannot run with HOME=([^\n]+): the home folder of the Operator's account is ([^\n]+)\. ssh, [^\n]*\n$/;
 
@@ -264,14 +273,20 @@ Then("only the error that names the operating system is written", async (world: 
   for (const run of world.runs) expect(errorParts(run, NO_USER_ID), run.name).toEqual([run.machine.platform]);
 });
 
-const REFUSED_CHARACTERS = ["*", "?", "[", "\\", "é"];
+const KINDS_OF_CHARACTER: ReadonlyArray<readonly [string, string]> = [
+  ["*", "a glob character"],
+  ["?", "a glob character"],
+  ["[", "a glob character"],
+  ["\\", "a backslash"],
+  ["é", "a character outside ASCII"],
+];
 
 Given(
   "the path of `$HOME`, or of the home folder of the Operator's account, holds `*`, `?`, `[`, a backslash, or a character outside ASCII",
   async (world: World) => {
     const good = await homeWithUnreadConfig(world, "home");
     const cases: Case[] = [];
-    for (const char of REFUSED_CHARACTERS) {
+    for (const [char] of KINDS_OF_CHARACTER) {
       const bad = await homeWithUnreadConfig(world, `ho${char}me`);
       cases.push(
         await caseOf(world, `${char} in both`, sameHome(bad)),
@@ -284,9 +299,11 @@ Given(
 );
 
 const refusedFolder = ({ name, home = "", machine: { accountHome } }: Case) => {
-  const folder = [home, accountHome].find((path) => REFUSED_CHARACTERS.some((char) => path.includes(char)));
-  if (folder === undefined) throw new Error(`${name}: no folder with a refused character`);
-  return [folder, REFUSED_CHARACTERS.find((char) => folder.includes(char))];
+  for (const folder of [home, accountHome]) {
+    const refused = KINDS_OF_CHARACTER.find(([char]) => folder.includes(char));
+    if (refused !== undefined) return [folder, ...refused];
+  }
+  throw new Error(`${name}: no folder with a refused character`);
 };
 
 const expectOnlyCharacterError = async (runs: ReadonlyArray<Run>) => {
@@ -297,7 +314,7 @@ const expectOnlyCharacterError = async (runs: ReadonlyArray<Run>) => {
 Then(
   "it does not start: it writes one error to stderr naming the folder and the character, and exits with a non-zero status, before it reads the config file or opens a Connection",
   async (world: World) => {
-    expect(world.runs).toHaveLength(3 * REFUSED_CHARACTERS.length);
+    expect(world.runs).toHaveLength(3 * KINDS_OF_CHARACTER.length);
     await expectOnlyCharacterError(world.runs);
   },
 );
@@ -370,7 +387,7 @@ const accountWithHosts = async (world: World): Promise<Account> => {
     world,
     "home",
     `hosts:\n  example-host-4: { sudo: false }\n  example-host-9: { sudo: false }\npass_path: ${pass}\ngpg_path: ${gpg}\n` +
-      `api:\n  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: ${API_ENTRY} }\n    deny_paths: []\n`,
+      `api:\n${apiProfile(api.port)}`,
   );
   await onLocal((fs) =>
     Effect.gen(function* () {
@@ -381,7 +398,7 @@ const accountWithHosts = async (world: World): Promise<Account> => {
   );
   const machine = await newMachine(world, home);
   await writeSshConfig(machine, sshConfigOf(local));
-  return { machine, controlDir: controlDirPath(machine.uid ?? -1) };
+  return { machine, controlDir: controlDirOf(machine) };
 };
 
 const sshConfigOf = (local: TestSshd) => local.hostBlock("example-host-4") + local.hostBlock("example-host-9");
@@ -389,7 +406,7 @@ const sshConfigOf = (local: TestSshd) => local.hostBlock("example-host-4") + loc
 const writeSshConfig = ({ accountHome }: Machine, text: string) =>
   onLocal((fs) => fs.writeFileString(join(accountHome, ".ssh", "config"), text));
 
-const subfoldersOf = ({ controlDir }: Account) => onLocal((fs) => fs.readDirectory(controlDir)).catch((): string[] => []);
+const subfoldersOf = async ({ controlDir }: Account) => ((await exists(controlDir)) ? await onLocal((fs) => fs.readDirectory(controlDir)) : []);
 
 const startSession = async (world: World, account: Account, faults: ReadonlyArray<string>): Promise<Session> => {
   const before = await subfoldersOf(account);
@@ -461,10 +478,19 @@ Then("only the error of `id-process-home-folder-characters` is written", (world:
 
 const GOOD_CONFIG = "hosts: {}\n";
 
-const caseWithControlDir = async (world: World, name: string, make: (path: string) => Promise<void>) => {
+interface SetupProblem extends Case {
+  readonly problem: string;
+}
+
+const badConfigCase = async (world: World, name: string, home: string): Promise<SetupProblem> => ({
+  ...(await caseOf(world, name, sameHome(home))),
+  problem: `${configOf(home)}: `,
+});
+
+const caseWithControlDir = async (world: World, name: string, make: (path: string) => Promise<void>): Promise<SetupProblem> => {
   const one = await caseOf(world, name, sameHome(await homeWithConfig(world, "home", GOOD_CONFIG)));
-  await make(controlDirPath(one.machine.uid ?? -1));
-  return one;
+  await make(controlDirOf(one.machine));
+  return { ...one, problem: `Control socket folder ${controlDirOf(one.machine)} is ` };
 };
 
 Given(
@@ -472,23 +498,22 @@ Given(
   async (world: World) => {
     const noConfig = await tempFolder(world, "sst-home-");
     const elsewhere = await tempFolder(world, "sst-elsewhere-");
-    world.cases = [
-      await caseOf(world, "no config file", sameHome(noConfig)),
-      await caseOf(world, "a config file that is not YAML", sameHome(await homeWithConfig(world, "home", "hosts: {"))),
-      await caseOf(world, "a config file with an unknown key", sameHome(await homeWithConfig(world, "home", `${GOOD_CONFIG}pass_stor: /x\n`))),
+    world.setupProblems = [
+      await badConfigCase(world, "no config file", noConfig),
+      await badConfigCase(world, "a config file that is not YAML", await homeWithConfig(world, "home", "hosts: {")),
+      await badConfigCase(world, "a config file with an unknown key", await homeWithConfig(world, "home", `${GOOD_CONFIG}pass_stor: /x\n`)),
       await caseWithControlDir(world, "a control socket folder that is a file", (path) => onLocal((fs) => fs.writeFileString(path, ""))),
       await caseWithControlDir(world, "a control socket folder that is a link", (path) => onLocal((fs) => fs.symlink(elsewhere, path))),
     ];
+    world.cases = world.setupProblems;
   },
 );
 
 Then("it starts, and each tool call fails", async (world: World) => {
   await expectStarted(world.runs);
-  for (const { name, machine, process: { client, callTool } } of world.runs) {
+  for (const [i, { name, problem }] of world.setupProblems.entries()) {
+    const { client, callTool } = onlyOne(world.runs.slice(i, i + 1), `runs with ${name}`).process;
     const { tools } = await client.listTools();
-    const problem = name.includes("control socket folder")
-      ? `Control socket folder ${controlDirPath(machine.uid ?? -1)} is `
-      : `${configOf(machine.accountHome)}: `;
     for (const tool of tools) {
       const result = await callTool(tool.name);
       expect(result.isError, `${name}, ${tool.name}`).toBe(true);
@@ -576,7 +601,7 @@ const linuxInetSockets = (pid: number) =>
     Effect.gen(function* () {
       const folder = `/proc/${pid}/fd`;
       const links = yield* Effect.forEach(yield* fs.readDirectory(folder), (fd) =>
-        fs.readLink(join(folder, fd)).pipe(Effect.orElseSucceed(() => "")),
+        fs.readLink(join(folder, fd)).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(""))),
       );
       const own = links.flatMap((link) => /^socket:\[(\d+)\]$/.exec(link)?.[1] ?? []);
       const found: string[] = [];
@@ -687,7 +712,11 @@ When("the harness exits and the MCP server process ends", async (world: World) =
     await open(world, session, "example-host-9");
     await callApi(session);
     expect(await socketsIn(session, "ctl-"), name).toHaveLength(2);
-    const running = session.callTool("ssh_run", { host: "example-host-9", command: "sleep 20" });
+    const sleep = `sleep 20.${randomInt(1_000_000)}`;
+    world.context.onTestFinished(() => {
+      spawnSync("pkill", ["-f", "--", `^${sleep}$`]);
+    });
+    const running = session.callTool("ssh_run", { host: "example-host-9", command: sleep });
     void running.catch(() => undefined);
     await expect.poll(() => processesNaming(`ControlMaster=no.*${session.subfolder}/`), { timeout: 10_000 }).not.toBe("");
     end(session);
@@ -808,6 +837,7 @@ Then(/^`~\/\.ssh\/config` is never read, so ssh cannot connect to the Host, what
 
 const RETRY_MS = 100;
 const NO_ANSWER_MS = 2_000;
+const START_LIMIT_MS = 20_000;
 
 const listening = (path: string) =>
   new Promise<SocketServer>((resolve) => {
@@ -854,16 +884,18 @@ const startBesideOther = async (world: World, prepare: (folder: string) => Promi
     ended = true;
   });
   world.context.onTestFinished(async () => {
-    await vi.waitFor(async () => {
+    const endStart = async () => {
       await advance(clock, NO_ANSWER_MS);
-      expect(ended).toBe(true);
-    });
-    await (await starting).close();
+      return ended;
+    };
+    await expect.poll(endStart, { timeout: START_LIMIT_MS }).toBe(true);
+    await starting.then((f) => f.close(), () => undefined);
   });
-  return { folder: await other, clock, starting, started: () => ended };
+  const startedFirst = starting.then(() => Promise.reject(new Error("it started without its beforeStart")));
+  return { folder: await Promise.race([other, startedFirst]), clock, starting, started: () => ended };
 };
 
-const untilRetryWaits = ({ clock }: Checked) => expect.poll(() => isWaiting(clock, RETRY_MS), { interval: 5 }).toBe(true);
+const untilRetryWaits = ({ clock }: Checked) => expect.poll(() => isWaiting(clock, RETRY_MS), { interval: 5, timeout: START_LIMIT_MS }).toBe(true);
 
 const expectCountsAsRunning = async ({ folder, starting }: Checked) => {
   expect((await starting).warnings).toEqual([]);
@@ -875,7 +907,7 @@ const expectCountsAsEnded = async ({ folder, starting }: Checked) => {
   expect(await exists(folder)).toBe(false);
 };
 
-const untilStarted = ({ started }: Checked, message: string) => expect.poll(started, { interval: 5, message }).toBe(true);
+const untilStarted = ({ started }: Checked, message: string) => expect.poll(started, { interval: 5, timeout: START_LIMIT_MS, message }).toBe(true);
 
 Given(
   "a process that starts checks the socket in another process's subfolder, to tell a running process from an ended one",
@@ -965,7 +997,7 @@ Given(/^any other result \(no answer in time, another error\)$/, async (world: W
   await untilStarted(anotherError, "after another error");
   const restore = neverConnects(world);
   const noAnswer = await startBesideOther(world, refuseChecks);
-  await expect.poll(() => isWaiting(noAnswer.clock, NO_ANSWER_MS), { interval: 5 }).toBe(true);
+  await expect.poll(() => isWaiting(noAnswer.clock, NO_ANSWER_MS), { interval: 5, timeout: START_LIMIT_MS }).toBe(true);
   await advance(noAnswer.clock, NO_ANSWER_MS - 1);
   expect(noAnswer.started(), "it waits until the time is over").toBe(false);
   await advance(noAnswer.clock, 1);
@@ -1077,7 +1109,7 @@ Then("it writes one line to stderr naming the path and the error code:", (world:
 
 interface Closing {
   readonly name: string;
-  /** Checks of the master's control socket that pass before the MCP server closes the master. */
+  readonly usualResult: RegExp;
   readonly earlierChecks: number;
   readonly prepare: (server: Server) => Promise<unknown>;
   readonly close: (server: Server) => Promise<string>;
@@ -1090,30 +1122,35 @@ const openKeyOnly = (server: Server) => connected(server, "example-host-5");
 const CLOSINGS: ReadonlyArray<Closing> = [
   {
     name: "ssh_close",
+    usualResult: /^Closed the Connection to 'example-host-5'\.$/,
     earlierChecks: 1,
     prepare: openKeyOnly,
     close: async ({ f }) => textOf(await f.callTool("ssh_close", { host: "example-host-5" })),
   },
   {
     name: "a failed ssh_connect",
+    usualResult: /^'example-host-8' logs in as 'toor', whose user id is 0 \(root\)\. Closed the new Connection: /,
     earlierChecks: 1,
     prepare: nothing,
     close: async (server) => textOf(await connect(server, "example-host-8")),
   },
   {
     name: "a failed ssh_connect_root",
+    usualResult: /^'example-host-5' logs in as 'keyuser', whose user id is not 0, so it is not root\. Closed the new Connection: /,
     earlierChecks: 1,
     prepare: nothing,
     close: async ({ f, docker }) => textOf(await f.callTool("ssh_connect_root", { host: "example-host-5", address: docker.address })),
   },
   {
     name: "a sudo leak",
+    usualResult: /^SUDO PASSWORD EXPOSED: /,
     earlierChecks: 1,
     prepare: (server) => connected(server, "example-host-2"),
     close: async ({ f }) => textOf(await f.callTool("ssh_run_sudo", { host: "example-host-2", command: `echo ${CREDENTIAL}` })),
   },
   {
     name: "exit",
+    usualResult: /^$/,
     earlierChecks: 0,
     prepare: openKeyOnly,
     close: async ({ f }) => {
@@ -1123,17 +1160,13 @@ const CLOSINGS: ReadonlyArray<Closing> = [
   },
 ];
 
-const USUAL_RESULTS = [
-  /^Closed the Connection to 'example-host-5'\.$/,
-  /^'example-host-8' logs in as 'toor', whose user id is 0 \(root\)\. Closed the new Connection: /,
-  /^'example-host-5' logs in as 'keyuser', whose user id is not 0, so it is not root\. Closed the new Connection: /,
-  /^SUDO PASSWORD EXPOSED: /,
-  /^$/,
-];
-
 const NO_FAULTS: Faults = { socketUnchecked: false, removeFails: false, clientCannotStart: false };
 
-const mastersIn = (f: Fixture) => processesNaming(`^ssh: ${f.socketDir}/.*\\[mux\\]|ControlMaster=yes.*${f.socketDir}/`);
+const expectNoConnectionOpen = async (f: Fixture, name: string) => {
+  const hosts: unknown = JSON.parse(textOf(await f.callTool("ssh_hosts")));
+  expect(hosts, name).toContainEqual(expect.objectContaining({ connection_open: false }));
+  expect(hosts, name).not.toContainEqual(expect.objectContaining({ connection_open: true }));
+};
 
 const closeEach = async (world: World, faults: Faults): Promise<Omit<Kept, "usualResult">[]> => {
   let checksThatPass = Number.POSITIVE_INFINITY;
@@ -1157,20 +1190,23 @@ const closeEach = async (world: World, faults: Faults): Promise<Omit<Kept, "usua
     spawnSync("pkill", ["-f", "--", f.socketDir]);
   });
   const closed: Omit<Kept, "usualResult">[] = [];
-  for (const { name, earlierChecks, prepare, close } of CLOSINGS) {
+  for (const { name, usualResult, earlierChecks, prepare, close } of CLOSINGS) {
     await prepare(server);
     const before = f.warnings.length;
     checksThatPass = earlierChecks;
     const result = await close(server);
+    expect(result, name).toMatch(usualResult);
     checksThatPass = Number.POSITIVE_INFINITY;
     vi.unstubAllEnvs();
     expect(dirname(closedSocket), name).toBe(f.socketDir);
     closed.push({ name, result, path: closedSocket, lines: f.warnings.slice(before) });
+    if (!faults.removeFails) expect(await exists(closedSocket), `${name}: its control socket`).toBe(false);
+    if (name !== "exit") await expectNoConnectionOpen(f, name);
     if (faults.clientCannotStart) {
-      expect(mastersIn(f), `${name}: no ssh -O exit`).not.toBe("");
+      expect(mastersIn(f), `${name}: no ssh -O exit`).not.toEqual([]);
       spawnSync("pkill", ["-f", "--", f.socketDir]);
     }
-    await expect.poll(() => mastersIn(f), { timeout: 10_000, message: `${name}: masters that got no ssh -O exit` }).toBe("");
+    await expect.poll(() => mastersIn(f), { timeout: 10_000, message: `${name}: masters that got no ssh -O exit` }).toEqual([]);
     closedSocket = "";
   }
   return closed;
@@ -1178,10 +1214,7 @@ const closeEach = async (world: World, faults: Faults): Promise<Omit<Kept, "usua
 
 const closings = async (world: World): Promise<ReadonlyArray<Kept>> => {
   const usual = await closeEach(world, NO_FAULTS);
-  for (const [i, { name, result, lines }] of usual.entries()) {
-    expect(result, name).toMatch(USUAL_RESULTS[i] ?? "");
-    expect(lines, name).toEqual([]);
-  }
+  for (const { name, lines } of usual) expect(lines, name).toEqual([]);
   const faulty = await closeEach(world, world.faults);
   return faulty.map((one, i) => ({ ...one, usualResult: usual[i]?.result ?? "" }));
 };
@@ -1248,15 +1281,19 @@ const CLIENT_ID = "ssh-secrets-mcp";
 const ENCODED_CREDENTIAL = Buffer.from(`${CLIENT_ID}:${CREDENTIAL}`).toString("base64");
 const SECRETS = [CREDENTIAL, ENCODED_CREDENTIAL, ACCESS_TOKEN];
 
-/** Node's `FileSystem`, which keeps a copy in `folder` of every file it removes: a file that existed for a moment is searched too. */
-const keepingRemoved = (folder: string): Layer.Layer<FileSystem.FileSystem> => {
+const keepingRemoved = (folder: string, notKept: string[]): Layer.Layer<FileSystem.FileSystem> => {
   let removed = 0;
+  const keep = (fs: FileSystem.FileSystem, path: string) =>
+    Effect.gen(function* () {
+      if (!(yield* fs.exists(path)) || (yield* fs.stat(path)).type === "Socket") return;
+      yield* fs.copy(path, join(folder, String(++removed)));
+    }).pipe(Effect.catch(({ message }) => Effect.sync(() => notKept.push(message))));
   return Layer.effect(
     FileSystem.FileSystem,
     Effect.map(FileSystem.FileSystem, (fs) =>
       FileSystem.FileSystem.of({
         ...fs,
-        remove: (path, options) => fs.copy(path, join(folder, String(++removed))).pipe(Effect.ignore, Effect.andThen(fs.remove(path, options))),
+        remove: (path, options) => Effect.andThen(keep(fs, path), fs.remove(path, options)),
       }),
     ),
   ).pipe(Layer.provide(NodeFileSystem.layer));
@@ -1294,6 +1331,19 @@ const hostFilesHolding = (docker: DockerSshd, secrets: ReadonlyArray<string>) =>
   docker.exec(
     `grep -rlFs --devices=skip --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev ${secrets.map((secret) => `-e '${secret}'`).join(" ")} / || true`,
   );
+
+const expectSearchesFind = async (docker: DockerSshd, folders: ReadonlyArray<string>, passStore: string) => {
+  for (const secret of SECRETS) {
+    const written = folders.map((folder) => join(folder, "search-check"));
+    const onHost = `${KEPT_ON_HOST}/search-check`;
+    for (const path of written) await onLocal((fs) => fs.writeFileString(path, `before ${secret} after`));
+    docker.exec(`printf 'before %s after' '${secret}' > ${onHost}`);
+    expect(await filesHolding(folders, SECRETS, passStore)).toEqual(written);
+    expect(hostFilesHolding(docker, SECRETS).trim()).toBe(onHost);
+    for (const path of written) await onLocal((fs) => fs.remove(path));
+    docker.exec(`/usr/bin/rm.real ${onHost}`);
+  }
+};
 
 const useEachSecret = async (server: Server) => {
   const { f, docker, api } = server;
@@ -1338,7 +1388,8 @@ Given("the MCP server runs", async (world: World) => {
   const removed = await tempFolder(world, "sst-removed-");
   const temporary = await ownTemporaryFolder(world);
   const { port } = await testApi();
-  const server = await startServer(world, "", { fileSystem: keepingRemoved(removed), config: configWithEachAuth(port, pass, gpg) });
+  const notKept: string[] = [];
+  const server = await startServer(world, "", { fileSystem: keepingRemoved(removed, notKept), config: configWithEachAuth(port, pass, gpg) });
   const { f, docker, api } = server;
   api.respond = (request, response) => {
     if (request.url !== "/token") return response.end("ok");
@@ -1349,10 +1400,10 @@ Given("the MCP server runs", async (world: World) => {
   await useEachSecret(server);
   expect((await onLocal((fs) => fs.readDirectory(removed, { recursive: true }))).filter((name) => name.endsWith("askpass.sh"))).toHaveLength(1);
   expect(docker.exec(`ls ${KEPT_ON_HOST}`), "files removed on the Host").not.toBe("");
-  world.secretsOnDisk = {
-    locally: await filesHolding([f.dir, temporary, removed], SECRETS, f.passStore),
-    onHost: hostFilesHolding(docker, SECRETS),
-  };
+  expect(notKept, "removed files with no copy").toEqual([]);
+  const folders = [f.dir, temporary, removed];
+  world.secretsOnDisk = { locally: await filesHolding(folders, SECRETS, f.passStore), onHost: hostFilesHolding(docker, SECRETS) };
+  await expectSearchesFind(docker, folders, f.passStore);
 });
 
 Then("no Credential and no Access token is ever written to disk, locally or on a Host", (world: World) => {

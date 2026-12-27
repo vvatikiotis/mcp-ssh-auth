@@ -77,7 +77,6 @@ describe("the subfolder of one MCP server process", () => {
     expect((await stat(join(dir.subfolder, ALIVE_SOCKET))).isSocket()).toBe(true);
     expect(warnings).toEqual([`ssh-secrets-mcp: could not list ${gone}: EACCES`]);
   });
-
 });
 
 describe("processes that start at the same time", () => {

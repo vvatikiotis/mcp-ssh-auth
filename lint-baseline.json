@@ -132,11 +132,6 @@
   "test/stdio-server.ts": {
     "typescript(consistent-type-assertions)": 1
   },
-  "test/stdio.test.ts": {
-    "effecttsgo(global-timers)": 1,
-    "effecttsgo(node-builtin-import)": 1,
-    "typescript(consistent-type-assertions)": 2
-  },
   "test/tools.test.ts": {
     "effecttsgo(node-builtin-import)": 1,
     "typescript(consistent-type-assertions)": 16,

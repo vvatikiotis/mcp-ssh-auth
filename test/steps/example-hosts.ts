@@ -1,9 +1,11 @@
 /**
  * The MCP server that the steps on Credentials and sudo call, and its Hosts: example-host-2 asks for the password of its
  * entry; example-host-5 is key-only; example-host-6 accepts the key of the `Host *` block; example-host-7 asks for root's
- * password; example-host-8 logs in as toor, whose user id is 0. All five are the Docker sshd. The API profile `app` is on example-host-4, the local test sshd. The fake
- * `pass` prints CREDENTIAL for every entry, so each use of it shows which program was run, and how.
+ * password; example-host-8 logs in as toor, whose user id is 0. All five are the Docker sshd. The API profile `app` is on
+ * example-host-4, the local test sshd. The fake `pass` prints CREDENTIAL for every entry, so each use of it shows which
+ * program was run, and how.
  */
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { expect } from "vitest";
@@ -142,3 +144,9 @@ export const tryAfterStoreChange = async (server: Server, change: () => Promise<
   await server.f.callTool("ssh_close", { host: "example-host-2" });
   return [...sudo, { name: "ssh_connect", result: await connect(server, "example-host-2") }];
 };
+
+/** The process ids of the masters whose control sockets are in the MCP server's subfolder. */
+export const mastersIn = ({ socketDir }: Fixture) =>
+  spawnSync("pgrep", ["-f", `^ssh: ${socketDir}/.*\\[mux\\]|ControlMaster=yes.*${socketDir}/`], { encoding: "utf8" })
+    .stdout.split("\n")
+    .filter(Boolean);
