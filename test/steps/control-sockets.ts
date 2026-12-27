@@ -2,8 +2,8 @@
  * Step definitions of `features/control-sockets.feature`.
  *
  * Never the Operator's own control socket folder, which may hold the sockets of a running MCP server:
- * - Processes of `src/main.ts` run as an OS user with a uid that no account has: `process.getuid` gives it, and `lstat`
- *   gives it as the owner of every file. So they choose the default folder of that uid, which the steps remove.
+ * - Processes of `src/main.ts` run on a machine of their own (`onMachine`), as an OS user with a uid that no account has.
+ *   So they choose the default folder of that uid, which the steps remove.
  * - Every other MCP server gets a control socket folder in a temporary folder.
  *
  * A half-built subfolder is a real one: a process of `test/stdio-server.ts` stops where it would rename it into place.
@@ -16,8 +16,6 @@ import { createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Effect, FileSystem, Layer, Option } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { Given, Then, When } from "quickpickle";
@@ -25,13 +23,13 @@ import { expect, vi } from "vitest";
 import { ALIVE_SOCKET, BUILDING_PREFIX } from "../../src/control-dir.ts";
 import { connectExampleHost4, GUI_PINENTRY, startApiFixture } from "../api-server.ts";
 import { type Fixture, isWaiting, onLocal, startFixture, testClock, textOf } from "../fixture.ts";
-import { ACCOUNT_HOME_IS_HOME, MAIN } from "../main-process.ts";
+import { startHarnessProcess } from "../harness-process.ts";
+import { type Machine, MAIN, onMachine } from "../main-process.ts";
 import { apiProfile, expectFailure, onlyOne, type ProgramsWorld, programsOf, type Tried } from "./example-hosts.ts";
 import { localSshd, testApi } from "./servers.ts";
 
 interface Account {
-  readonly uid: number;
-  readonly home: string;
+  readonly machine: Machine;
   readonly folder: string;
 }
 
@@ -89,20 +87,6 @@ interface World extends ProgramsWorld {
 
 const preload = (script: string) => ["--import", `data:text/javascript,${encodeURIComponent(script)}`];
 
-const runsAsUid = (uid: number) =>
-  preload(`
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    process.getuid = () => ${uid};
-    const { lstat } = fs;
-    fs.lstat = (path, options, done) =>
-      lstat(path, options, (error, info) => {
-        if (info !== undefined) info.uid = typeof info.uid === "bigint" ? ${uid}n : ${uid};
-        done(error, info);
-      });
-    syncBuiltinESMExports();
-  `);
-
 const NO_UMASK = preload("process.umask(0);");
 
 const hasPid = (pid: number) => preload(`Object.defineProperty(process, "pid", { value: ${pid} });`);
@@ -157,32 +141,22 @@ const accountOf = async (world: World): Promise<Account> => {
     ".config/ssh-secrets-mcp/config.yaml",
     `hosts:\n  example-host-4: { sudo: false }\npass_path: ${pass}\napi:\n${apiProfile(api.port)}`,
   );
-  return { uid, home, folder };
+  return { machine: { accountHome: home, uid, platform: process.platform, sshRuns: join(home, "ssh-runs") }, folder };
 };
 
-const startProcess = async (world: World, { uid, home, folder }: Account, nodeArgs: ReadonlyArray<string>): Promise<Process> => {
+const startProcess = async (world: World, { machine, folder }: Account, nodeArgs: ReadonlyArray<string>): Promise<Process> => {
   const before = (await exists(folder)) ? await list(folder) : [];
-  const args = [...ACCOUNT_HOME_IS_HOME, ...runsAsUid(uid), ...NO_UMASK, ...nodeArgs, MAIN];
-  const transport = new StdioClientTransport({ command: process.execPath, args, env: { HOME: home } });
-  const client = new Client({ name: "test", version: "0" });
-  const closed = new Promise<void>((resolve) => {
-    client.onclose = resolve;
-  });
-  await client.connect(transport);
-  world.context.onTestFinished(() => client.close());
-  const { pid } = transport;
-  if (pid === null) throw new Error("the MCP server process has no process ID");
+  const server = startHarnessProcess([...onMachine(machine), ...NO_UMASK, ...nodeArgs, MAIN], { HOME: machine.accountHome });
+  world.context.onTestFinished(server.stop);
+  expect(await server.started, server.output.stderr).toBe(true);
   expect(await exists(folder), `${folder} is there`).toBe(true);
   const name = onlyOne((await list(folder)).filter((entry) => !before.includes(entry)), "new subfolders");
   return {
     subfolder: join(folder, name),
-    call: async (tool, toolArgs) => {
-      const { content } = await client.callTool({ name: tool, arguments: toolArgs });
-      return JSON.stringify(content);
-    },
+    call: async (tool, args) => textOf(await server.callTool(tool, args)),
     kill: async () => {
-      process.kill(pid, "SIGKILL");
-      await closed;
+      server.signal("SIGKILL");
+      await server.ended;
     },
   };
 };
