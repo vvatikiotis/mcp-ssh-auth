@@ -7,20 +7,14 @@ import { createInterface } from "node:readline";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { ALIVE_SOCKET, controlDirPath } from "../src/control-dir.ts";
 import type { McpServerOptions } from "../src/server.ts";
+import { ACCOUNT_HOME_IS_HOME, MAIN } from "./main-process.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
-const main = join(import.meta.dirname, "..", "src", "main.ts");
 const testServer = join(import.meta.dirname, "stdio-server.ts");
 const closeFailsServer = join(import.meta.dirname, "stdio-server-close-fails.ts");
 
 let home: string;
 const children: ChildProcessWithoutNullStreams[] = [];
-
-/** Node arguments that make the account's home folder (from the passwd entry, through `userInfo`) the folder in HOME. */
-const accountHomeIsHome = [
-  "--import",
-  'data:text/javascript,import os from "node:os"; import { syncBuiltinESMExports } from "node:module"; const { userInfo } = os; os.userInfo = (options) => ({ ...userInfo(options), homedir: process.env.HOME }); syncBuiltinESMExports();',
-];
 
 /**
  * Start the MCP server the way a harness does, with HOME, and the account's home folder it must match, pointing at a
@@ -29,7 +23,7 @@ const accountHomeIsHome = [
 async function startProcess(config: string) {
   await mkdir(join(home, ".config", "ssh-secrets-mcp"), { recursive: true });
   await writeFile(join(home, ".config", "ssh-secrets-mcp", "config.yaml"), config);
-  return spawnServer([...accountHomeIsHome, main], { ...process.env, HOME: home });
+  return spawnServer([...ACCOUNT_HOME_IS_HOME, MAIN], { ...process.env, HOME: home });
 }
 
 /** Run an MCP server process with these arguments, and initialize an MCP session with it over stdio. */
@@ -197,7 +191,7 @@ describe("a home folder the MCP server does not start in", () => {
   const runWithHome = async (home: string, nodeArgs: ReadonlyArray<string>) => {
     const controlDir = controlDirPath(process.getuid?.() ?? -1);
     const before = new Set(await readdir(controlDir).catch(() => []));
-    const proc = spawn(process.execPath, [...nodeArgs, main], { env: { ...process.env, HOME: home }, stdio: "pipe" });
+    const proc = spawn(process.execPath, [...nodeArgs, MAIN], { env: { ...process.env, HOME: home }, stdio: "pipe" });
     children.push(proc);
     let stdout = "";
     let stderr = "";

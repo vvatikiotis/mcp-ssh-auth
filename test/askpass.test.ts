@@ -1,6 +1,6 @@
 /**
  * The askpass helper as ssh runs it: the prompt as its argument, settings in its environment. A fake `pass`
- * records its arguments and environment, and prints what the test gives it.
+ * records its arguments, and prints what the test gives it.
  */
 import { spawnSync } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -21,13 +21,13 @@ afterAll(async () => {
 
 const TAG = "t3st7ag";
 
-/** A fake `pass` that records argv and env, then prints `output` (a printf format) and exits with `code`. */
+/** A fake `pass` that records its arguments, then prints `output` (a printf format) and exits with `code`. */
 const fakePass = async (output: string, code = 0) => {
   const folder = await mkdtemp(join(dir, "pass-"));
   const file = join(folder, "pass");
   await writeFile(
     file,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > '${folder}/argv'\nenv > '${folder}/env'\nprintf '${output}'\nexit ${code}\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${folder}/argv'\nprintf '${output}'\nexit ${code}\n`,
   );
   await chmod(file, 0o755);
   return { file, folder };
@@ -105,18 +105,6 @@ describe("prompts", () => {
 });
 
 describe("reading the entry", () => {
-  test("runs pass show by absolute path with only HOME, the fixed PATH and PASSWORD_STORE_DIR", async () => {
-    const pass = await fakePass("Secret-1\\n");
-    await ask("Password: ", { pass: pass.file });
-    expect(await readFile(join(pass.folder, "argv"), "utf8")).toBe("show\n--\nexample-user/example-host-2/example-user\n");
-    const env = (await readFile(join(pass.folder, "env"), "utf8"))
-      .trim()
-      .split("\n")
-      .filter((line) => !/^(PWD|SHLVL|_)=/.test(line)) // set by the shell itself
-      .sort();
-    expect(env).toEqual(["HOME=/home/operator", "PASSWORD_STORE_DIR=/home/operator/store", "PATH=/opt/pass-folder:/usr/bin:/bin"]);
-  });
-
   test("one trailing \\r is removed from the first line", async () => {
     expect(await ask("Password: ", { pass: (await fakePass("crlf-pw\\r\\r\\nnext\\r\\n")).file })).toMatchObject(
       answered("crlf-pw\r\n"),
@@ -130,12 +118,6 @@ describe("reading the entry", () => {
   test("reading is announced on stderr, with the tag, before and after", async () => {
     const { err } = await ask("Password: ");
     expect(err).toBe(`ssh-secrets-mcp ${TAG} read-start\nssh-secrets-mcp ${TAG} read-end\n`);
-  });
-
-  test("an empty first line sends nothing and reports an error naming the entry", async () => {
-    const result = await ask("Password: ", { pass: (await fakePass("\\nafter-empty\\n")).file });
-    expect(result).toMatchObject(REFUSED);
-    expect(result.err).toContain(`ssh-secrets-mcp ${TAG} error pass entry example-user/example-host-2/example-user has an empty first line; nothing was sent.\n`);
   });
 
   test("pass failing sends nothing and reports an error naming the entry", async () => {

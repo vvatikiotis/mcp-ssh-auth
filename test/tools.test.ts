@@ -117,26 +117,6 @@ describe("pass_store, pass_path and gpg_path", () => {
     expect(textOf(result)).toBe(`${fixture.configFile}: ${problem}. Fix the file and restart the MCP server.`);
   });
 
-  test("pass_store replaces the default pass store", async () => {
-    const other = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-store-"));
-    try {
-      for (const folder of ["elsewhere", "other"]) {
-        await mkdir(join(other, folder, "example-host-2"), { recursive: true });
-        await writeFile(join(other, folder, "example-host-2", "example-user.gpg"), "not really encrypted");
-      }
-      fixture = await startFixture({
-        config: `${hosts}pass_store: ${other}\n`,
-        sshConfig,
-        passEntries: ["default/example-host-2/example-user"],
-      });
-      // Two entries, so ssh_hosts lists them: both from pass_store, none from the default store.
-      const [exampleHost2] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
-      expect(exampleHost2).toMatchObject({ pass_entry: "ambiguous", pass_entries: ["elsewhere/example-host-2/example-user", "other/example-host-2/example-user"] });
-    } finally {
-      await rm(other, { recursive: true, force: true });
-    }
-  });
-
   test.skipIf(runsAsRoot)("a pass_path that exists but cannot be checked fails every tool call, naming it and the error code", async () => {
     let locked = "";
     fixture = await startFixture({

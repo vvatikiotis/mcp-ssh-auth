@@ -6,7 +6,7 @@ import { join } from "node:path";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { Effect, FileSystem, Layer } from "effect";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
-import { elapse, type Fixture, isWaiting, startFixture, testClock, textOf } from "./fixture.ts";
+import { elapse, type Fixture, isWaiting, onLocal, startFixture, testClock, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 let sshd: TestSshd;
@@ -22,14 +22,6 @@ afterEach(async () => {
   await fixture?.close();
   fixture = undefined;
 });
-
-/** Run `use` with the local machine's file system. */
-const onLocal = <A, E>(use: (fs: FileSystem.FileSystem) => Effect.Effect<A, E>) =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      return yield* use(yield* FileSystem.FileSystem);
-    }).pipe(Effect.provide(NodeFileSystem.layer)),
-  );
 
 /** Node's `FileSystem`, except that listing a `pass` store never ends, as on a network drive that does not answer. */
 const hangingPassStore = (onList: () => void) =>

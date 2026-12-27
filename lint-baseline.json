@@ -109,10 +109,7 @@
     "effecttsgo(node-builtin-import)": 1
   },
   "test/password-login.test.ts": {
-    "effecttsgo(global-date)": 8,
-    "effecttsgo(global-timers)": 1,
-    "effecttsgo(node-builtin-import)": 2,
-    "typescript(no-non-null-assertion)": 2
+    "effecttsgo(node-builtin-import)": 2
   },
   "test/pi-approvals.test.ts": {
     "typescript(consistent-type-assertions)": 1,
@@ -146,7 +143,7 @@
   },
   "test/tools.test.ts": {
     "effecttsgo(node-builtin-import)": 1,
-    "typescript(consistent-type-assertions)": 17,
+    "typescript(consistent-type-assertions)": 16,
     "typescript(no-non-null-assertion)": 6,
     "typescript(no-unsafe-assignment)": 3
   },

@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { type Clock, Effect, type FileSystem, type Layer } from "effect";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import { type Clock, Effect, FileSystem, type Layer } from "effect";
 import type { SecureRandom } from "effect/crypto";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
@@ -32,8 +33,6 @@ export interface FixtureOptions {
   readonly gpgAgentConf?: string;
   /** The folders searched for `pass` and `gpg`, instead of the real ones. */
   readonly searchFolders?: ReadonlyArray<string>;
-  /** How long reading a pass entry may take, instead of 60 s. */
-  readonly readTimeoutMs?: number;
   /** The working directory of the MCP server; default: a folder `work` in the fixture's folder. */
   readonly workDir?: (dir: string) => string;
   /** How long one file transfer may take, instead of 120 s. */
@@ -71,6 +70,17 @@ export interface Fixture {
   readonly close: () => Promise<void>;
 }
 
+/** Run `use` with the local machine's file system. */
+export const onLocal = <A, E>(use: (fs: FileSystem.FileSystem) => Effect.Effect<A, E>): Promise<A> =>
+  Effect.runPromise(Effect.flatMap(FileSystem.FileSystem, use).pipe(Effect.provide(NodeFileSystem.layer)));
+
+/** Add an entry to the `pass` store `store`. Unreadable: a Host's entry is found by name, never by reading or decrypting it. */
+export const addPassEntry = async (store: string, entry: string) => {
+  const file = join(store, `${entry}.gpg`);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, "not really encrypted", { mode: 0o000 });
+};
+
 /** An MCP server in this process, with its config file, ssh config and `pass` store in a temporary folder. */
 export async function startFixture(options: FixtureOptions): Promise<Fixture> {
   // In /tmp, not tmpdir(), and a short name: a Unix socket path holds at most 103 bytes on macOS (107 on Linux), and
@@ -84,12 +94,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
   if (options.config !== null) await writeFile(configFile, options.config);
   await writeFile(sshConfigFile, options.sshConfig ?? "");
   await mkdir(passStore, { recursive: true });
-  for (const entry of options.passEntries ?? []) {
-    const file = join(passStore, `${entry}.gpg`);
-    await mkdir(dirname(file), { recursive: true });
-    // Unreadable: ssh_hosts must find entries by name, never by reading or decrypting them.
-    await writeFile(file, "not really encrypted", { mode: 0o000 });
-  }
+  for (const entry of options.passEntries ?? []) await addPassEntry(passStore, entry);
 
   const home = options.home ?? join(dir, "home");
   await mkdir(join(home, ".gnupg"), { recursive: true, mode: 0o700 });
@@ -109,7 +114,6 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     localUser: userInfo().username,
     ...(options.idleTimeout === undefined ? {} : { idleTimeout: options.idleTimeout }),
     ...(options.searchFolders === undefined ? {} : { searchFolders: options.searchFolders }),
-    ...(options.readTimeoutMs === undefined ? {} : { readTimeoutMs: options.readTimeoutMs }),
     workingDir: workDir,
     ...(options.transferTimeoutMs === undefined ? {} : { transferTimeoutMs: options.transferTimeoutMs }),
     ...(options.apiTimeoutMs === undefined ? {} : { apiTimeoutMs: options.apiTimeoutMs }),

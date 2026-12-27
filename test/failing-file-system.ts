@@ -7,10 +7,10 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { Effect, FileSystem, Layer, PlatformError } from "effect";
 
 /** The operations a test can make fail. */
-export type FailingMethod = "access" | "lstat" | "readDirectoryEntries" | "remove";
+export type FailingMethod = "access" | "lstat" | "readDirectory" | "readDirectoryEntries" | "remove";
 
-/** The error codes a test can give, with the `PlatformError` reason Node's `FileSystem` gives each. */
-const REASONS = { EACCES: "PermissionDenied", EPERM: "PermissionDenied", EBUSY: "Busy", ENOENT: "NotFound" } as const;
+/** The error codes a test can give, or an error that has none, with the `PlatformError` reason Node's `FileSystem` gives each. */
+const REASONS = { "no error code": "Unknown", EACCES: "PermissionDenied", EPERM: "PermissionDenied", EBUSY: "Busy", ENOENT: "NotFound" } as const;
 export type FailingCode = keyof typeof REASONS;
 
 /** The `PlatformError` Node's `FileSystem` fails with when the system call `syscall` on `path` fails with `code`. */
@@ -21,7 +21,7 @@ const failure = (method: FailingMethod, syscall: string, path: string, code: Fai
     method,
     pathOrDescriptor: path,
     syscall,
-    cause: Object.assign(new Error(`${code}: ${syscall} '${path}'`), { code, syscall, path }),
+    cause: Object.assign(new Error(`${code}: ${syscall} '${path}'`), { ...(code === "no error code" ? {} : { code }), syscall, path }),
   });
 
 /**
@@ -43,6 +43,7 @@ export const failingFileSystem = (
         ...fs,
         access: (path, options) => fails("access", "access", path, fs.access(path, options)),
         lstat: (path) => fails("lstat", "lstat", path, fs.lstat(path)),
+        readDirectory: (path, options) => fails("readDirectory", "scandir", path, fs.readDirectory(path, options)),
         readDirectoryEntries: (path) => fails("readDirectoryEntries", "scandir", path, fs.readDirectoryEntries(path)),
         remove: (path, options) => fails("remove", "rm", path, fs.remove(path, options)),
       });
