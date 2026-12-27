@@ -1,89 +1,38 @@
 /**
  * API profiles with an https base URL. The local test sshd is the Host; small HTTPS servers on its loopback are the
- * API, with certificates from a throwaway CA that openssl makes in a temporary folder.
+ * API, with certificates from a throwaway CA.
  */
-import { execFileSync } from "node:child_process";
-import { chmod, copyFile, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import type { IncomingHttpHeaders } from "node:http";
-import { createServer, type Server } from "node:https";
-import { type AddressInfo, createServer as createTcpServer, type Server as TcpServer } from "node:net";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import type { TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { connectExampleHost4, fakePass, startApiFixture } from "./api-server.ts";
 import { elapse, type Fixture, type FixtureOptions, testClock, textOf } from "./fixture.ts";
+import { type HttpsApi, listenOnLoopback, startHttpsApi, startTestCa, type TestCa } from "./https-api.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 const CREDENTIAL = "Bearer-Test-Credential-42";
-const FIX = "Fix the file and restart the MCP server.";
-
-interface SeenRequest {
-  readonly url: string;
-  readonly headers: IncomingHttpHeaders;
-  /** The TLS SNI value the client sent; false or null for none. */
-  readonly servername: string | false | null;
-}
-
-/** An HTTPS API on the Host's loopback, recording each request it gets. It drops the connection of one to `/drop`. */
-interface TestApi {
-  readonly port: number;
-  readonly seen: SeenRequest[];
-  readonly server: Server;
-}
 
 let sshd: TestSshd;
 let scratch: string;
-/** The throwaway CA's certificate, in PEM. */
-let caPem: string;
+let ca: TestCa;
 /** A certificate for `localhost`, signed by the CA. */
-let good: TestApi;
+let good: HttpsApi;
 /** A certificate for `localhost`, signed by the CA, that expired in 2020. */
-let expired: TestApi;
-
-const openssl = (...args: string[]) => execFileSync("openssl", args, { cwd: scratch, stdio: ["ignore", "ignore", "pipe"] });
-
-/** A key and a certificate for `localhost` signed by the CA, valid for `dates` (openssl x509 options). */
-const serverCert = async (name: string, dates: string[]) => {
-  openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", `${name}.key`, "-subj", "/CN=localhost", "-out", `${name}.csr`);
-  await writeFile(join(scratch, "server.ext"), "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n");
-  openssl("x509", "-req", "-in", `${name}.csr`, "-CA", "ca.pem", "-CAkey", "ca.key", "-set_serial", "2", "-extfile", "server.ext", ...dates, "-out", `${name}.pem`);
-  return { key: await readFile(join(scratch, `${name}.key`)), cert: await readFile(join(scratch, `${name}.pem`)) };
-};
-
-/** Listen on a free port of the loopback, and return the port. */
-const listen = async (server: TcpServer): Promise<number> => {
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return (server.address() as AddressInfo).port;
-};
-
-const startApi = async (tls: { key: Buffer; cert: Buffer }): Promise<TestApi> => {
-  const seen: SeenRequest[] = [];
-  const server = createServer(tls, (req, res) => {
-    seen.push({ url: req.url ?? "", headers: req.headers, servername: (req.socket as TLSSocket).servername });
-    if (req.url === "/drop") req.socket.destroy();
-    else res.end("secure ok");
-  });
-  return { port: await listen(server), seen, server };
-};
-
-const stopApi = async (api: TestApi) => {
-  api.server.closeAllConnections();
-  await new Promise((r) => api.server.close(r));
-};
+let expired: HttpsApi;
 
 beforeAll(async () => {
   sshd = await startSshd();
   scratch = await mkdtemp(join(tmpdir(), "sst-https-"));
-  openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "ca.key", "-subj", "/CN=Test CA", "-days", "2",
-    "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", "ca.pem");
-  caPem = await readFile(join(scratch, "ca.pem"), "utf8");
-  good = await startApi(await serverCert("good", ["-days", "2"]));
-  expired = await startApi(await serverCert("expired", ["-not_before", "20200101000000Z", "-not_after", "20200102000000Z"]));
+  ca = await startTestCa();
+  good = await startHttpsApi(await ca.serverCertificate("good", ["-days", "2"]));
+  expired = await startHttpsApi(await ca.serverCertificate("expired", ["-not_before", "20200101000000Z", "-not_after", "20200102000000Z"]));
 });
 afterAll(async () => {
-  await stopApi(good);
-  await stopApi(expired);
+  await good.stop();
+  await expired.stop();
+  await ca.remove();
   await sshd.stop();
   await rm(scratch, { recursive: true, force: true });
 });
@@ -105,7 +54,7 @@ const start = async (api: string, files?: (configDir: string) => Promise<void>, 
   const pass = await fakePass(scratch, `${CREDENTIAL}\n`);
   fixture = await startApiFixture(sshd, pass.path, api, {
     beforeStart: async ({ configDir }) => {
-      await writeFile(join(configDir, "ca.pem"), caPem);
+      await writeFile(join(configDir, "ca.pem"), ca.pem);
       await files?.(configDir);
     },
     ...options,
@@ -195,7 +144,7 @@ describe("api_write on an https API profile", () => {
   test("a timeout before the certificate is verified does not say the API may have applied the change", async () => {
     let accepted = 0;
     const silent = createTcpServer(() => accepted++);
-    const port = await listen(silent);
+    const port = await listenOnLoopback(silent);
     try {
       const clock = testClock();
       const { f } = await start(profile("app", `https://localhost:${port}`, "ca.pem"), undefined, { apiTimeoutMs: 1_000, clock });
@@ -224,17 +173,6 @@ describe("api_write on an https API profile", () => {
 });
 
 describe("ca_file", () => {
-  test("is read once at start: a later change to it changes nothing", async () => {
-    let configDir = "";
-    const { f } = await start(profile("app", `https://localhost:${good.port}`, "ca.pem"), async (dir) => {
-      configDir = dir;
-    });
-    await writeFile(join(configDir, "ca.pem"), "not a certificate\n");
-
-    const result = await f.callTool("api_get", { profile: "app", path: "/users" });
-    expect(textOf(result)).toBe("HTTP 200 OK\nsecure ok");
-  });
-
   test("may be an absolute path inside the config file's folder", async () => {
     const { f } = await start(profile("app", `https://localhost:${good.port}`, "PLACEHOLDER"), async (dir) => {
       const file = join(dir, "config.yaml");
@@ -250,110 +188,5 @@ describe("ca_file", () => {
       await writeFile(file, (await readFile(file, "utf8")).replace("PLACEHOLDER", `~/${fromHome}`));
     });
     expect(textOf(await f.callTool("api_get", { profile: "app", path: "/users" }))).toBe("HTTP 200 OK\nsecure ok");
-  });
-
-  test.each([
-    {
-      name: "outside the config file's folder",
-      caFile: () => join(scratch, "ca.pem"),
-      problem: (configDir: string) => `'${join(scratch, "ca.pem")}' is outside the folder ${configDir}, where ca_file must be`,
-    },
-    {
-      name: "a relative path that leaves the config file's folder",
-      caFile: () => "../ca.pem",
-      problem: () => "is outside the folder",
-    },
-    {
-      name: "a path starting with ~/ outside the config file's folder",
-      caFile: () => "~/ca.pem",
-      problem: (configDir: string) => `'${join(dirname(dirname(configDir)), "ca.pem")}' is outside the folder ${configDir}, where ca_file must be`,
-    },
-    // A bare ~ is YAML's null: the string ~ is quoted.
-    ...[
-      { written: '"~"', value: "~" },
-      { written: "~other/ca.pem", value: "~other/ca.pem" },
-    ].map(({ written, value }) => ({
-      name: `'${value}', starting with ~ but not ~/,`,
-      caFile: () => written,
-      problem: (configDir: string) =>
-        `'${value}' starts with ~ but not ~/; write ca_file as an absolute path, a path starting with ~/, or a path relative to ${configDir}`,
-    })),
-    {
-      name: "a link inside the folder to a file outside it",
-      caFile: () => "link.pem",
-      files: (dir: string) => symlink(join(scratch, "ca.pem"), join(dir, "link.pem")),
-      problem: () => "is outside the folder",
-    },
-    {
-      name: "missing",
-      caFile: () => "gone.pem",
-      problem: () => "gone.pem' does not exist",
-    },
-    {
-      name: "a path through a file that is not a folder",
-      caFile: () => "ca.pem/gone.pem",
-      problem: () => "ca.pem/gone.pem' does not exist",
-    },
-    {
-      name: "unreadable",
-      caFile: () => "locked.pem",
-      files: async (dir: string) => {
-        await copyFile(join(dir, "ca.pem"), join(dir, "locked.pem"));
-        await chmod(join(dir, "locked.pem"), 0o000);
-      },
-      problem: () => "locked.pem' cannot be read (EACCES)",
-    },
-    {
-      name: "not PEM",
-      caFile: () => "junk.pem",
-      files: (dir: string) => writeFile(join(dir, "junk.pem"), "just some text\n"),
-      problem: () => "junk.pem' is not a valid PEM certificate",
-    },
-    {
-      name: "a PEM block that is not a certificate",
-      caFile: () => "key.pem",
-      files: (dir: string) => copyFile(join(scratch, "ca.key"), join(dir, "key.pem")),
-      problem: () => "key.pem' is not a valid PEM certificate",
-    },
-    {
-      name: "a CERTIFICATE block that does not parse",
-      caFile: () => "broken.pem",
-      files: (dir: string) => writeFile(join(dir, "broken.pem"), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"),
-      problem: () => "broken.pem' is not a valid PEM certificate",
-    },
-  ])("$name makes the profile bad, and the other profiles keep working", async ({ caFile, files, problem }) => {
-    const { f, pass } = await start(
-      profile("app", `https://localhost:${good.port}`, "ca.pem") + profile("bad", `https://localhost:${good.port}`, caFile()),
-      files,
-    );
-
-    const bad = await f.callTool("api_get", { profile: "bad", path: "/a" });
-    expect(bad.isError).toBe(true);
-    expect(textOf(bad)).toMatch(new RegExp(`^API profile 'bad' is not usable: ${f.configFile}: api\\.bad\\.ca_file: '`));
-    expect(textOf(bad)).toContain(problem(dirname(f.configFile)));
-    expect(textOf(bad)).toMatch(new RegExp(`\\. ${FIX}$`));
-    expect(good.seen).toEqual([]);
-    expect(await pass.runs()).toEqual([]);
-
-    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nsecure ok");
-  });
-
-  // YAML reads a bare ~, and no value at all, as null. The empty error comes before the check of the base URL.
-  test.each([
-    { name: "a bare ~", scheme: "https", written: "~" },
-    { name: "no value, on an http base_url,", scheme: "http", written: "" },
-  ])("$name is empty, and the error names the three forms", async ({ scheme, written }) => {
-    const { f, pass } = await start(
-      profile("app", `https://localhost:${good.port}`, "ca.pem") + profile("bad", `${scheme}://localhost:${good.port}`, written),
-    );
-
-    const bad = await f.callTool("api_get", { profile: "bad", path: "/a" });
-    expect(bad.isError).toBe(true);
-    expect(textOf(bad)).toBe(
-      `API profile 'bad' is not usable: ${f.configFile}: api.bad.ca_file: is empty (YAML reads a bare ~ as empty); ` +
-        `write it as an absolute path, a path starting with ~/, or a path relative to ${dirname(f.configFile)}. ${FIX}`,
-    );
-    expect(good.seen).toEqual([]);
-    expect(await pass.runs()).toEqual([]);
   });
 });

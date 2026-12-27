@@ -49,6 +49,7 @@ import {
   type Server,
   startServer,
   startWithOwnPrograms,
+  temporaryFolder,
 } from "./example-hosts.ts";
 import { localSshd, type ScenarioWorld, testApi } from "./servers.ts";
 
@@ -122,12 +123,6 @@ type DocString = { toString: () => string };
 
 const EXAMPLE_HOME = "/Users/example-user";
 
-const tempFolder = async (world: ScenarioWorld, prefix: string) => {
-  const folder = await onLocal((fs) => Effect.flatMap(fs.makeTempDirectory({ prefix }), fs.realPath));
-  world.context.onTestFinished(() => onLocal((fs) => fs.remove(folder, { recursive: true, force: true })));
-  return folder;
-};
-
 const exists = (path: string) => onLocal((fs) => fs.exists(path));
 
 const processesNaming = (text: string) => spawnSync("pgrep", ["-f", "--", text], { encoding: "utf8" }).stdout;
@@ -141,7 +136,7 @@ const newMachine = async (world: ScenarioWorld, accountHome: string): Promise<Ma
     spawnSync("pkill", ["-f", "--", controlDir]);
     await onLocal((fs) => fs.remove(controlDir, { recursive: true, force: true }));
   });
-  return { accountHome, uid, platform: process.platform, sshRuns: join(await tempFolder(world, "sst-ssh-runs-"), "runs") };
+  return { accountHome, uid, platform: process.platform, sshRuns: join(await temporaryFolder(world, "sst-ssh-runs-"), "runs") };
 };
 
 const start = (world: ScenarioWorld, { machine, home, main, faults }: Omit<Case, "name">): HarnessProcess => {
@@ -154,7 +149,7 @@ const start = (world: ScenarioWorld, { machine, home, main, faults }: Omit<Case,
 const configOf = (home: string) => join(home, ".config", "ssh-secrets-mcp", "config.yaml");
 
 const homeWithConfig = async (world: ScenarioWorld, name: string, config: string) => {
-  const home = join(await tempFolder(world, "sst-home-"), name);
+  const home = join(await temporaryFolder(world, "sst-home-"), name);
   await onLocal((fs) =>
     Effect.gen(function* () {
       yield* fs.makeDirectory(dirname(configOf(home)), { recursive: true });
@@ -496,8 +491,8 @@ const caseWithControlDir = async (world: World, name: string, make: (path: strin
 Given(
   /^a problem in the Operator's setup other than these three \(a bad config file, an unusable control socket folder\)$/,
   async (world: World) => {
-    const noConfig = await tempFolder(world, "sst-home-");
-    const elsewhere = await tempFolder(world, "sst-elsewhere-");
+    const noConfig = await temporaryFolder(world, "sst-home-");
+    const elsewhere = await temporaryFolder(world, "sst-elsewhere-");
     world.setupProblems = [
       await badConfigCase(world, "no config file", noConfig),
       await badConfigCase(world, "a config file that is not YAML", await homeWithConfig(world, "home", "hosts: {")),
@@ -555,7 +550,7 @@ Then("it never lists the tool with arguments it has not checked", (world: World)
 });
 
 const brokenInstall = async (world: World, breakHelper: (helper: string) => Promise<void>) => {
-  const repo = await copyRepo(join(await tempFolder(world, "sst-install-"), "repo"));
+  const repo = await copyRepo(join(await temporaryFolder(world, "sst-install-"), "repo"));
   await breakHelper(join(repo, "src", "askpass.sh"));
   return join(repo, "src", "main.ts");
 };
@@ -1015,7 +1010,7 @@ Then("the subfolder counts as running and is left alone", async (world: World) =
 });
 
 const ownTemporaryFolder = async (world: World) => {
-  const folder = await tempFolder(world, "sst-tmp-");
+  const folder = await temporaryFolder(world, "sst-tmp-");
   vi.stubEnv("TMPDIR", folder);
   world.context.onTestFinished(() => {
     vi.unstubAllEnvs();
@@ -1385,7 +1380,7 @@ const configWithEachAuth = (port: number, pass: string, gpg: string) => {
 Given("the MCP server runs", async (world: World) => {
   const programs = await programsOf(world);
   const [pass, gpg] = [await programs.add("own-pass", "pass"), await programs.add("own-gpg", "gpg")];
-  const removed = await tempFolder(world, "sst-removed-");
+  const removed = await temporaryFolder(world, "sst-removed-");
   const temporary = await ownTemporaryFolder(world);
   const { port } = await testApi();
   const notKept: string[] = [];

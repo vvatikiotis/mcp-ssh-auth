@@ -25,15 +25,16 @@ import { connectExampleHost4, GUI_PINENTRY, startApiFixture } from "../api-serve
 import { type Fixture, isWaiting, onLocal, startFixture, testClock, textOf } from "../fixture.ts";
 import { startHarnessProcess } from "../harness-process.ts";
 import { importing, type Machine, MAIN, onMachine } from "../main-process.ts";
-import { apiProfile, expectFailure, onlyOne, type ProgramsWorld, programsOf, type Tried } from "./example-hosts.ts";
+import { apiProfile, callEveryTool, expectFailure, onlyOne, type ProgramsWorld, programsOf, temporaryFolder, type Tried } from "./example-hosts.ts";
 import { localSshd, testApi } from "./servers.ts";
 
-interface Account {
+/** An Operator's account: a machine with a home folder that has a setup, and the default control socket folder of its uid. */
+export interface Account {
   readonly machine: Machine;
   readonly folder: string;
 }
 
-interface Process {
+export interface Process {
   readonly subfolder: string;
   readonly call: (name: string, args: Record<string, unknown>) => Promise<string>;
   readonly kill: () => Promise<void>;
@@ -118,7 +119,8 @@ const answers = (socket: string) =>
 const LOWEST_10_DIGIT_UID = 4_000_000_000;
 const UID_LIMIT = 4_294_967_295;
 
-const accountOf = async (world: World): Promise<Account> => {
+/** A new account, with example-host-4 (the local test sshd) and the API profile `app`. */
+export const accountOf = async (world: ProgramsWorld): Promise<Account> => {
   const uid = randomInt(LOWEST_10_DIGIT_UID, UID_LIMIT);
   const folder = `/tmp/ssh-secrets-mcp-${uid}`;
   expect(await exists(folder)).toBe(false);
@@ -127,8 +129,7 @@ const accountOf = async (world: World): Promise<Account> => {
   const programs = await programsOf(world);
   const [pass, sshd, api] = [await programs.add("own-pass", "pass"), await localSshd(), await testApi()];
   api.reset();
-  const home = await onLocal((fs) => fs.makeTempDirectory({ prefix: "sst-home-" }));
-  world.context.onTestFinished(() => onLocal((fs) => fs.remove(home, { recursive: true, force: true })));
+  const home = await temporaryFolder(world, "sst-home-");
   const write = (path: string, text: string) =>
     onLocal((fs) =>
       Effect.andThen(fs.makeDirectory(dirname(join(home, path)), { recursive: true, mode: 0o700 }), fs.writeFileString(join(home, path), text)),
@@ -142,7 +143,8 @@ const accountOf = async (world: World): Promise<Account> => {
   return { machine: { accountHome: home, uid, platform: process.platform, sshRuns: join(home, "ssh-runs") }, folder };
 };
 
-const startProcess = async (world: World, { machine, folder }: Account, nodeArgs: ReadonlyArray<string>): Promise<Process> => {
+/** Start `src/main.ts` as a harness does, on the account. */
+export const startProcess = async (world: ProgramsWorld, { machine, folder }: Account, nodeArgs: ReadonlyArray<string>): Promise<Process> => {
   const before = (await exists(folder)) ? await list(folder) : [];
   const server = startHarnessProcess([...onMachine(machine), ...NO_UMASK, ...nodeArgs, MAIN], { HOME: machine.accountHome });
   world.context.onTestFinished(server.stop);
@@ -239,13 +241,6 @@ const NOT_OWNED: ReadonlyArray<NotOwned> = [
   { name: "a file", make: (fs, folder) => fs.writeFileString(folder, "a file, not a folder") },
   { name: "a folder of another user", ofAnotherUser: true, make: (fs, folder) => fs.makeDirectory(folder, { mode: 0o755 }) },
 ];
-
-const callEveryTool = async (f: Fixture): Promise<Tried[]> => {
-  const { tools } = await f.client.listTools();
-  const tried: Tried[] = [];
-  for (const { name } of tools) tried.push({ name, result: await f.callTool(name) });
-  return tried;
-};
 
 const startOn = async (world: World, { name, ofAnotherUser, make }: NotOwned): Promise<Refused> => {
   let before: ReadonlyArray<string> = [];

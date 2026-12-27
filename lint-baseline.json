@@ -44,8 +44,7 @@
     "typescript(consistent-type-assertions)": 1
   },
   "test/api-https.test.ts": {
-    "effecttsgo(node-builtin-import)": 1,
-    "typescript(consistent-type-assertions)": 2
+    "effecttsgo(node-builtin-import)": 1
   },
   "test/api-server.ts": {
     "effecttsgo(node-builtin-import)": 1,
@@ -134,9 +133,8 @@
   },
   "test/tools.test.ts": {
     "effecttsgo(node-builtin-import)": 1,
-    "typescript(consistent-type-assertions)": 16,
-    "typescript(no-non-null-assertion)": 6,
-    "typescript(no-unsafe-assignment)": 3
+    "typescript(consistent-type-assertions)": 7,
+    "typescript(no-unsafe-assignment)": 1
   },
   "test/transfer-sudo.test.ts": {
     "effecttsgo(global-timers)": 1,

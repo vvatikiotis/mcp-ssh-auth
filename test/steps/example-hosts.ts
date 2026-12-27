@@ -8,6 +8,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { Effect, Schema } from "effect";
 import { expect } from "vitest";
 import { connectExampleHost4, GUI_PINENTRY, type TestApi } from "../api-server.ts";
 import { type DockerSshd, PWUSER_PASSWORD } from "../docker-sshd.ts";
@@ -47,6 +48,13 @@ export interface ServerOptions extends Partial<FixtureOptions> {
   /** The Allowlist's `sudo` of example-host-2, instead of true. */
   readonly sudoOnExampleHost2?: boolean;
 }
+
+/** A new temporary folder, removed after the scenario. */
+export const temporaryFolder = async (world: ScenarioWorld, prefix: string) => {
+  const folder = await onLocal((fs) => Effect.flatMap(fs.makeTempDirectory({ prefix }), fs.realPath));
+  world.context.onTestFinished(() => onLocal((fs) => fs.remove(folder, { recursive: true, force: true })));
+  return folder;
+};
 
 export const programsOf = async (world: ProgramsWorld): Promise<FakePrograms> => {
   if (world.programs !== undefined) return world.programs;
@@ -150,3 +158,20 @@ export const mastersIn = ({ socketDir }: Fixture) =>
   spawnSync("pgrep", ["-f", `^ssh: ${socketDir}/.*\\[mux\\]|ControlMaster=yes.*${socketDir}/`], { encoding: "utf8" })
     .stdout.split("\n")
     .filter(Boolean);
+
+/** Call every tool that the MCP server lists, without arguments. */
+export const callEveryTool = async (f: Fixture): Promise<Tried[]> => {
+  const { tools } = await f.client.listTools();
+  const tried: Tried[] = [];
+  for (const { name } of tools) tried.push({ name, result: await f.callTool(name) });
+  return tried;
+};
+
+const decodeHosts = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))));
+
+/** The entries that `ssh_hosts` lists. */
+export const listHosts = async (f: Fixture) => {
+  const result = await f.callTool("ssh_hosts");
+  expect(result.isError ?? false, textOf(result)).toBe(false);
+  return decodeHosts(textOf(result));
+};
