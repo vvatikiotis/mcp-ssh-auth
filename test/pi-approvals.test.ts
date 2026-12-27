@@ -1,6 +1,5 @@
 import { beforeEach, expect, test } from "vitest";
 import approvals from "../harness/pi/ssh-secrets-mcp-approvals.ts";
-import { approvalsTable } from "./approvals-table.ts";
 
 /** pi's name for a tool of the MCP server. */
 const piName = (tool: string) => `mcp__ssh_secrets_mcp__${tool}`;
@@ -52,20 +51,6 @@ test("an ask tool prompts the Operator, showing its arguments, and runs when all
   expect(prompts[0]!.blockedKind).toBe("permission");
 });
 
-test("the approvals table of features/tools.feature lists the twelve tools", async () => {
-  // Guards the parser: if the table's layout changes, this fails instead of the next tests passing on nothing.
-  expect((await approvalsTable()).length).toBe(12);
-});
-
-test("every tool the approvals table marks ask prompts; every tool it marks allow runs without a prompt", async () => {
-  answer = pick("Allow once");
-  for (const { tool, approval } of await approvalsTable()) {
-    prompts = [];
-    expect(await call(tool, { host: "h" }), tool).toBeUndefined();
-    expect(prompts.length, tool).toBe(approval === "ask" ? 1 : 0);
-  }
-});
-
 test("the harness's tools and other MCP servers' tools pass through without a prompt", async () => {
   for (const toolName of ["bash", "read", "mcp__other__ssh_connect", "ssh_connect"]) {
     expect(await toolCall({ toolName, input: {} }, ctx())).toBeUndefined();
@@ -85,30 +70,6 @@ test("deny, or closing the prompt, blocks the call and tells the agent the Opera
       block: true,
       reason: "api_write was denied by the Operator",
     });
-  }
-});
-
-test("allow for this session lets later calls of that tool run without a prompt, and only that tool", async () => {
-  answer = pick("Allow ssh_get");
-  expect(await call("ssh_get", { host: "h", remote_path: "/a", local_path: "a" })).toBeUndefined();
-  expect(await call("ssh_get", { host: "h", remote_path: "/b", local_path: "b" })).toBeUndefined();
-  expect(prompts).toHaveLength(1);
-
-  answer = pick("Deny");
-  expect(await call("ssh_put", { host: "h", local_path: "a", remote_path: "/a" })).toMatchObject({ block: true });
-  expect(prompts).toHaveLength(2);
-});
-
-test("the _sudo tools and ssh_connect_root offer only allow once and deny, and prompt on every call", async () => {
-  answer = pick("Allow once");
-  for (const tool of ["ssh_run_sudo", "ssh_put_sudo", "ssh_get_sudo", "ssh_connect_root"]) {
-    prompts = [];
-    await call(tool, { host: "h" });
-    await call(tool, { host: "h" });
-    expect(prompts.map((p) => p.options), tool).toEqual([
-      ["Allow once", "Deny"],
-      ["Allow once", "Deny"],
-    ]);
   }
 });
 

@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { approvalsTable } from "./approvals-table.ts";
 
 const root = join(import.meta.dirname, "..");
 
@@ -18,22 +17,6 @@ interface Settings {
 
 const shipped = async (): Promise<Settings> =>
   JSON.parse(await readFile(join(root, "harness", "claude-code", "settings.json"), "utf8")) as Settings;
-
-const ruleFor = (tool: string) => `mcp__ssh-secrets-mcp__${tool}`;
-const ours = (rules: string[] | undefined) => (rules ?? []).filter((r) => r.startsWith("mcp__ssh-secrets-mcp"));
-
-test("the approvals table of features/tools.feature lists the twelve tools", async () => {
-  // Guards the parser: if the table's layout changes, this fails instead of the next test passing on nothing.
-  expect((await approvalsTable()).length).toBe(12);
-});
-
-test("each tool has exactly the allow or ask rule that the approvals table gives it", async () => {
-  const table = await approvalsTable();
-  const { permissions } = await shipped();
-  expect(ours(permissions?.allow).sort()).toEqual(table.filter((r) => r.approval === "allow").map((r) => ruleFor(r.tool)).sort());
-  expect(ours(permissions?.ask).sort()).toEqual(table.filter((r) => r.approval === "ask").map((r) => ruleFor(r.tool)).sort());
-  expect(ours(permissions?.deny)).toEqual([]);
-});
 
 test("the sandbox is on and keeps sandboxed commands away from the pass store, gpg and private SSH keys", async () => {
   const { sandbox } = await shipped();

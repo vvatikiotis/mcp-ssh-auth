@@ -39,6 +39,7 @@ import {
   tryAfterStoreChange,
   trySudoTools,
 } from "./example-hosts.ts";
+import type { ScenarioWorld } from "./servers.ts";
 
 interface Leak extends Tried {
   readonly nextSshRun: string;
@@ -88,7 +89,8 @@ const start = async (world: World, options: ServerOptions): Promise<Server> => {
 const replaceShellFile = (docker: DockerSshd, firstLines: string) =>
   docker.exec(`{ printf '%s\n' ${shQuote(firstLines)}; cat ${BASHRC}.orig; } > ${BASHRC}`);
 
-const addToShellFile = (world: World, docker: DockerSshd, firstLines: string) => {
+/** Put `firstLines` before the Login user's ~/.bashrc on example-host-2, until the scenario ends. */
+export const addToShellFile = (world: ScenarioWorld, docker: DockerSshd, firstLines: string) => {
   docker.exec(`cp -p ${BASHRC} ${BASHRC}.orig`);
   world.context.onTestFinished(() => {
     docker.exec(`mv ${BASHRC}.orig ${BASHRC}`);

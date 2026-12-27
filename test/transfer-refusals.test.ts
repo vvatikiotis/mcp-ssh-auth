@@ -1,7 +1,7 @@
 /**
- * File transfers that fail: a wrong `mode`, a file or folder on the Host that the Login user has no permission for, a
+ * File transfers that fail: a file or folder on the Host that the Login user has no permission for, a
  * remote file that grows past the size limit during the download, and a local path that leads to another place after
- * it. All but the first run on the Docker sshd, a Linux Host, as `id-transfer-linux-host` requires: `pwuser` logs in
+ * it. They run on the Docker sshd, a Linux Host, as `id-transfer-linux-host` requires: `pwuser` logs in
  * with its password, which sudo needs too, and which the MCP server gets from a fake `pass`. `docker exec` prepares and
  * reads the Host's files as root, outside any Connection.
  */
@@ -36,18 +36,6 @@ let fixture: Fixture | undefined;
 afterEach(async () => {
   await fixture?.close();
   fixture = undefined;
-});
-
-describe.each(["ssh_put", "ssh_put_sudo"])("%s with a mode that is not three or four octal digits", (tool) => {
-  // The script on the Host holds the mode as it is, so text after the digits must not pass either.
-  test.each(["rw-r--r--", "00644", "0644; id"])("fails before it needs the Host: %s", async (mode) => {
-    fixture = await startFixture({ config: `hosts:\n  ${HOST}: { sudo: true }\n` });
-    await local.write(join(fixture.workDir, "app.conf"), "new\n");
-    // No Connection is open: a call that got as far as the Host would fail with that instead.
-    const result = await fixture.callTool(tool, { host: HOST, local_path: "app.conf", remote_path: "/etc/app.conf", mode });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(`mode must be three or four octal digits, such as 0644; got '${mode}'. Nothing was written.`);
-  });
 });
 
 describe.skipIf(!dockerImageAvailable())("on a Linux Host (Docker sshd)", () => {

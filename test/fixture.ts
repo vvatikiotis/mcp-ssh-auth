@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, ClientCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { type Clock, Effect, FileSystem, type Layer } from "effect";
 import type { SecureRandom } from "effect/crypto";
@@ -47,6 +47,8 @@ export interface FixtureOptions {
   readonly secureRandom?: Layer.Layer<SecureRandom.SecureRandom>;
   /** The clock the MCP server's time limits and expiries read, instead of Effect's own. */
   readonly clock?: Clock.Clock;
+  /** What the client, which stands in for the harness, says it can do; default: nothing. */
+  readonly clientCapabilities?: ClientCapabilities;
 }
 
 export interface Fixture {
@@ -129,7 +131,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
   const socketDir = subfolders.length === 1 ? join(controlDir, subfolders[0]!) : controlDir;
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
-  const client = new Client({ name: "test", version: "0" });
+  const client = new Client({ name: "test", version: "0" }, { capabilities: options.clientCapabilities ?? {} });
   await client.connect(clientTransport);
 
   return {

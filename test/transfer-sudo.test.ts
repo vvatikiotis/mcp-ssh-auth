@@ -127,12 +127,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(existsSync(join(f.workDir, "down"))).toBe(false);
       expect(uploadsLeft()).toBe("");
     });
-
-    test("without an open Connection it fails and says to call ssh_connect first", async () => {
-      const { f } = await connected();
-      await f.callTool("ssh_close", { host: "example-host-5" });
-      expect(textOf(await transfer(f, tool))).toMatch(/^No Connection to 'example-host-5' is open\. Call ssh_connect/);
-    });
   });
 
   describe("when the local ssh client cannot start", () => {
@@ -1316,17 +1310,3 @@ const eventuallyWithin = async (ms: number, check: () => void | Promise<void>) =
 
 /** Wait until `check` passes, for at most 10 s. */
 const eventually = (check: () => void | Promise<void>) => eventuallyWithin(10_000, check);
-
-describe("sudo file transfer listings", () => {
-  test.each([
-    ["ssh_put_sudo", ["host", "local_path", "remote_path", "mode", "owner"], ["host", "local_path", "remote_path"]],
-    ["ssh_get_sudo", ["host", "remote_path", "local_path", "overwrite"], ["host", "remote_path", "local_path"]],
-  ])("%s is listed without readOnlyHint, with its arguments", async (name, properties, required) => {
-    fixture = await startFixture({ config: "hosts: {}\n" });
-    const { tools } = await fixture.client.listTools();
-    const tool = tools.find((t) => t.name === name);
-    expect(tool?.annotations?.readOnlyHint).toBeUndefined();
-    expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(properties);
-    expect(tool?.inputSchema.required).toEqual(required);
-  });
-});

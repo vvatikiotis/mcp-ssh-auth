@@ -53,6 +53,8 @@ export const apiProfile = (port: number) =>
 export interface ServerOptions extends Partial<FixtureOptions> {
   /** The Allowlist's `sudo` of example-host-2, instead of true. */
   readonly sudoOnExampleHost2?: boolean;
+  /** More API profiles after `app`, given the port of the test API. */
+  readonly moreProfiles?: (port: number) => string;
 }
 
 export const exists = (path: string) => onLocal((fs) => fs.exists(path));
@@ -77,12 +79,12 @@ export const startServer = async (world: ProgramsWorld, config: string, options:
   const docker = await dockerSshd(world);
   const [local, api] = await Promise.all([localSshd(), testApi()]);
   api.reset();
-  const { sudoOnExampleHost2: sudo = true, ...fixtureOptions } = options;
+  const { sudoOnExampleHost2: sudo = true, moreProfiles = () => "", ...fixtureOptions } = options;
   const f = await startFixture({
     config:
       `hosts:\n  example-host-2: { sudo: ${sudo} }\n` +
       "  example-host-4: { sudo: false }\n  example-host-5: { sudo: true }\n  example-host-6: { sudo: true }\n  example-host-7: { sudo: false }\n  example-host-8: { sudo: false }\n" +
-      `${config}api:\n${apiProfile(api.port)}`,
+      `${config}api:\n${apiProfile(api.port)}${moreProfiles(api.port)}`,
     sshConfig:
       docker.hostBlock("example-host-2", "example-user") +
       docker.hostBlock("example-host-5", "keyuser", `  IdentityFile ${docker.clientKey}`) +

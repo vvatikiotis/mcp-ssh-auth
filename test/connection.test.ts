@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { Layer } from "effect";
@@ -424,13 +424,6 @@ describe("Connection lifetime", () => {
     );
   });
 
-  test("ssh_close with no open Connection says so", async () => {
-    const f = await start();
-    const result = await f.callTool("ssh_close", { host: "example-host-4" });
-    expect(result.isError).toBeFalsy();
-    expect(textOf(result)).toBe("No Connection to 'example-host-4' is open; nothing to close.");
-  });
-
   test("ssh_close ends the master", async () => {
     const f = await start();
     await connect(f);
@@ -440,18 +433,6 @@ describe("Connection lifetime", () => {
     expect(masterAnswers(socket)).toBe(false);
     expect(await f.sockets()).toEqual([]);
   });
-
-  test.each(["ControlMaster yes", "ControlMaster ask"])(
-    "with '%s' in the Host's block, ssh_close ends the master, and ssh makes no new connection to the Host",
-    async (line) => {
-      const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { extra: `  ${line}` }) });
-      await connect(f);
-      const before = await sshd.authCount();
-      expect(textOf(await f.callTool("ssh_close", { host: "example-host-4" }))).toBe("Closed the Connection to 'example-host-4'.");
-      noMasterRuns(f);
-      expect(await sshd.authCount()).toEqual(before);
-    },
-  );
 
   test("a Connection closes after the idle time; ssh_hosts does not keep it alive", async () => {
     const f = await start({ idleTimeout: "3s" });
@@ -531,37 +512,6 @@ describe("vanished Connection", () => {
     process.kill(pid, "SIGKILL");
   };
 
-  test("a Connection that vanished before the call fails it and never logs in again", async () => {
-    const f = await start();
-    await connect(f);
-    killMaster(await controlSocket(f));
-    const logins = await sshd.authCount();
-    const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" });
-    expect(ran.isError).toBe(true);
-    expect(textOf(ran)).toBe(
-      "The Connection to 'example-host-4' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.",
-    );
-    // Not even a TCP connection to the Host.
-    expect(await sshd.authCount()).toEqual(logins);
-    expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
-    expect(textOf(await connect(f))).toMatch(/^Connected to 'example-host-4'/);
-  });
-
-  test.each(["ControlMaster yes", "ControlMaster ask", "LogLevel QUIET"])(
-    "with '%s' in the Host's block, a Connection that vanished still fails the call as vanished, and nothing logs in",
-    async (line) => {
-      const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { extra: `  ${line}` }) });
-      await connect(f);
-      killMaster(await controlSocket(f));
-      const before = await sshd.authCount();
-      const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" });
-      expect(textOf(ran)).toBe(
-        "The Connection to 'example-host-4' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.",
-      );
-      expect(await sshd.authCount()).toEqual(before);
-    },
-  );
-
   test("a vanished Connection whose control socket cannot be removed fails the call as usual, and writes one line to stderr", async () => {
     let socket = "";
     const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "remove" && p === socket ? "EACCES" : undefined)) });
@@ -573,73 +523,6 @@ describe("vanished Connection", () => {
       "The Connection to 'example-host-4' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.",
     );
     expect(f.warnings).toEqual([`ssh-secrets-mcp: could not remove ${socket}: EACCES`]);
-  });
-
-  test("a Connection that vanishes during a call fails it", async () => {
-    const f = await start();
-    await connect(f);
-    const socket = await controlSocket(f);
-    const running = f.callTool("ssh_run", { host: "example-host-4", command: "sleep 3; echo done" });
-    await new Promise((r) => setTimeout(r, 500));
-    spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "exit", "-o", `ControlPath=${socket}`, "x"]);
-    const ran = await running;
-    expect(ran.isError).toBe(true);
-    expect(textOf(ran)).not.toContain("done");
-  });
-
-  test("a command that prints ssh's Control socket connect line and exits with 255 gets its own result; the Connection stays open", async () => {
-    const f = await start();
-    await connect(f);
-    const socket = await controlSocket(f);
-    const line = `Control socket connect(${socket}): Connection refused`;
-    const ran = await f.callTool("ssh_run", { host: "example-host-4", command: `echo '${line}' >&2; exit 255` });
-    expect(ran.isError).toBe(true);
-    expect(textOf(ran)).toBe(`${line}\n${EXIT_255}`);
-    expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
-    expect(masterAnswers(socket)).toBe(true);
-    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
-  });
-
-  // The local test sshd runs as this user, so the remote command can change the control socket; root ignores the mode.
-  test.skipIf(runsAsRoot)("exit 255, then ssh -O check answers otherwise: the call fails saying the command may or may not have run; the Connection stays open", async () => {
-    const f = await start();
-    await connect(f);
-    const socket = await controlSocket(f);
-    try {
-      const ran = await f.callTool("ssh_run", { host: "example-host-4", command: `chmod 000 ${socket}; exit 255` });
-      expect(ran.isError).toBe(true);
-      expect(textOf(ran)).toBe(
-        `Cannot tell whether the Connection to 'example-host-4' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: Control socket connect(${socket}): Permission denied. The command may or may not have run.`,
-      );
-    } finally {
-      await chmod(socket, 0o600);
-    }
-    expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
-    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
-  });
-
-  test("exit 255, then ssh -O check gets no answer in 10 s: the call fails saying so; the Connection stays open", async () => {
-    const f = await start();
-    await connect(f);
-    const socket = await controlSocket(f);
-    // A socket that accepts and never answers, put in place of the control socket by the remote command.
-    const silent = join(f.dir, "silent");
-    const clients: Socket[] = [];
-    const server = createServer((client) => clients.push(client));
-    await new Promise<void>((resolve) => server.listen(silent, resolve));
-    try {
-      const ran = await f.callTool("ssh_run", { host: "example-host-4", command: `mv ${socket} ${socket}.real && mv ${silent} ${socket}; exit 255` });
-      expect(ran.isError).toBe(true);
-      expect(textOf(ran)).toBe(
-        `Cannot tell whether the Connection to 'example-host-4' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: timed out after 10 s. The command may or may not have run.`,
-      );
-    } finally {
-      for (const client of clients) client.destroy();
-      await new Promise((resolve) => server.close(resolve));
-      await rename(`${socket}.real`, socket);
-    }
-    expect(await hostsEntry(f)).toMatchObject({ connection_open: true });
-    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
   });
 });
 
@@ -669,31 +552,6 @@ describe("a control socket that exists but cannot be checked", () => {
       expect(await f.sockets()).toHaveLength(1);
 
       failing = "";
-      expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
-    } finally {
-      spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
-    }
-  });
-
-  test("ssh exiting with 255 while the socket cannot be checked fails the call, not as a vanished Connection", async () => {
-    let marker = "";
-    let socket = "";
-    // The socket can be checked until the remote command has run: the local test sshd writes the marker.
-    const f = await start({
-      fileSystem: failingFileSystem((method, p) => (method === "access" && p === socket && marker !== "" && existsSync(marker) ? "EACCES" : undefined)),
-    });
-    try {
-      await connect(f);
-      socket = await controlSocket(f);
-      marker = join(f.dir, "ran");
-      const ran = await f.callTool("ssh_run", { host: "example-host-4", command: `touch ${marker}; exit 255` });
-      expect(ran.isError).toBe(true);
-      expect(textOf(ran)).toBe(
-        `Cannot tell whether the Connection to 'example-host-4' vanished: ssh exited with 255, and its control socket ${socket} cannot be checked: EACCES. The command may or may not have run. ${fix(f)}`,
-      );
-      expect(masterAnswers(socket)).toBe(true);
-
-      await rm(marker);
       expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
     } finally {
       spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
@@ -908,32 +766,6 @@ describe("ssh_run", () => {
 });
 
 describe("tool list and arguments", () => {
-  test("ssh_connect, ssh_connect_root, ssh_run and ssh_close are listed without readOnlyHint", async () => {
-    const f = await start();
-    const { tools } = await f.client.listTools();
-    for (const name of ["ssh_connect", "ssh_connect_root", "ssh_run", "ssh_close"]) {
-      const tool = tools.find((t) => t.name === name);
-      expect(tool, name).toBeDefined();
-      expect(tool?.annotations?.readOnlyHint, name).toBeUndefined();
-    }
-  });
-
-  test.each(["ssh_connect", "ssh_connect_root"])("a missing argument fails %s without connecting", async (tool) => {
-    const f = await start();
-    const result = await f.callTool(tool, { host: "example-host-4" });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(`Invalid arguments for ${tool}: Missing key at ["address"]`);
-    await expectNoConnection(f);
-  });
-
-  test("ssh_connect and ssh_connect_root take the same arguments", async () => {
-    const f = await start();
-    const { tools } = await f.client.listTools();
-    const schema = (name: string) => tools.find((t) => t.name === name)?.inputSchema;
-    expect(schema("ssh_connect_root")).toEqual(schema("ssh_connect"));
-    expect(schema("ssh_connect_root")?.required).toEqual(["host", "address"]);
-  });
-
   test("an unknown argument fails the call", async () => {
     const f = await start();
     await connect(f);

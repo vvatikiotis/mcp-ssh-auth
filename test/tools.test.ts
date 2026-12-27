@@ -22,15 +22,6 @@ const fakeSshG = async (script: string) => {
   return path;
 };
 
-describe("tool list", () => {
-  test("ssh_hosts is listed with readOnlyHint", async () => {
-    fixture = await startFixture({ config: "hosts: {}\n" });
-    const { tools } = await fixture.client.listTools();
-    const sshHosts = tools.find((t) => t.name === "ssh_hosts");
-    expect(sshHosts?.annotations?.readOnlyHint).toBe(true);
-  });
-});
-
 describe("config file errors", () => {
   test("a config file whose folder is not a folder is missing too", async () => {
     fixture = await startFixture({

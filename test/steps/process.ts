@@ -118,7 +118,8 @@ interface World extends ProgramsWorld {
   written: ReadonlyArray<Written>;
   kept: ReadonlyArray<Kept>;
   faults: Faults;
-  secretsOnDisk: { readonly locally: ReadonlyArray<string>; readonly onHost: string };
+  server: Server;
+  removedFiles: { readonly temporary: string; readonly kept: string; readonly notKept: ReadonlyArray<string> };
 }
 
 const EXAMPLE_HOME = "/Users/example-user";
@@ -1367,7 +1368,7 @@ const configWithEachAuth = (port: number, pass: string, gpg: string) => {
   const profile = (name: string, auth: string) =>
     `  ${name}:\n    host: example-host-4\n    base_url: http://localhost:${port}\n    auth: { ${auth}, entry: ${API_ENTRY} }\n    deny_paths: []\n`;
   return (
-    "hosts:\n  example-host-2: { sudo: true }\n  example-host-4: { sudo: false }\n  example-host-5: { sudo: true }\n" +
+    "hosts:\n  example-host-2: { sudo: true }\n  example-host-4: { sudo: false }\n  example-host-5: { sudo: true }\n  example-host-8: { sudo: false }\n" +
     `pass_path: ${pass}\ngpg_path: ${gpg}\napi:\n` +
     profile("bearer", "type: bearer") +
     profile("basic", `type: basic, user: ${CLIENT_ID}`) +
@@ -1378,27 +1379,29 @@ const configWithEachAuth = (port: number, pass: string, gpg: string) => {
 Given("the MCP server runs", async (world: World) => {
   const programs = await programsOf(world);
   const [pass, gpg] = [await programs.add("own-pass", "pass"), await programs.add("own-gpg", "gpg")];
-  const removed = await temporaryFolder(world, "sst-removed-");
+  const kept = await temporaryFolder(world, "sst-removed-");
   const temporary = await ownTemporaryFolder(world);
   const { port } = await testApi();
   const notKept: string[] = [];
-  const server = await startServer(world, "", { fileSystem: keepingRemoved(removed, notKept), config: configWithEachAuth(port, pass, gpg) });
-  const { f, docker, api } = server;
-  api.respond = (request, response) => {
+  world.removedFiles = { temporary, kept, notKept };
+  world.server = await startServer(world, "", { fileSystem: keepingRemoved(kept, notKept), config: configWithEachAuth(port, pass, gpg) });
+  world.server.api.respond = (request, response) => {
     if (request.url !== "/token") return response.end("ok");
     response.setHeader("Content-Type", "application/json");
     return response.end(JSON.stringify({ access_token: ACCESS_TOKEN, token_type: "Bearer", expires_in: 3600 }));
   };
-  keepRemovedOnHost(world, docker);
-  await useEachSecret(server);
-  expect((await onLocal((fs) => fs.readDirectory(removed, { recursive: true }))).filter((name) => name.endsWith("askpass.sh"))).toHaveLength(1);
-  expect(docker.exec(`ls ${KEPT_ON_HOST}`), "files removed on the Host").not.toBe("");
-  expect(notKept, "removed files with no copy").toEqual([]);
-  const folders = [f.dir, temporary, removed];
-  world.secretsOnDisk = { locally: await filesHolding(folders, SECRETS, f.passStore), onHost: hostFilesHolding(docker, SECRETS) };
-  await expectSearchesFind(docker, folders, f.passStore);
 });
 
-Then("no Credential and no Access token is ever written to disk, locally or on a Host", (world: World) => {
-  expect(world.secretsOnDisk).toEqual({ locally: [], onHost: "" });
+Then("no Credential and no Access token is ever written to disk, locally or on a Host", async (world: World) => {
+  const { f, docker } = world.server;
+  const { temporary, kept, notKept } = world.removedFiles;
+  keepRemovedOnHost(world, docker);
+  await useEachSecret(world.server);
+  expect((await onLocal((fs) => fs.readDirectory(kept, { recursive: true }))).filter((name) => name.endsWith("askpass.sh"))).toHaveLength(1);
+  expect(docker.exec(`ls ${KEPT_ON_HOST}`), "files removed on the Host").not.toBe("");
+  expect(notKept, "removed files with no copy").toEqual([]);
+  const folders = [f.dir, temporary, kept];
+  const secretsOnDisk = { locally: await filesHolding(folders, SECRETS, f.passStore), onHost: hostFilesHolding(docker, SECRETS) };
+  await expectSearchesFind(docker, folders, f.passStore);
+  expect(secretsOnDisk).toEqual({ locally: [], onHost: "" });
 });
