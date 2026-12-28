@@ -17,6 +17,8 @@ export interface Started {
   readonly args: ReadonlyArray<string>;
   /** What it wrote to stderr so far. */
   readonly stderr: () => string;
+  /** Whether it ended. */
+  readonly ended: () => boolean;
 }
 
 export interface ProgramWatch {
@@ -57,7 +59,9 @@ export const watchPrograms = (world: ScenarioWorld): ProgramWatch => {
     const child = script === undefined ? spawn(program, args, options) : spawn("/bin/sh", ["-c", script], options);
     let stderr = "";
     child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-    started.push({ args, stderr: () => stderr });
+    let ended = false;
+    child.on("exit", () => (ended = true));
+    started.push({ args, stderr: () => stderr, ended: () => ended });
     return child;
   });
   syncBuiltinESMExports();

@@ -39,10 +39,6 @@ const onLocal = <A, E>(use: (fs: FileSystem.FileSystem) => Effect.Effect<A, E>) 
 const local = {
   write: (path: string, data: string) => onLocal((fs) => fs.writeFileString(path, data)),
   read: (path: string) => onLocal((fs) => fs.readFileString(path)),
-  list: (dir: string) => onLocal((fs) => fs.readDirectory(dir)),
-  exists: (path: string) => onLocal((fs) => fs.exists(path)),
-  mkdir: (path: string) => onLocal((fs) => fs.makeDirectory(path)),
-  symlink: (target: string, path: string) => onLocal((fs) => fs.symlink(target, path)),
 };
 
 /** Wait until `check` passes, for at most 10 s. */
@@ -74,9 +70,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_get on a Linux Host (Docker sshd)"
   /** The Host's files, written as the Login user. */
   const host = {
     write: (path: string, contents: string) => asUser(`printf %s ${shQuote(contents)} > ${shQuote(path)}`),
-    symlink: (target: string, path: string) => asUser(`ln -s -- ${shQuote(target)} ${shQuote(path)}`),
-    mkfifo: (path: string) => asUser(`mkfifo -- ${shQuote(path)}`),
-    truncate: (path: string, length: number) => asUser(`truncate -s ${length} -- ${shQuote(path)}`),
   };
 
   /** Make the fake `cat` sleep on the Host. */
@@ -138,59 +131,9 @@ describe.skipIf(!dockerImageAvailable())("ssh_get on a Linux Host (Docker sshd)"
       expect(textOf(result)).toBe(`ssh_get from example-host-4:${path} failed: ${message(path)} The local file was not changed.`);
       expect(await local.read(join(f.workDir, "out"))).toBe("keep\n");
     });
-
-    test("refuses a remote FIFO", async () => {
-      const f = await connected();
-      host.mkfifo(join(remote, "fifo"));
-      const fifo = await f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "fifo"), local_path: "a" });
-      expect(textOf(fifo)).toBe(
-        `ssh_get from example-host-4:${join(remote, "fifo")} failed: REFUSED: ${join(remote, "fifo")} is not a regular file (a FIFO, device or socket). The local file was not changed.`,
-      );
-      expect(await local.exists(join(f.workDir, "a"))).toBe(false);
-    });
-
-    test("refuses a remote file over 100 MB", async () => {
-      const f = await connected();
-      const big = join(remote, "big");
-      host.truncate(big, 100 * 1024 * 1024 + 1);
-      const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: big, local_path: "big" });
-      expect(textOf(result)).toBe(
-        `ssh_get from example-host-4:${big} failed: ${big} is 104857601 bytes, over the 100 MB limit of ssh_get. Split it with ssh_run (split) and get the parts. The local file was not changed.`,
-      );
-      expect(await local.exists(join(f.workDir, "big"))).toBe(false);
-    });
-
-    test("a local path through a symlinked folder inside the working directory is followed", async () => {
-      const f = await connected();
-      host.write(join(remote, "remote.txt"), "remote\n");
-      await local.mkdir(join(f.workDir, "real"));
-      await local.symlink(join(f.workDir, "real"), join(f.workDir, "linked"));
-      const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "remote.txt"), local_path: "linked/file" });
-      expect(result.isError).toBeFalsy();
-      expect(textOf(result)).toContain(join(f.workDir, "real", "file"));
-      expect(await local.read(join(f.workDir, "real", "file"))).toBe("remote\n");
-    });
   });
 
   describe("ssh_get stopped half way", () => {
-    test("on timeout, leaves the local file unchanged", async () => {
-      const f = await connected({ transferTimeoutMs: 1500 });
-      host.write(join(remote, "app.log"), "new\n");
-      await local.write(join(f.workDir, "app.log"), "old\n");
-      slowCat();
-
-      const result = await f.callTool("ssh_get", {
-        host: "example-host-4",
-        remote_path: join(remote, "app.log"),
-        local_path: "app.log",
-        overwrite: true,
-      });
-
-      expect(textOf(result)).toBe(`ssh_get from example-host-4:${join(remote, "app.log")} timed out after 1.5 s. The local file was not changed.`);
-      expect(await local.read(join(f.workDir, "app.log"))).toBe("old\n");
-      expect(await local.list(f.workDir)).toEqual(["app.log"]);
-    });
-
     test("when a signal stops the local ssh client, says so and leaves the local file unchanged", async () => {
       const f = await connected();
       host.write(join(remote, "app.log"), "new\n");
@@ -206,27 +149,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_get on a Linux Host (Docker sshd)"
         `ssh_get from example-host-4:${join(remote, "app.log")} failed: the local ssh client was stopped by a signal. The local file was not changed.`,
       );
       expect(await local.read(join(f.workDir, "app.log"))).toBe("old\n");
-    });
-
-    test("when the tool call is aborted, leaves the local file unchanged", async () => {
-      const f = await connected();
-      host.write(join(remote, "app.log"), "new\n");
-      await local.write(join(f.workDir, "app.log"), "old\n");
-      slowCat();
-
-      const abort = new AbortController();
-      const call = f.callTool(
-        "ssh_get",
-        { host: "example-host-4", remote_path: join(remote, "app.log"), local_path: "app.log", overwrite: true },
-        abort.signal,
-      );
-      // The download has begun once the slowed cat runs on the Host.
-      await eventually(() => expect(slowedCats()).not.toBe(""));
-      abort.abort();
-      await expect(call).rejects.toThrow();
-      await Effect.runPromise(Effect.sleep("500 millis"));
-      expect(await local.read(join(f.workDir, "app.log"))).toBe("old\n");
-      expect(await local.list(f.workDir)).toEqual(["app.log"]);
     });
   });
 });

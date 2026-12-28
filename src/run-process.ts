@@ -22,6 +22,8 @@ export interface RunResult {
   readonly outTruncated: boolean;
   /** The last KEPT_OUTPUT_BYTES of stderr alone. */
   readonly stderr: string;
+  /** The last KEPT_OUTPUT_BYTES of stdout alone; empty with `stdoutLimit`. */
+  readonly stdoutTail: string;
   readonly timedOut: boolean;
   /** Set when the program did not start: Node's reason, such as `spawn E2BIG`. `code` is then `null`, with no signal. */
   readonly notStarted?: string;
@@ -89,7 +91,7 @@ const hasPipes = (child: ChildProcess) => child.stdout !== undefined && child.st
 
 const didNotStart = ({ message }: Error): RunResult => {
   const line = `${message}\n`;
-  return { code: null, out: line, outTruncated: false, stderr: line, timedOut: false, notStarted: message };
+  return { code: null, out: line, outTruncated: false, stderr: line, stdoutTail: "", timedOut: false, notStarted: message };
 };
 
 /**
@@ -118,6 +120,7 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
     let stdoutBytes = 0;
     let stdoutOverLimit = false;
     const stderr = new TailBuffer(KEPT_OUTPUT_BYTES);
+    const stdoutTail = new TailBuffer(KEPT_OUTPUT_BYTES);
     let timedOut = false;
     let settled = false;
     let graceTimer: NodeJS.Timeout | undefined;
@@ -154,13 +157,26 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
       const stdout = options.stdoutLimit === undefined ? {} : { stdout: Buffer.concat(stdoutChunks), stdoutOverLimit };
       const failure = notStarted === undefined ? {} : { notStarted };
       resume(
-        Effect.succeed({ code, out: out.text(), outTruncated: out.truncated, stderr: stderr.text(), timedOut, ...failure, ...stdout }),
+        Effect.succeed({
+          code,
+          out: out.text(),
+          outTruncated: out.truncated,
+          stderr: stderr.text(),
+          stdoutTail: stdoutTail.text(),
+          timedOut,
+          ...failure,
+          ...stdout,
+        }),
       );
     };
     let partialLine = "";
     child.stdout.on("data", (d: Buffer) => {
       const limit = options.stdoutLimit;
-      if (limit === undefined) return out.push(d);
+      if (limit === undefined) {
+        stdoutTail.push(d);
+        out.push(d);
+        return;
+      }
       if (stdoutOverLimit) return;
       if (stdoutBytes + d.length > limit) {
         stdoutOverLimit = true;

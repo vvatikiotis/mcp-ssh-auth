@@ -24,19 +24,17 @@ import { connected, type DocString, mastersIn, onlyOne, programsOf, type ServerO
 import { isRemoteCommand } from "./run.ts";
 import { wrapPrograms } from "./sudo.ts";
 import { realSsh } from "./tools-control-socket.ts";
+import { GET_TOOLS, type GetTool, PUT_TOOLS, sha256 } from "./transfer-calls.ts";
 import {
   expectError,
   expectHostUnchanged,
   failedText,
   forEachTool,
-  GET_TOOLS,
   keptText,
   makeClosedFolders,
   prepareHost,
-  PUT_TOOLS,
   put,
   REMOTE,
-  sha256,
   squashRoot,
   startTransfers,
   type Transfer,
@@ -58,8 +56,6 @@ interface Faults {
   failing: { readonly method: FailingMethod; readonly how: Failure } | undefined;
   beforeLink: string | undefined;
 }
-
-type GetTool = (typeof GET_TOOLS)[number];
 
 interface Download extends Transfer {
   readonly localPath: string;
@@ -690,10 +686,6 @@ Then(
 const LINE = "a-line-of-the-file";
 const CONTENTS = `${LINE} 1\n${LINE} 2\n`;
 const SIZE_AND_HASH = `Size: 42 bytes. SHA-256: ${sha256(CONTENTS)}`;
-
-Given("a file transfer", async (world: GetWorld) => {
-  await startTransfers(world, {});
-});
 
 const transfersOfContents = async (world: GetWorld) => {
   const tried: Transfer[] = [];

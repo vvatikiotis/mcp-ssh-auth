@@ -115,9 +115,6 @@ const onLocal = <A, E>(use: (fs: FileSystem.FileSystem) => Effect.Effect<A, E>) 
 /** The local machine's files: the working directory's, and the control socket's mode. */
 const local = {
   write: (path: string, data: string) => onLocal((fs) => fs.writeFileString(path, data)),
-  truncate: (path: string, length: number) => onLocal((fs) => fs.truncate(path, length)),
-  link: (existing: string, path: string) => onLocal((fs) => fs.link(existing, path)),
-  copy: (from: string, to: string) => onLocal((fs) => fs.copyFile(from, to)),
   mkdir: (path: string) => onLocal((fs) => fs.makeDirectory(path)),
   symlink: (target: string, path: string) => onLocal((fs) => fs.symlink(target, path)),
   chmod: (path: string, mode: number) => onLocal((fs) => fs.chmod(path, mode)),
@@ -146,7 +143,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
     chmod: (path: string, mode: string) => asUser(`chmod ${mode} -- ${shQuote(path)}`),
     mkdir: (path: string) => asUser(`mkdir -p -- ${shQuote(path)}`),
     symlink: (target: string, path: string) => asUser(`ln -s -- ${shQuote(target)} ${shQuote(path)}`),
-    mkfifo: (path: string) => asUser(`mkfifo -- ${shQuote(path)}`),
     /** Inode, permission bits and size. */
     stat: (path: string) => {
       const [ino, mode, size] = asUser(`/usr/bin/stat -c '%i %a %s' -- ${shQuote(path)}`).trim().split(" ");
@@ -199,53 +195,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
 
       expect(textOf(result)).toMatch(/\nNew file: owner \/\*, group staff, mode 0644\.$/);
-    });
-
-    test("fails without writing when the Host's stat takes neither the GNU nor the BSD form", async () => {
-      const f = await connected();
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      const target = join(remote, "app.conf");
-      flag(STAT_FAILS_FLAG, "/\n");
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: Cannot read the owner, group and mode of files on the Host: its stat takes neither -c (GNU) nor -f (BSD). ${target} was not changed.`,
-      );
-      expect(host.list(remote)).toEqual([]);
-    });
-
-    test("a file of exactly 100 MB is uploaded", async () => {
-      const f = await connected();
-      const big = join(f.workDir, "big");
-      await local.write(big, "");
-      await local.truncate(big, 100 * 1024 * 1024);
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "big", remote_path: join(remote, "big") });
-      expect(result.isError).toBeFalsy();
-      expect(host.stat(join(remote, "big")).size).toBe(100 * 1024 * 1024);
-    }, 60_000);
-
-    test("uploads a copy of a hard-linked file, which has one link", async () => {
-      const f = await connected();
-      await local.write(join(f.dir, "original"), "contents\n");
-      await local.link(join(f.dir, "original"), join(f.workDir, "linked"));
-      await local.copy(join(f.workDir, "linked"), join(f.workDir, "copy"));
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "copy", remote_path: join(remote, "copy") });
-
-      expect(result.isError).toBeFalsy();
-      expect(host.read(join(remote, "copy"))).toBe("contents\n");
-    });
-
-    test("a local path through a symlinked folder inside the working directory is followed", async () => {
-      const f = await connected();
-      await local.mkdir(join(f.workDir, "real"));
-      await local.write(join(f.workDir, "real", "file"), "local\n");
-      await local.symlink(join(f.workDir, "real"), join(f.workDir, "linked"));
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "linked/file", remote_path: join(remote, "uploaded") });
-      expect(result.isError).toBeFalsy();
-      expect(textOf(result)).toContain(join(f.workDir, "real", "file"));
     });
   });
 
@@ -309,24 +258,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
         expect(textOf(result)).toContain(`failed: The remote folder ${join(remote, name)} does not exist; ssh_put does not create folders.`);
       }
     });
-
-    test("a remote directory, suggesting ssh_run with tar", async () => {
-      const f = await connected();
-      await local.write(join(f.workDir, "a"), "new\n");
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "a", remote_path: remote });
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${remote} failed: ${remote} is a directory. File transfers copy single files only: pack a folder into an archive with ssh_run and tar.`,
-      );
-    });
-
-    test("a remote FIFO", async () => {
-      const f = await connected();
-      await local.write(join(f.workDir, "a"), "new\n");
-      const fifo = join(remote, "fifo");
-      host.mkfifo(fifo);
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "a", remote_path: fifo });
-      expect(textOf(result)).toBe(`ssh_put to example-host-4:${fifo} failed: REFUSED: ${fifo} is not a regular file (a FIFO, device or socket).`);
-    });
   });
 
   /** Make `program` sleep on the Host, for every call or only when `stdinFile` is its stdin. */
@@ -368,108 +299,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   /** Stop slowing the fake programs, and end the waits that have started. */
   const wakeSlowed = () =>
     sshd.exec(`/usr/bin/rm -f ${SLOW_FLAG}; for p in $(pgrep -f '^/bin/sh /usr/local/bin/'); do pkill -P "$p" sleep; done; true`);
-
-  describe("ssh_put stopped half way", () => {
-    test("on timeout, restores the backup of an existing file, in place", async () => {
-      const f = await connected(fast);
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      const inode = host.stat(target).ino;
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      // The SHA-256 check of the written file hangs: the file has been overwritten by then.
-      slow("sha256sum", target);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBe(true);
-      const backup = join(onlyBackup().dir, target);
-      expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} timed out after 1.5 s. Restored ${target} from the backup ${backup}.`);
-      expect(host.read(target)).toBe("old\n");
-      expect(host.stat(target).ino).toBe(inode);
-      expect(workFolders()).toEqual([]);
-      noScriptLeft();
-    });
-
-    test("on timeout, removes a new file", async () => {
-      const f = await connected(fast);
-      const target = join(remote, "new.conf");
-      await local.write(join(f.workDir, "new.conf"), "new\n");
-      slow("sha256sum", target);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "new.conf", remote_path: target });
-
-      expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} timed out after 1.5 s. Removed the new file ${target}.`);
-      expect(host.exists(target)).toBe(false);
-      expect(workFolders()).toEqual([]);
-      noScriptLeft();
-    });
-
-    test("on timeout during the upload, leaves the remote file unchanged", async () => {
-      const f = await connected(fast);
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      slow("cat");
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} timed out after 1.5 s. ${target} was not changed.`);
-      expect(host.read(target)).toBe("old\n");
-      expect(host.exists(`${HOME}/.ssh-secrets-mcp-backups`)).toBe(false);
-    });
-
-    test("on timeout in the checks of the remote path, stops the script, and leaves the remote file unchanged", async () => {
-      const f = await connected(fast);
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      // The script waits in its first stat, before it checks the remote path.
-      slow("stat");
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} timed out after 1.5 s. ${target} was not changed.`);
-      noScriptLeft();
-      expect(workFolders()).toEqual([]);
-      expect(host.read(target)).toBe("old\n");
-    });
-
-    test("on timeout before the script started, finds no work folder and undoes nothing", async () => {
-      const f = await connected(fast);
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      // The Login user's shell files stall the write's command, and never start the script.
-      shellFilesRun(`case $BASH_EXECUTION_STRING in *want=*) exec sleep 5;; esac`);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} timed out after 1.5 s. The remote step had already ended, or had not started, so there was nothing to undo; check ${target}.`,
-      );
-      expect(host.read(target)).toBe("old\n");
-    });
-
-    test("when the tool call is aborted, restores the backup of an existing file", async () => {
-      const f = await connected();
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      slow("sha256sum", target);
-
-      const abort = new AbortController();
-      const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target }, abort.signal);
-      await eventually(() => expect(host.read(target)).toBe("new\n"));
-      abort.abort();
-      await expect(call).rejects.toThrow();
-
-      await eventually(() => {
-        expect(host.read(target)).toBe("old\n");
-        expect(workFolders()).toEqual([]);
-      });
-      noScriptLeft();
-    });
-  });
 
   const backupRoot = `${HOME}/.ssh-secrets-mcp-backups`;
   const FIRST_FOLDER = "1970-01-01T00-00-00-000Z";
@@ -592,46 +421,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       expect(host.read(target)).toBe("first\n");
       expect(host.list(backupRoot)).toEqual([FIRST_FOLDER]);
       expect(host.read(join(backupRoot, FIRST_FOLDER, target))).toBe("old\n");
-    });
-
-    test("a later upload that times out restores the file as it was before that upload, and leaves the first backup unchanged", async () => {
-      const f = await connected({ ...fast, clock: testClock() });
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      expect((await put(f, target, "first\n")).isError).toBeFalsy();
-      slow("sha256sum", target);
-
-      const result = await put(f, target, "second\n");
-
-      expect(textOf(result)).toMatch(
-        new RegExp(
-          `^ssh_put to example-host-4:${target} timed out after 1\\.5 s\\. Restored ${target} from the temporary backup ` +
-            `${join(backupRoot, FIRST_FOLDER)}-temporary-[0-9a-f]{16}${target}, then deleted it\\.$`,
-        ),
-      );
-      expect(host.read(target)).toBe("first\n");
-      expect(host.list(backupRoot)).toEqual([FIRST_FOLDER]);
-      expect(host.read(join(backupRoot, FIRST_FOLDER, target))).toBe("old\n");
-      expect(workFolders()).toEqual([]);
-      noScriptLeft();
-    });
-
-    test("a later upload that times out after it deleted its temporary backup keeps the file as written, and names no deleted backup", async () => {
-      const f = await connected({ ...fast, clock: testClock() });
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      expect((await put(f, target, "first\n")).isError).toBeFalsy();
-      slow("rm", "temporary");
-
-      const result = await put(f, target, "second\n");
-
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} timed out after 1.5 s. The remote step had already ended, so there was nothing to undo; check ${target}.`,
-      );
-      expect(host.read(target)).toBe("second\n");
-      expect(host.list(backupRoot)).toEqual([FIRST_FOLDER]);
-      expect(workFolders()).toEqual([]);
-      noScriptLeft();
     });
 
     test("a later upload whose Connection vanishes during the write: the Host's script restores the file, and deletes the temporary backup and its work folder", async () => {
@@ -896,29 +685,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
         `ssh_put to example-host-4:${target} failed: The backup to ${backup} failed: it exists and is not a regular file; ${target} was not changed.`,
       );
       expect(host.read(target)).toBe("old\n");
-    });
-
-    test("a later upload that is aborted restores the file as it was before that upload, and leaves the first backup unchanged", async () => {
-      const f = await connected({ clock: testClock() });
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      expect((await put(f, target, "first\n")).isError).toBeFalsy();
-      await local.write(join(f.workDir, "app.conf"), "second\n");
-      slow("sha256sum", target);
-
-      const abort = new AbortController();
-      const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target }, abort.signal);
-      await eventually(() => expect(host.read(target)).toBe("second\n"));
-      abort.abort();
-      await expect(call).rejects.toThrow();
-
-      await eventually(() => {
-        expect(host.read(target)).toBe("first\n");
-        expect(workFolders()).toEqual([]);
-        expect(host.list(backupRoot)).toEqual([FIRST_FOLDER]);
-      });
-      expect(host.read(join(backupRoot, FIRST_FOLDER, target))).toBe("old\n");
-      noScriptLeft();
     });
 
     test("a later upload whose write fails and whose restoring fails keeps the temporary backup, and names it", async () => {
