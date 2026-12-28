@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { Effect, FileSystem, Option } from "effect";
+import { Effect, FileSystem } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { shQuote } from "../src/shell.ts";
 import { type DockerSshd, dockerImageAvailable, startDockerSshd } from "./docker-sshd.ts";
@@ -41,12 +41,8 @@ const local = {
   read: (path: string) => onLocal((fs) => fs.readFileString(path)),
   list: (dir: string) => onLocal((fs) => fs.readDirectory(dir)),
   exists: (path: string) => onLocal((fs) => fs.exists(path)),
-  link: (existing: string, path: string) => onLocal((fs) => fs.link(existing, path)),
   mkdir: (path: string) => onLocal((fs) => fs.makeDirectory(path)),
   symlink: (target: string, path: string) => onLocal((fs) => fs.symlink(target, path)),
-  /** Hard links and permission bits. */
-  stat: (path: string) =>
-    onLocal((fs) => fs.stat(path)).then((info) => ({ nlink: Option.getOrUndefined(info.nlink), mode: info.mode & 0o7777 })),
 };
 
 /** Wait until `check` passes, for at most 10 s. */
@@ -112,59 +108,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_get on a Linux Host (Docker sshd)"
   };
 
   describe("ssh_get", () => {
-    test("downloads a file, showing paths, size and SHA-256 but not the contents", async () => {
-      const f = await connected();
-      const source = join(remote, "app.log");
-      host.write(source, "line one\nline two\n");
-      const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "app.log" });
-      expect(result.isError).toBeFalsy();
-      expect(textOf(result)).toBe(
-        `Downloaded example-host-4:${source} as ${USER} to ${join(f.workDir, "app.log")}.\n` +
-          `Size: 18 bytes. SHA-256: ${sha256("line one\nline two\n")}.`,
-      );
-      expect(await local.read(join(f.workDir, "app.log"))).toBe("line one\nline two\n");
-      expect(await local.list(f.workDir)).toEqual(["app.log"]);
-    });
-
-    test("refuses an existing local file without overwrite: true, and replaces it with it", async () => {
-      const f = await connected();
-      const source = join(remote, "app.log");
-      host.write(source, "new\n");
-      await local.write(join(f.workDir, "app.log"), "old\n");
-
-      const refused = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "app.log" });
-      expect(refused.isError).toBe(true);
-      expect(textOf(refused)).toBe(
-        `The local file ${join(f.workDir, "app.log")} exists. Set overwrite: true to replace it. Nothing was downloaded.`,
-      );
-      expect(await local.read(join(f.workDir, "app.log"))).toBe("old\n");
-
-      const replaced = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "app.log", overwrite: true });
-      expect(replaced.isError).toBeFalsy();
-      expect(textOf(replaced)).toBe(
-        `Downloaded example-host-4:${source} as ${USER} to ${join(f.workDir, "app.log")}, replacing the local file.\n` +
-          `Size: 4 bytes. SHA-256: ${sha256("new\n")}.`,
-      );
-      expect(await local.read(join(f.workDir, "app.log"))).toBe("new\n");
-    });
-
-    test("with overwrite: true replaces a hard-linked local file with a new one, so the other link keeps its content", async () => {
-      const f = await connected();
-      const source = join(remote, "app.log");
-      host.write(source, "new\n");
-      const other = join(f.dir, "other-link");
-      await local.write(other, "old\n");
-      await local.link(other, join(f.workDir, "app.log"));
-
-      const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: source, local_path: "app.log", overwrite: true });
-
-      expect(result.isError).toBeFalsy();
-      expect(await local.read(join(f.workDir, "app.log"))).toBe("new\n");
-      expect(await local.read(other)).toBe("old\n");
-      expect((await local.stat(other)).nlink).toBe(1n);
-      expect((await local.stat(join(f.workDir, "app.log"))).mode).toBe(0o600);
-    });
-
     test("a partial download that cannot be removed leaves the call's result as it is, and writes one line to stderr", async () => {
       // Without overwrite, the partial download is linked into place, then removed: only the removal fails.
       const f = await connected({ fileSystem: failingFileSystem((method, p) => (method === "remove" && p.endsWith(".part") ? "EPERM" : undefined)) });
@@ -308,27 +251,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_get on a Linux Host (Docker sshd)"
       await expect(call).rejects.toThrow();
       await Effect.runPromise(Effect.sleep("500 millis"));
       expect(await local.read(join(f.workDir, "app.log"))).toBe("old\n");
-      expect(await local.list(f.workDir)).toEqual(["app.log"]);
-    });
-  });
-
-  describe("ssh_get during the download", () => {
-    test("without overwrite, a local file created during the download is left as it is", async () => {
-      const f = await connected();
-      host.write(join(remote, "app.log"), "new\n");
-      slowCat();
-
-      const call = f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "app.log"), local_path: "app.log" });
-      // The download has begun once the slowed cat reads this test's file on the Host.
-      await eventually(() => expect(slowedCats()).toContain(`/usr/local/bin/cat -- ${join(remote, "app.log")}`));
-      await local.write(join(f.workDir, "app.log"), "made meanwhile\n");
-      const result = await call;
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `The local file ${join(f.workDir, "app.log")} was created during the download; it was not replaced. Set overwrite: true to replace it.`,
-      );
-      expect(await local.read(join(f.workDir, "app.log"))).toBe("made meanwhile\n");
       expect(await local.list(f.workDir)).toEqual(["app.log"]);
     });
   });

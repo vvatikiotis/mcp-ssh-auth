@@ -398,21 +398,28 @@ Then("the command itself cannot read the password, also under `NOPASSWD`", async
   }
 });
 
-const wrapPrograms = (world: World, docker: DockerSshd) => {
-  const wrap = (name: string, line: string) => {
+/** Until the scenario ends, run a line of sh before each of these programs of example-host-2; the program itself is `/usr/bin/<name>.real`. */
+export const wrapPrograms = (world: ScenarioWorld, docker: DockerSshd, lines: Readonly<Record<string, string>>) => {
+  const names = Object.keys(lines);
+  world.context.onTestFinished(() => {
+    docker.exec(names.map((name) => `if [ -e /usr/bin/${name}.real ]; then mv /usr/bin/${name}.real /usr/bin/${name}; fi`).join(" && "));
+  });
+  const wrap = ([name, line]: readonly [string, string]) => {
     const path = `/usr/bin/${name}`;
-    const script = `#!/bin/sh\n${line}\nexec ${path}.real "$@"`;
-    docker.exec(`mv ${path} ${path}.real && printf '%s\n' ${shQuote(script)} > ${path} && chmod 0755 ${path}`);
-    world.context.onTestFinished(() => {
-      docker.exec(`mv ${path}.real ${path}`);
-    });
+    return `mv ${path} ${path}.real && printf '%s\n' ${shQuote(`#!/bin/sh\n${line}\nexec ${path}.real "$@"`)} > ${path} && chmod 0755 ${path}`;
   };
+  docker.exec(Object.entries(lines).map(wrap).join(" && "));
+};
+
+const slowAndRecord = (world: World, docker: DockerSshd) => {
   docker.exec(`install -m 0666 /dev/null ${REMOVALS}`);
   world.context.onTestFinished(() => {
     docker.exec(`rm -f ${SLOW} ${REMOVALS}`);
   });
-  wrap("sha256sum", `if [ -s ${SUDO_MARKER} ] && [ "$(id -u)" = 0 ] && n=$(cat ${SLOW} 2>/dev/null); then rm -f ${SLOW}; sleep "$n"; fi`);
-  wrap("rm", `case "$*" in *ssh-secrets-mcp-up-*) { tr '\\0\\n' '  ' < /proc/$PPID/cmdline; echo; } >> ${REMOVALS};; esac`);
+  wrapPrograms(world, docker, {
+    sha256sum: `if [ -s ${SUDO_MARKER} ] && [ "$(id -u)" = 0 ] && n=$(cat ${SLOW} 2>/dev/null); then rm -f ${SLOW}; sleep "$n"; fi`,
+    rm: `case "$*" in *ssh-secrets-mcp-up-*) { tr '\\0\\n' '  ' < /proc/$PPID/cmdline; echo; } >> ${REMOVALS};; esac`,
+  });
 };
 
 const putNewFile = (f: Fixture, signal?: AbortSignal) =>
@@ -430,7 +437,7 @@ const byTheWriteStep = (removal: string) => removal.includes("s=$?");
 Given("the write step of `ssh_put_sudo`", async (world: World) => {
   const { docker } = await start(world, { transferTimeoutMs: 8_000 });
   recordCommands(world, docker);
-  wrapPrograms(world, docker);
+  slowAndRecord(world, docker);
 });
 
 const unquoted = (word: string) => {

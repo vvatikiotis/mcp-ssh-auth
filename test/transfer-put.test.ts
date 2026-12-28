@@ -189,55 +189,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   };
 
   describe("ssh_put", () => {
-    test("uploads a new file with mode 0644, showing paths, size, SHA-256 and the owner, group and mode the Host reports, but not the contents", async () => {
-      const f = await connected();
-      await local.write(join(f.workDir, "app.conf"), "secret-looking contents\n");
-      const target = join(remote, "app.conf");
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBeFalsy();
-      expect(textOf(result)).toBe(
-        `Uploaded ${join(f.workDir, "app.conf")} to example-host-4:${target} as ${USER}.\n` +
-          `Size: 24 bytes. SHA-256: ${sha256("secret-looking contents\n")} (checked on the Host).\n` +
-          `New file: owner ${USER}, group ${USER}, mode 0644.`,
-      );
-      expect(host.read(target)).toBe("secret-looking contents\n");
-      expect(host.stat(target).mode).toBe(0o644);
-    });
-
-    test("a new file whose owner, group and mode cannot be read is removed, and the call fails with the reason stat gave, naming none", async () => {
-      const f = await connected();
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      const target = join(remote, "app.conf");
-      flag(STAT_FAILS_FLAG, `${target}\n`);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target, mode: "0600" });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: stat: cannot stat '${target}': Permission denied\n` +
-          `Cannot read the owner, group and mode of ${target}; removed the new file.`,
-      );
-      expect(host.list(remote)).toEqual([]);
-    });
-
-    test.each([
-      ["nothing", ""],
-      ["a mode that is not octal digits", "someone staff rw-r--r--\n"],
-    ])("a new file is removed, and the call fails, when stat on the Host succeeds but prints %s", async (_, printed) => {
-      const f = await connected();
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      const target = join(remote, "app.conf");
-      flag(STAT_PRINTS_FLAG, `${target}\n${printed}`);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} failed: Cannot read the owner, group and mode of ${target}; removed the new file.`);
-      expect(host.list(remote)).toEqual([]);
-    });
-
     test("names an owner that looks like a file pattern as it is, not as the paths it matches on the Host", async () => {
       const f = await connected();
       await local.write(join(f.workDir, "app.conf"), "new\n");
@@ -331,60 +282,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       expect(after.mode).toBe(0o640);
       expect(host.read(backup)).toBe("old\n");
       expect(host.stat(backup).mode).toBe(0o640);
-    });
-
-    test("with mode fails without writing, naming the file's owner, group and mode", async () => {
-      const f = await connected();
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      host.chmod(target, "0600");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target, mode: "0644" });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: REFUSED: ${target} exists (owner ${USER}, group ${USER}, mode 0600). ` +
-          "mode is only for a new file: an existing file keeps its owner, group and mode. Nothing was written; leave out mode to overwrite it.",
-      );
-      expect(host.read(target)).toBe("old\n");
-      expect(host.exists(`${HOME}/.ssh-secrets-mcp-backups`)).toBe(false);
-    });
-
-    test("whose owner, group and mode cannot be read fails without writing, with the reason stat gave", async () => {
-      const f = await connected();
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      flag(STAT_FAILS_FLAG, `${target}\n`);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: stat: cannot stat '${target}': Permission denied\n` +
-          `Cannot read the owner, group and mode of ${target}.`,
-      );
-      expect(host.read(target)).toBe("old\n");
-      expect(host.exists(`${HOME}/.ssh-secrets-mcp-backups`)).toBe(false);
-    });
-
-    test.each([
-      ["nothing", ""],
-      ["a mode that is not octal digits", "someone staff rw-r--r--\n"],
-    ])("fails without writing when stat on the Host succeeds but prints %s", async (_, printed) => {
-      const f = await connected();
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      flag(STAT_PRINTS_FLAG, `${target}\n${printed}`);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} failed: Cannot read the owner, group and mode of ${target}.`);
-      expect(host.read(target)).toBe("old\n");
-      expect(host.exists(`${HOME}/.ssh-secrets-mcp-backups`)).toBe(false);
     });
   });
 

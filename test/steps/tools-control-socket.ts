@@ -82,6 +82,7 @@ interface World extends ProgramsWorld {
   socket: string;
   uncheckedFrom: number | undefined;
   outcomes: ReadonlyArray<Outcome>;
+  expectCallFailed: () => void;
   logins: number;
   openedNow: number;
   mastersBefore: number;
@@ -573,15 +574,17 @@ Given("the Connection vanished during or before a call", async (world: World) =>
     await openConnection(world);
     outcomes.push(await vanishDuring(world, call, () => killMasters(f)));
   }
-  world.outcomes = outcomes;
+  world.expectCallFailed = () => {
+    expect(outcomes).toHaveLength(TOOLS_ON_A_CONNECTION.length + ON_THE_HOST.length);
+    for (const outcome of outcomes) {
+      expect(outcome.isError, nameOf(outcome)).toBe(true);
+      expectVanishedError(outcome);
+    }
+  };
 });
 
 Then("the call fails", (world: World) => {
-  expect(world.outcomes).toHaveLength(TOOLS_ON_A_CONNECTION.length + ON_THE_HOST.length);
-  for (const outcome of world.outcomes) {
-    expect(outcome.isError, nameOf(outcome)).toBe(true);
-    expectVanishedError(outcome);
-  }
+  world.expectCallFailed();
 });
 
 Then("ssh does not log in again by any method", async (world: World) => {

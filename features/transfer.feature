@@ -643,14 +643,14 @@ Feature: Transferring files
     Given a file transfer, in either direction, to or from a remote symlink
     Then it is refused, naming the real path
 
-  @id-transfer-new-file-mode @approved
+  @id-transfer-new-file-mode
   Scenario: The mode of a new file
     Given `ssh_put` or `ssh_put_sudo` writes a new file
     Then it gets `mode` (default `0644`)
     And the result names the owner, group and mode the file got
     And an existing file is named in the same words, in the line about its backup (see `id-transfer-backup-first-change`)
 
-  @id-transfer-mode-invalid @approved
+  @id-transfer-mode-invalid
   Scenario: A `mode` in a wrong format
     Given an `ssh_put` or `ssh_put_sudo` call whose `mode` is not three or four octal digits
     Then the call fails before the MCP server contacts the Host
@@ -659,7 +659,7 @@ Feature: Transferring files
       mode must be three or four octal digits, such as 0644; got 'rw-r--r--'. Nothing was written.
       """
 
-  @id-transfer-owner-invalid @approved
+  @id-transfer-owner-invalid
   Scenario: An `owner` in a wrong format
     Given an `ssh_put_sudo` call whose `owner` is not `user` or `user:group`
     Then the call fails before the MCP server contacts the Host
@@ -686,7 +686,7 @@ Feature: Transferring files
       New file: owner www-data, group root, mode 0600.
       """
 
-  @id-transfer-new-file-stat-fails @approved
+  @id-transfer-new-file-stat-fails
   Scenario: The owner, group and mode of a new file cannot be read
     Given `ssh_put` or `ssh_put_sudo` has written a new file
     When the owner, group and mode of that file cannot be read on the Host
@@ -697,7 +697,7 @@ Feature: Transferring files
     Given `ssh_put` or `ssh_put_sudo` writes a file
     Then the result never names an owner, group or mode that was not read from the file: no default, and no value taken from the call's arguments
 
-  @id-transfer-stat-reason @approved
+  @id-transfer-stat-reason
   Scenario: The reason `stat` gave
     Given the owner, group and mode of the remote file, existing or new, cannot be read
     Then the error gives the reason that `stat` gave on the Host, and no other `stat` output
@@ -707,7 +707,7 @@ Feature: Transferring files
       Cannot read the owner, group and mode of /srv/app.conf; removed the new file.
       """
 
-  @id-transfer-stat-bad-output @approved
+  @id-transfer-stat-bad-output
   Scenario: `stat` prints something other than three fields
     Given `stat` exits without error for the remote file, existing or new
     When it prints anything other than three fields, an owner, a group and a mode of octal digits
@@ -720,12 +720,12 @@ Feature: Transferring files
     Given `ssh_put` or `ssh_put_sudo` writes an existing file
     Then it keeps its owner, group and mode
 
-  @id-transfer-existing-file-mode-owner @approved
+  @id-transfer-existing-file-mode-owner
   Scenario: `mode` or `owner` passed for an existing file
     Given `mode` or `owner` is passed for an existing file
     Then the call fails without writing, naming the file's current owner, group and mode
 
-  @id-transfer-put-not-writable @approved
+  @id-transfer-put-not-writable
   Scenario: `ssh_put` to an existing file that the Login user cannot write
     Given an `ssh_put` call to an existing file that the Login user cannot write
     Then the call fails without writing
@@ -734,7 +734,7 @@ Feature: Transferring files
       ssh_put to example-host-2:/etc/app.conf failed: /etc/app.conf (owner root, group root, mode 0644) is not writable by the Login user example-user. ssh_put_sudo writes through sudo.
       """
 
-  @id-transfer-put-folder-not-writable @approved
+  @id-transfer-put-folder-not-writable
   Scenario: `ssh_put` of a new file in a folder where the Login user cannot create files
     Given an `ssh_put` call to a new file in a folder where the Login user cannot create files
     Then the call fails without writing
@@ -754,7 +754,7 @@ Feature: Transferring files
     And when a symlink in the path leads into the closed folder, the error names the closed folder, not the symlink
     And `ssh_put_sudo` still says that the folder does not exist when root itself cannot open a folder of the path (for example on a network file system)
 
-  @id-transfer-get-not-readable @approved
+  @id-transfer-get-not-readable
   Scenario: `ssh_get` of a file that the Login user cannot read
     Given an `ssh_get` call for a file that the Login user cannot read
     Then the call fails
@@ -774,7 +774,7 @@ Feature: Transferring files
     And when a symlink in the path leads into the closed folder, the error names the closed folder, not the symlink
     And `ssh_get_sudo` still says that the file does not exist when root itself cannot open a folder of the path (for example on a network file system)
 
-  @id-transfer-get-file-grows @approved
+  @id-transfer-get-file-grows
   Scenario: The remote file grows past the size limit during the download
     Given an `ssh_get` or `ssh_get_sudo` call for a file within the limit of `id-transfer-size-limit`
     When the file grows past that limit during the download
@@ -784,47 +784,47 @@ Feature: Transferring files
       ssh_get from example-host-2:/var/log/app.log failed: the file grew past the 100 MB limit during the download. The local file was not changed.
       """
 
-  @id-transfer-get-existing-local @approved
+  @id-transfer-get-existing-local
   Scenario: A download to an existing local file
     Given an `ssh_get` or `ssh_get_sudo` call to an existing local file
     And `overwrite` is not `true`
     Then the call refuses it
 
-  @id-transfer-get-failed @approved
+  @id-transfer-get-failed
   Scenario: A failed download
     Given an `ssh_get` or `ssh_get_sudo` call
     When the download fails
     Then the local file is unchanged
 
-  @id-transfer-get-overwrite @approved
+  @id-transfer-get-overwrite
   Scenario: A download with `overwrite: true`
     Given an `ssh_get` or `ssh_get_sudo` call to an existing local file, with `overwrite: true`
     Then the download replaces the local file with a new one and never writes into the old one, so other hard links to the old file keep their content
 
-  @id-transfer-get-mode @approved
+  @id-transfer-get-mode
   Scenario: The mode of a downloaded file
     Given an `ssh_get` or `ssh_get_sudo` call
     Then the downloaded file gets mode `0600`, also when it replaces one
 
-  @id-transfer-get-created-during @approved
+  @id-transfer-get-created-during
   Scenario: A local file created during the download
     Given no local file existed when the call began, `overwrite` is not set, and one was created at that path before the download was written
     Then the call fails, leaving that file as it is: "The local file <path> was created during the download; it was not replaced. Set overwrite: true to replace it."
 
-  @id-transfer-get-local-path-moved @approved
+  @id-transfer-get-local-path-moved
   Scenario: The local path leads to another place after the download
     Given an `ssh_get` or `ssh_get_sudo` call
     When the MCP server resolves `local_path` again after the download, before it writes the local file, and it leads to another place than before
     Then the call fails: "REFUSED: local path '<local_path>' now resolves to <new path>, not <old path>. The local file was not changed."
     And when the new place breaks a rule of `id-transfer-local-path-places` or `id-transfer-local-path-harness-files`, the call fails with the usual error of that rule instead
 
-  @id-transfer-get-write-fails @approved
+  @id-transfer-get-write-fails
   Scenario: Writing the local file fails any other way
     Given writing the local file of `ssh_get` or `ssh_get_sudo` fails any other way
     Then the call fails: "Writing the local file <path> failed: <reason>. It was not changed."
     And this includes a failure that carries no operating-system error code (one that is not an error object, or is empty): it never counts as the file having been created during the download, and it never crashes the call
 
-  @id-transfer-no-contents @approved
+  @id-transfer-no-contents
   Scenario: Results never show file contents
     Given a file transfer
     Then its result shows paths, size and SHA-256, never file contents
