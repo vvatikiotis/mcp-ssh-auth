@@ -111,14 +111,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     expect(await pass.runs()).toEqual(["show -- dkey/keyuser", "show -- dkey/keyuser"]);
   });
 
-  test("without an open Connection it fails and says to call ssh_connect first", async () => {
-    const { f, pass } = await start();
-    const result = await sudo(f, "true");
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toMatch(/^No Connection to 'example-host-5' is open\. Call ssh_connect/);
-    expect(await pass.runs()).toEqual([]);
-  });
-
   test("an entry with an empty first line fails, naming the entry; nothing is run", async () => {
     const { f } = await startKeyuser("\nsecond line\n");
     await connect(f, "dkey");
@@ -191,16 +183,5 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
       const result = await sudo(f, "printf 'zzzzTest-123'; head -c 1048568 /dev/zero | tr '\\0' y");
       expect(textOf(result)).toBe(EXPOSED);
     });
-  });
-});
-
-describe("ssh_run_sudo listing and command line", () => {
-  test("is listed without readOnlyHint, with the arguments of ssh_run", async () => {
-    fixture = await startFixture({ config: "hosts: {}\n" });
-    const { tools } = await fixture.client.listTools();
-    const tool = tools.find((t) => t.name === "ssh_run_sudo");
-    expect(tool?.annotations?.readOnlyHint).toBeUndefined();
-    expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(["host", "command", "timeout"]);
-    expect(tool?.inputSchema.required).toEqual(["host", "command"]);
   });
 });

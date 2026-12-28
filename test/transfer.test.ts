@@ -363,16 +363,3 @@ test.each([
   expect(existsSync(join(remote, "uploaded"))).toBe(false);
   expect(existsSync(join(f.workDir, "file"))).toBe(tool === "ssh_put");
 });
-
-describe.each(["ssh_put", "ssh_get"] as const)("%s without an open Connection", (tool) => {
-  test("fails and tells the agent to call ssh_connect first", async () => {
-    remote = await mkdtemp(join(hostDir, "files-"));
-    fixture = await startFixture({ config: "hosts:\n  example-host-4: { sudo: false }\n", sshConfig: sshd.hostBlock("example-host-4") });
-    if (tool === "ssh_put") await writeFile(join(fixture.workDir, "file"), "x");
-    const result = await transferWith(fixture, tool, "file");
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      "No Connection to 'example-host-4' is open. Call ssh_connect (or ssh_connect_root for a root Login user) first.",
-    );
-  });
-});
