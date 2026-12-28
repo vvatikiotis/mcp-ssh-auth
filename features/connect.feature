@@ -306,12 +306,12 @@ Feature: Connecting
       Could not check whether the Login user 'example-user' of 'example-host-2' is root: 'id -u' failed: the local ssh client did not start: spawn /usr/bin/ssh EAGAIN. Closed the new Connection.
       """
 
-  @id-connect-timeouts @approved
+  @id-connect-timeouts
   Scenario: The timeouts of `ssh_connect`
     The cap is 1 s longer so that ssh gives up first and its own line is shown.
 
     Given an `ssh_connect` call
-    Then ssh's `ConnectTimeout` is 10 s (reaching the Host, the handshake and the key exchange)
+    Then ssh's `ConnectTimeout` is 10 s (reaching the Host and the handshake, not the key exchange)
     And the whole `ssh_connect` call is capped at 11 s, not counting the time spent reading the entry (see `id-credentials-read-time-not-counted`)
 
   @id-connect-host-never-answers

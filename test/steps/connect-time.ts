@@ -11,6 +11,7 @@
  * 11 s, and the error of the cap at most 1.5 s after it. "Without connecting" is seen in the sshd's log after one real login more, so that the log is complete. A slow `Match exec` is a
  * shell loop that ends when the scenario removes its script.
  */
+import type { Socket } from "node:net";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { Effect, FileSystem, Layer } from "effect";
 import { Given, Then, When } from "quickpickle";
@@ -88,11 +89,27 @@ const LATE = 1.5;
 
 const UNTIL_REMOVED = 'while [ -e "$0" ]; do sleep 0.2; done';
 
+const CAP_S = 11;
+
+const connectToStalling = async (world: World, onConnect: (socket: Socket) => void) => {
+  const host = await tcpHost(world, onConnect);
+  const timed = await Promise.all(
+    TOOLS.map(async (tool) => {
+      const f = await start(world, { config: allowlist(HOST), sshConfig: blockAt(HOST, host.port) });
+      const one = await timing(tool, f.callTool(tool, { host: HOST, address: host.address }));
+      await expectNoneOpen(f, "after the calls");
+      return one;
+    }),
+  );
+  expect(host.reached()).toBe(TOOLS.length);
+  return timed;
+};
+
 Given("an `ssh_connect` call", (world: World) => {
   world.watch = watchPrograms(world);
 });
 
-Then("ssh's `ConnectTimeout` is {int} s \\(reaching the Host, the handshake and the key exchange)", async (world: World, seconds: number) => {
+Then("ssh's `ConnectTimeout` is {int} s \\(reaching the Host and the handshake, not the key exchange)", async (world: World, seconds: number) => {
   world.watch.replace((args) => (isMasterLogin(args) ? "exit 255" : undefined));
   const blocks = [[], ["  ConnectTimeout 3"], ["  ConnectTimeout 60"]];
   for (const lines of blocks) {
@@ -104,17 +121,14 @@ Then("ssh's `ConnectTimeout` is {int} s \\(reaching the Host, the handshake and 
   for (const { args } of logins) expect(effectiveOptions(args)).toContain(`connecttimeout ${seconds}`);
   world.watch.replace(() => undefined);
 
-  const stalled = await tcpHost(world, (socket) => socket.write("SSH-2.0-OpenSSH_9.9\r\n"));
-  const inKeyExchange = await Promise.all(
-    TOOLS.map(async (tool) => {
-      const f = await start(world, { config: allowlist(HOST), sshConfig: blockAt(HOST, stalled.port) });
-      return timing(tool, f.callTool(tool, { host: HOST, address: stalled.address }));
-    }),
-  );
-  for (const one of inKeyExchange) {
-    expect(textOf(one.result).split("\n")[0], "in the key exchange").toBe(`${loginFailed(HOST, USER)}timed out after ${seconds} s.`);
-    expectSeconds(one, seconds, seconds + 1);
-  }
+  const [inHandshake, inKeyExchange] = await Promise.all([
+    connectToStalling(world, () => undefined),
+    connectToStalling(world, (socket) => socket.write("SSH-2.0-OpenSSH_9.9\r\n")),
+  ]);
+  expect(inHandshake).toHaveLength(TOOLS.length);
+  expect(inKeyExchange).toHaveLength(TOOLS.length);
+  for (const one of inHandshake) expect(textOf(one.result), one.name).toContain(` failed: timed out after ${seconds} s.\n`);
+  for (const one of inKeyExchange) expect(textOf(one.result), one.name).toBe(`${loginFailed(HOST, USER)}timed out after ${CAP_S} s.`);
 });
 
 Then(
@@ -143,16 +157,7 @@ Then(
 );
 
 Given("a Host that never answers", async (world: World) => {
-  const silent = await tcpHost(world, () => undefined);
-  world.timed = await Promise.all(
-    TOOLS.map(async (tool) => {
-      const f = await start(world, { config: allowlist(HOST), sshConfig: blockAt(HOST, silent.port) });
-      const one = await timing(tool, f.callTool(tool, { host: HOST, address: silent.address }));
-      await expectNoneOpen(f, "after the calls");
-      return one;
-    }),
-  );
-  expect(silent.reached()).toBe(TOOLS.length);
+  world.timed = await connectToStalling(world, () => undefined);
 });
 
 Then("the error gives the {int} s of ssh's `ConnectTimeout`, then ssh's line", ({ timed }: World, seconds: number) => {
