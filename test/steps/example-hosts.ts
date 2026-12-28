@@ -10,6 +10,8 @@ import { dirname, join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Schema } from "effect";
 import { expect } from "vitest";
+import { outputForAgent } from "../../src/output.ts";
+import type { TailBuffer } from "../../src/tail-buffer.ts";
 import { connectExampleHost4, GUI_PINENTRY, type TestApi } from "../api-server.ts";
 import { type DockerSshd, PWUSER_PASSWORD } from "../docker-sshd.ts";
 import { type FailingCode, failingFileSystem } from "../failing-file-system.ts";
@@ -56,6 +58,15 @@ export interface ServerOptions extends Partial<FixtureOptions> {
   /** More API profiles after `app`, given the port of the test API. */
   readonly moreProfiles?: (port: number) => string;
 }
+
+/** `kept`, whose limit is below 0, keeps none of the output, and the text for the agent says that it was cut. */
+export const expectNothingKept = (kept: TailBuffer) => {
+  kept.push(Buffer.from("out\n"));
+  kept.push(Buffer.from("err\n"));
+  expect(outputForAgent(kept.text(), kept.truncated)).toBe(
+    "[Output truncated: showing the last 0 lines (0 bytes); the MCP server kept only the last 1 MB of the output]\n",
+  );
+};
 
 export const exists = (path: string) => onLocal((fs) => fs.exists(path));
 

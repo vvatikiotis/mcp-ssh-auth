@@ -34,7 +34,7 @@ import {
   startWithOwnPrograms,
 } from "./example-hosts.ts";
 import { localSshd, type ScenarioWorld } from "./servers.ts";
-import { addToShellFile } from "./sudo.ts";
+import { addToShellFile, EXIT_255 } from "./sudo.ts";
 import {
   type LocalServer,
   loginsSeen,
@@ -91,14 +91,13 @@ const HOST = "example-host-2";
 const SSH = "/usr/bin/ssh";
 const CONTROL_MASTERS = ["none", "no", "yes", "ask", "auto", "autoask"].map((value) => (value === "none" ? "" : `ControlMaster ${value}`));
 const LOG_LEVELS = ["QUIET", "FATAL", "ERROR", "INFO"].map((value) => `LogLevel ${value}`);
-const EXIT_255 =
-  "[exit 255; the remote command exited with 255, or the local ssh client failed or was stopped and the remote command may still be running]";
 const REFUSED = "Connection refused";
 const NO_SUCH_FILE = "No such file or directory";
 
 const connectLine = (socket: string, reason: string) => `Control socket connect(${socket}): ${reason}`;
 
-const vanishedText = (host: string) =>
+/** The error of `ssh_run` when the Connection to `host` vanished. */
+export const vanishedText = (host: string) =>
   `The Connection to '${host}' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.`;
 
 /** Kill the masters of the MCP server, and wait until they are gone. */
@@ -428,7 +427,8 @@ const clearHook = ({ server: { docker } }: World) => docker.exec(`rm -f ${HOOK}/
 
 type Script = (args: ReadonlyArray<string>) => string;
 
-const realSsh: Script = (args) => [SSH, ...args].map(shQuote).join(" ");
+/** The shell command that runs the real ssh with these arguments. */
+export const realSsh: Script = (args) => [SSH, ...args].map(shQuote).join(" ");
 
 const outcomeOf = async (world: World, call: Call): Promise<Outcome> => {
   const result = await world.server.f.callTool(call.tool, argumentsFor(call));
@@ -449,7 +449,8 @@ const exitsWith255 = async (world: World, call: Call, check: Script = realSsh) =
 
 const checksSoFar = (world: World) => world.watch.started.filter(({ args }) => isControl(args, "check"));
 
-const expectStillOpen = async ({ server: { f } }: World) => {
+/** The Connection to example-host-2 is open. */
+export const expectStillOpen = async ({ server: { f } }: Pick<World, "server">) => {
   const [entry] = await listHosts(f);
   expect(entry).toMatchObject({ host: HOST, connection_open: true });
 };

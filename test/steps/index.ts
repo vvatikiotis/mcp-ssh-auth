@@ -10,6 +10,7 @@ import "./control-sockets.ts";
 import "./credentials.ts";
 import "./hosts.ts";
 import "./process.ts";
+import "./run.ts";
 import "./sudo.ts";
 import "./tools-control-socket.ts";
 import "./tools.ts";

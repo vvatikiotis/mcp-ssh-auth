@@ -34,6 +34,7 @@ import {
   tryAfterStoreChange,
   unreadableStores,
 } from "./example-hosts.ts";
+import { NO_FAKE_TIME_PER_POLL, useFakeTimeouts } from "./fake-time.ts";
 import { realPassStore } from "./servers.ts";
 
 type Secret = "login password" | "sudo password" | "API profile secret";
@@ -718,7 +719,8 @@ Then(
 
 const SLOW_READ_S = 300;
 
-const alive = (pid: number) => {
+/** Whether the process is there. */
+export const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
     return true;
@@ -742,8 +744,6 @@ const startSlowReads = async (world: World, signal: AbortSignal) => {
   }
 };
 
-const NO_FAKE_TIME_PER_POLL = 0;
-
 const everyCallReads = (world: World) =>
   expect
     .poll(async () => ({ reading: (await pidsReading(world)).length, ended: world.endedTooEarly }), { interval: NO_FAKE_TIME_PER_POLL, timeout: 20_000 })
@@ -753,15 +753,12 @@ const everyReadStops = (world: World) => expect.poll(() => pidsReading(world), {
 
 Given("reading an entry has not finished after {int} s", async (world: World, seconds: number) => {
   await startSlowReads(world, new AbortController().signal);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  world.context.onTestFinished(() => {
-    vi.useRealTimers();
-  });
+  const { advanceTo } = useFakeTimeouts(world);
   await everyCallReads(world);
-  vi.advanceTimersByTime(seconds * 1000 - 1);
+  advanceTo(seconds * 1000 - 1);
   await world.server.f.callTool("ssh_hosts");
   expect(await pidsReading(world), "every read goes on until the last moment").toHaveLength(world.calls.length);
-  vi.advanceTimersByTime(1);
+  advanceTo(seconds * 1000);
   vi.useRealTimers();
 });
 

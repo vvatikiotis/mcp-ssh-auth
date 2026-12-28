@@ -234,7 +234,7 @@ export const recordCommands = (world: ConnectWorld, docker: DockerSshd) => {
 
 /** The commands that the Host ran since the last call, each as `<login user>: <command>`. */
 export const takeCommands = (docker: DockerSshd) =>
-  docker.exec(`cd ${ON_THE_HOST}/commands && for f in $(ls); do cat "$f"; echo; rm "$f"; done`).split("\n").filter(Boolean);
+  docker.exec(`cd ${ON_THE_HOST}/commands && for f in $(ls); do cat "$f"; printf '\\0'; rm "$f"; done`).split("\0").filter(Boolean);
 
 /** Start `call`, a call that logs in, and run `during` while `id -u` runs on the Host. */
 export const whileIdURuns = async (docker: DockerSshd, call: () => Promise<CallToolResult>, during: () => Promise<void>) => {

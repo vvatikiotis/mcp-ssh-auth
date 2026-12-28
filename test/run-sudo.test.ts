@@ -137,12 +137,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
     expect(textOf(await sudo(f, `echo 'it'"'"'s'; echo "$0"`))).toBe("it's\n/bin/sh\n[exit 0]");
   });
 
-  test("a command starting with - is the remote command", async () => {
-    const { f } = await start();
-    await connect(f);
-    expect(textOf(await sudo(f, "-v 2>&1 | head -c 0; echo ran"))).toMatch(/ran\n\[exit 0\]$/);
-  });
-
   describe("Withheld output", () => {
     /**
      * A fixture whose check of the control socket says it is missing once the sudo password was read: the fake pass
