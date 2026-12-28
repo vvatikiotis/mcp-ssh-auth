@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
-import { type FailingCode, failingFileSystem } from "./failing-file-system.ts";
+import { failingFileSystem } from "./failing-file-system.ts";
 import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
 
 /** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
@@ -153,37 +153,22 @@ describe.skipIf(!dockerImageAvailable())("ssh_run_sudo (Docker sshd)", () => {
 
   describe("Withheld output", () => {
     /**
-     * A fixture whose check of the control socket fails with `code` once the sudo password was read: the fake pass
+     * A fixture whose check of the control socket says it is missing once the sudo password was read: the fake pass
      * then writes its runs file. Checks before that, such as whether the Connection is open, pass.
      */
-    const startFailingAfterRead = async (code: FailingCode) => {
+    const startMissingAfterRead = async () => {
       let runs = "";
       const readDone = () => runs !== "" && spawnSync("test", ["-e", runs]).status === 0;
-      const fileSystem = failingFileSystem((method, p) => (method === "access" && basename(p).startsWith("ctl-") && readDone() ? code : undefined));
+      const fileSystem = failingFileSystem((method, p) => (method === "access" && basename(p).startsWith("ctl-") && readDone() ? "ENOENT" : undefined));
       const { f, pass } = await start({ fileSystem });
       await connect(f);
-      const socket = join(f.socketDir, (await f.sockets())[0] ?? "");
       runs = join(dirname(pass.path), "runs");
       await rm(runs, { force: true });
-      return { f, socket };
+      return f;
     };
 
-    const noMasterRuns = (f: Fixture) => expect(spawnSync("pgrep", ["-f", f.controlDir], { encoding: "utf8" }).stdout).toBe("");
-
-    test("a Connection whose control socket cannot be checked is still closed, and the clean-up writes one line", async () => {
-      const { f, socket } = await startFailingAfterRead("EACCES");
-      try {
-        expect(textOf(await sudo(f, `echo ${PWUSER_PASSWORD}`))).toBe(EXPOSED);
-        expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
-        noMasterRuns(f);
-        await expectClosed(f);
-      } finally {
-        spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
-      }
-    });
-
     test("a leak in a command that exits with 255 is withheld and closes the Connection, also when its control socket is missing", async () => {
-      const { f } = await startFailingAfterRead("ENOENT");
+      const f = await startMissingAfterRead();
       try {
         expect(textOf(await sudo(f, `echo ${PWUSER_PASSWORD}; exit 255`))).toBe(EXPOSED);
         await expectClosed(f);

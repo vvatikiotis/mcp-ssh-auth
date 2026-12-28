@@ -5,6 +5,7 @@ import { SecureRandom } from "effect/crypto";
 import { cleanUp, codeOrMessage, isMissing, nodeError } from "./files.ts";
 import { randomText } from "./random-text.ts";
 import { runProcess } from "./run-process.ts";
+import { masterNotClosed } from "./ssh-args.ts";
 import { SAFE_PATH, SSH_BIN } from "./ssh-config.ts";
 
 /** The control socket folder of the OS user `uid`. */
@@ -103,7 +104,7 @@ type Warn = (line: string) => void;
 
 /**
  * Close the Connections of an ended process (each master ends its forwards with it), then remove its subfolder. A
- * subfolder already gone is no failure; any other failure writes one line through `warn`.
+ * subfolder already gone is no failure; any other failure, or an ssh that cannot start, writes one line through `warn`.
  */
 const closeEnded = (subfolder: string, env: NodeJS.ProcessEnv, warn: Warn) =>
   Effect.gen(function* () {
@@ -119,11 +120,15 @@ const closeEnded = (subfolder: string, env: NodeJS.ProcessEnv, warn: Warn) =>
     yield* Effect.forEach(
       entries.filter((e) => e.type === "Socket" && e.name.startsWith(CONTROL_PREFIX)),
       (e) =>
-        runProcess(
-          SSH_BIN,
-          ["-F", "/dev/null", "-o", `ControlPath=${join(subfolder, e.name)}`, "-O", "exit", "--", "ssh-secrets-mcp"],
-          { env: { ...env, PATH: SAFE_PATH }, timeoutMs: EXIT_TIMEOUT_MS, warn },
-        ),
+        Effect.gen(function* () {
+          const controlPath = join(subfolder, e.name);
+          const { notStarted } = yield* runProcess(
+            SSH_BIN,
+            ["-F", "/dev/null", "-o", `ControlPath=${controlPath}`, "-O", "exit", "--", "ssh-secrets-mcp"],
+            { env: { ...env, PATH: SAFE_PATH }, timeoutMs: EXIT_TIMEOUT_MS, warn },
+          );
+          if (notStarted !== undefined) warn(masterNotClosed(controlPath, notStarted));
+        }),
       { concurrency: "unbounded", discard: true },
     );
     yield* cleanUp(subfolder, { recursive: true }, warn);

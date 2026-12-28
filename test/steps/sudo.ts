@@ -27,6 +27,7 @@ import {
   expectText,
   LOGIN_ENTRY,
   nothingRanWithSudo,
+  mastersIn,
   onlyOne,
   openWithoutCredential,
   type ProgramsWorld,
@@ -553,15 +554,10 @@ const callLeaking = (f: Fixture, tool: Leaking) => {
   }
 };
 
-const masters = (f: Fixture) =>
-  spawnSync("pgrep", ["-f", `^ssh: ${f.socketDir}/.*\\[mux\\]|ControlMaster=yes.*${f.socketDir}/`], { encoding: "utf8" })
-    .stdout.split("\n")
-    .filter(Boolean).length;
-
 const leakOf = async ({ f }: Server, name: string, call: () => Promise<Tried["result"]>): Promise<Leak> => {
-  const before = masters(f);
+  const before = mastersIn(f).length;
   const result = await call();
-  const mastersEnded = before - masters(f);
+  const mastersEnded = before - mastersIn(f).length;
   return { name, result, mastersEnded, nextSshRun: textOf(await f.callTool("ssh_run", { host: HOST, command: "echo open" })) };
 };
 

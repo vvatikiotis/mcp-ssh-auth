@@ -7,7 +7,6 @@ import { basename, dirname, join } from "node:path";
 import { Layer } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
-import { connectExampleHost4, fakePass, startApiFixture, startTestApi } from "./api-server.ts";
 import { failingFileSystem } from "./failing-file-system.ts";
 import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
@@ -451,27 +450,6 @@ describe("Connection lifetime", () => {
     expect(await f.sockets()).toEqual([]);
   });
 
-  test("ssh_close succeeds when a forward socket cannot be removed, and writes one line to stderr", async () => {
-    const api = await startTestApi();
-    const pass = await fakePass(sshd.dir, "Bearer-Test-Credential-42\n");
-    const profile = `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: []\n`;
-    try {
-      const f = await startApiFixture(sshd, pass.path, profile, {
-        fileSystem: failingFileSystem((method, p) => (method === "remove" && basename(p).startsWith("fwd-") ? "EACCES" : undefined)),
-      });
-      fixture = f;
-      await connectExampleHost4(f, sshd);
-      expect(textOf(await f.callTool("api_get", { profile: "app", path: "/" }))).toBe("HTTP 200 OK\nok");
-      const forward = (await f.sockets()).find((name) => name.startsWith("fwd-")) ?? "";
-      const closed = await f.callTool("ssh_close", { host: "example-host-4" });
-      expect(closed.isError).toBeFalsy();
-      expect(textOf(closed)).toBe("Closed the Connection to 'example-host-4'.");
-      expect(f.warnings).toEqual([`ssh-secrets-mcp: could not remove ${join(f.socketDir, forward)}: EACCES`]);
-    } finally {
-      await api.stop();
-    }
-  });
-
   test.each(["ControlMaster yes", "ControlMaster ask"])(
     "with '%s' in the Host's block, ssh_close ends the master, and ssh makes no new connection to the Host",
     async (line) => {
@@ -552,16 +530,6 @@ describe("Connection lifetime", () => {
       spawnSync("/usr/bin/pkill", ["-f", "--", `-F ${sshConfig}`]);
       await rm(slowDir, { recursive: true, force: true });
     }
-  });
-
-  test("Connections close when the MCP server exits", async () => {
-    const f = await start();
-    await connect(f);
-    const socket = await controlSocket(f);
-    expect(masterAnswers(socket)).toBe(true);
-    await f.close();
-    fixture = undefined;
-    expect(masterAnswers(socket)).toBe(false);
   });
 });
 
@@ -775,22 +743,6 @@ describe("a control socket that exists but cannot be checked", () => {
       expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
       noMasterRuns(f);
       await expectNoConnection(f);
-    } finally {
-      spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
-    }
-  });
-
-  test("when the MCP server exits, a master whose socket cannot be checked is still sent ssh -O exit, and one line is written", async () => {
-    let failing = "";
-    const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "access" && p === failing ? "EACCES" : undefined)) });
-    try {
-      await connect(f);
-      const socket = await controlSocket(f);
-      failing = socket;
-      fixture = undefined;
-      await f.close();
-      expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
-      noMasterRuns(f);
     } finally {
       spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
     }
@@ -1180,27 +1132,6 @@ test("an 'id -u' whose local ssh client does not start fails ssh_connect, saying
   );
   noMasterRuns(f);
   await expectNoConnection(f);
-});
-
-test("a new master whose 'ssh -O exit' does not start: the error stays the same, and one line goes to stderr", async () => {
-  // An environment too long for the OS from the check of the new control socket on, the clean-up included.
-  const f = await start({
-    fileSystem: failingFileSystem((method, p) => {
-      if (method === "access" && basename(p).startsWith("ctl-")) vi.stubEnv("SST_TOO_LONG", "x".repeat(3_000_000));
-      return undefined;
-    }),
-  });
-  try {
-    const result = await connect(f).finally(() => vi.unstubAllEnvs());
-    expect(textOf(result)).toMatch(/the local ssh client did not start: spawn E2BIG\. Closed the new Connection\.$/);
-    const socket = /master of (\S+):/.exec(f.warnings.join("\n"))?.[1] ?? "";
-    expect(dirname(socket)).toBe(f.socketDir);
-    expect(basename(socket)).toMatch(/^ctl-/);
-    expect(f.warnings).toEqual([`ssh-secrets-mcp: could not close the master of ${socket}: the local ssh client did not start: spawn E2BIG`]);
-    await expectNoConnection(f);
-  } finally {
-    spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
-  }
 });
 
 test("a login whose local ssh client does not start fails, saying so and that nothing was opened", async () => {

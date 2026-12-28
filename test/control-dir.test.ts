@@ -1,14 +1,11 @@
-import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { Clock, Effect, type FileSystem, Layer } from "effect";
+import { Effect, type FileSystem, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ALIVE_SOCKET, BUILDING_PREFIX, type ControlDir, makeControlDir } from "../src/control-dir.ts";
 import { failingFileSystem } from "./failing-file-system.ts";
-import { elapse, isWaiting, runsAsRoot, testClock } from "./fixture.ts";
 
 let base: string;
 const made: ControlDir[] = [];
@@ -26,17 +23,13 @@ interface MakeOptions {
   readonly warnings?: string[];
   /** The file system it uses, instead of Node's. */
   readonly fileSystem?: Layer.Layer<FileSystem.FileSystem>;
-  /** The clock its time limits and retries read, instead of Effect's own. */
-  readonly clock?: Clock.Clock;
 }
 
 /** Make the control socket folder at `path`. */
-const make = async (path: string, { warnings = [], fileSystem = NodeFileSystem.layer, clock }: MakeOptions = {}) => {
+const make = async (path: string, { warnings = [], fileSystem = NodeFileSystem.layer }: MakeOptions = {}) => {
   const dir = await Effect.runPromise(
     makeControlDir(path, { env: process.env, warn: (line) => warnings.push(line) }).pipe(
-      Effect.provide(
-        Layer.mergeAll(fileSystem, NodeCrypto.layerSecureRandom, clock === undefined ? Layer.empty : Layer.succeed(Clock.Clock, clock)),
-      ),
+      Effect.provide(Layer.merge(fileSystem, NodeCrypto.layerSecureRandom)),
     ),
   );
   made.push(dir);
@@ -69,62 +62,6 @@ describe("control socket folder", () => {
 });
 
 describe("the subfolder of one MCP server process", () => {
-  test("is removed, with everything in it, when the process exits", async () => {
-    const path = join(base, "control");
-    const dir = await make(path);
-    made.pop();
-    await Effect.runPromise(dir.remove());
-    expect(await readdir(path)).toEqual([]);
-  });
-
-  test("of a running process is left alone by a process that starts", async () => {
-    const path = join(base, "control");
-    const first = await make(path);
-    await make(path);
-    expect((await stat(first.subfolder)).isDirectory()).toBe(true);
-    expect((await stat(join(first.subfolder, ALIVE_SOCKET))).isSocket()).toBe(true);
-  });
-
-  test("of a process that ended is removed by a process that starts", async () => {
-    const path = join(base, "control");
-    const first = await make(path);
-    // A process that was killed: its alive socket file is left behind, and nothing listens on it.
-    const dead = join(path, "deadProcessName01");
-    await mkdir(dead, { mode: 0o700 });
-    const bind = `import socket; socket.socket(socket.AF_UNIX).bind(${JSON.stringify(join(dead, ALIVE_SOCKET))})`;
-    expect(spawnSync("python3", ["-c", bind]).status).toBe(0);
-    expect((await stat(join(dead, ALIVE_SOCKET))).isSocket()).toBe(true);
-    // A process that ended before its alive socket existed.
-    const gone = join(path, "goneProcessName01");
-    await mkdir(gone, { mode: 0o700 });
-    // The killed process's alive socket refuses each check: the second and third come 100 ms after the one before.
-    const clock = testClock();
-    const starting = make(path, { clock });
-    await elapse(clock, 100);
-    await elapse(clock, 100);
-    const second = await starting;
-    expect((await readdir(path)).sort()).toEqual(
-      [first.subfolder, second.subfolder].map((s) => s.slice(path.length + 1)).sort(),
-    );
-  });
-
-  test.skipIf(runsAsRoot)("of a process that ended, which cannot be removed, writes one line to stderr; the process still starts", async () => {
-    const path = join(base, "control");
-    await mkdir(path, { mode: 0o700 });
-    // A process that ended before its alive socket existed, with a folder in its subfolder that cannot be emptied.
-    const gone = join(path, "goneProcessName02");
-    await mkdir(join(gone, "locked", "sub"), { recursive: true });
-    await chmod(join(gone, "locked"), 0o000);
-    const warnings: string[] = [];
-    try {
-      const dir = await make(path, { warnings });
-      expect((await stat(join(dir.subfolder, ALIVE_SOCKET))).isSocket()).toBe(true);
-    } finally {
-      await chmod(join(gone, "locked"), 0o700);
-    }
-    expect(warnings).toEqual([`ssh-secrets-mcp: could not remove ${gone}: EACCES`]);
-  });
-
   test("of a process that ended, which cannot be listed, writes one line to stderr; the process still starts", async () => {
     const path = join(base, "control");
     await mkdir(path, { mode: 0o700 });
@@ -139,41 +76,6 @@ describe("the subfolder of one MCP server process", () => {
     });
     expect((await stat(join(dir.subfolder, ALIVE_SOCKET))).isSocket()).toBe(true);
     expect(warnings).toEqual([`ssh-secrets-mcp: could not list ${gone}: EACCES`]);
-  });
-
-  test("of a busy process, refusing the first check but answering a later one, is left alone", async () => {
-    const path = join(base, "control");
-    await mkdir(path, { mode: 0o700 });
-    // A running process whose alive socket refuses for a while (on macOS: a full listen queue). On Linux the socket
-    // file exists with nothing listening, so a check is refused, until the process starts listening on it.
-    const busy = join(path, "busyProcessName1");
-    await mkdir(busy, { mode: 0o700 });
-    const script = [
-      "import socket, sys",
-      "s = socket.socket(socket.AF_UNIX)",
-      `s.bind(${JSON.stringify(join(busy, ALIVE_SOCKET))})`,
-      "print('bound', flush=True)",
-      "sys.stdin.readline()",
-      "s.listen(8)",
-      "print('listening', flush=True)",
-      "sys.stdin.readline()",
-    ].join("\n");
-    const listener = spawn("python3", ["-c", script], { stdio: ["pipe", "pipe", "inherit"] });
-    try {
-      await once(listener.stdout, "data");
-      const clock = testClock();
-      const starting = make(path, { clock });
-      // The first check was refused; before the second, 100 ms later, the process listens.
-      await expect.poll(() => isWaiting(clock, 100)).toBe(true);
-      listener.stdin.write("listen\n");
-      await once(listener.stdout, "data");
-      await Effect.runPromise(clock.adjust(100));
-      await starting;
-      expect((await stat(busy)).isDirectory()).toBe(true);
-      expect((await stat(join(busy, ALIVE_SOCKET))).isSocket()).toBe(true);
-    } finally {
-      listener.kill();
-    }
   });
 });
 

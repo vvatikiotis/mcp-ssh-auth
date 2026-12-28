@@ -132,14 +132,6 @@
   "test/stdio-server.ts": {
     "typescript(consistent-type-assertions)": 1
   },
-  "test/stdio.test.ts": {
-    "effecttsgo(global-date)": 2,
-    "effecttsgo(global-timers)": 5,
-    "effecttsgo(node-builtin-import)": 1,
-    "typescript(consistent-type-assertions)": 2,
-    "typescript(no-non-null-assertion)": 3,
-    "typescript(no-unsafe-assignment)": 1
-  },
   "test/tools.test.ts": {
     "effecttsgo(node-builtin-import)": 1,
     "typescript(consistent-type-assertions)": 16,

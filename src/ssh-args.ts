@@ -101,6 +101,10 @@ export const remoteArgs = (handle: ConnectionHandle, command: string): string[] 
 /** The first sentence of the error when the local ssh client did not start; `reason` is `RunResult.notStarted`. */
 export const clientNotStarted = (reason: string) => `The local ssh client did not start: ${reason}.`;
 
+/** The line on stderr when the local ssh client did not start to close a master; `reason` is `RunResult.notStarted`. */
+export const masterNotClosed = (controlPath: string, reason: string) =>
+  `ssh-secrets-mcp: could not close the master of ${controlPath}: the local ssh client did not start: ${reason}`;
+
 /** All that macOS's ssh prints when the master got the command but not ssh's stdin, stdout and stderr. */
 const SEND_FDS_FAILED = /^(?:mm_send_fd: sendmsg\(\d+\): [^\r\n]+\r?\n)?mux_client_request_session: send fds failed\r?\n?$/;
 
