@@ -6,12 +6,13 @@
  * program was run, and how.
  */
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Schema } from "effect";
 import { expect } from "vitest";
 import { connectExampleHost4, GUI_PINENTRY, type TestApi } from "../api-server.ts";
 import { type DockerSshd, PWUSER_PASSWORD } from "../docker-sshd.ts";
+import { type FailingCode, failingFileSystem } from "../failing-file-system.ts";
 import { type FakePrograms, startFakePrograms } from "../fake-programs.ts";
 import { type Fixture, type FixtureOptions, onLocal, startFixture, textOf } from "../fixture.ts";
 import type { TestSshd } from "../sshd.ts";
@@ -27,6 +28,11 @@ export interface Server {
 export interface Tried {
   readonly name: string;
   readonly result: CallToolResult;
+}
+
+/** The text block under a step. */
+export interface DocString {
+  readonly toString: () => string;
 }
 
 /** A world whose fake programs `programsOf` makes at their first use. */
@@ -48,6 +54,8 @@ export interface ServerOptions extends Partial<FixtureOptions> {
   /** The Allowlist's `sudo` of example-host-2, instead of true. */
   readonly sudoOnExampleHost2?: boolean;
 }
+
+export const exists = (path: string) => onLocal((fs) => fs.exists(path));
 
 /** A new temporary folder, removed after the scenario. */
 export const temporaryFolder = async (world: ScenarioWorld, prefix: string) => {
@@ -153,6 +161,40 @@ export const tryAfterStoreChange = async (server: Server, change: () => Promise<
   return [...sudo, { name: "ssh_connect", result: await connect(server, "example-host-2") }];
 };
 
+interface UnreadableStore {
+  readonly name: string;
+  readonly code: string;
+  readonly make: (store: string) => Promise<void>;
+}
+
+/**
+ * The ways in which the `pass` store of an MCP server on `fileSystem` cannot be read. It holds LOGIN_ENTRY. After
+ * `make` of the last one, no store on `fileSystem` can be read.
+ */
+export const unreadableStores = (world: ScenarioWorld) => {
+  let failsWith: FailingCode | undefined;
+  const lock = (folder: string) => {
+    world.context.onTestFinished(() => onLocal((fs) => fs.chmod(folder, 0o700)));
+    return onLocal((fs) => fs.chmod(folder, 0o000));
+  };
+  const cases: ReadonlyArray<UnreadableStore> = [
+    { name: "its permissions refuse it", code: "EACCES", make: lock },
+    { name: "a folder inside it cannot be read", code: "EACCES", make: (store) => lock(join(store, dirname(LOGIN_ENTRY))) },
+    {
+      name: "an error without a code",
+      code: "no error code",
+      make: () => {
+        failsWith = "no error code";
+        return Promise.resolve();
+      },
+    },
+  ];
+  return {
+    fileSystem: failingFileSystem((method, path) => (method === "readDirectory" && path.endsWith("/password-store") ? failsWith : undefined)),
+    cases,
+  };
+};
+
 /** The process ids of the masters whose control sockets are in the MCP server's subfolder. */
 export const mastersIn = ({ socketDir }: Fixture) =>
   spawnSync("pgrep", ["-f", `^ssh: ${socketDir}/.*\\[mux\\]|ControlMaster=yes.*${socketDir}/`], { encoding: "utf8" })
@@ -167,7 +209,8 @@ export const callEveryTool = async (f: Fixture): Promise<Tried[]> => {
   return tried;
 };
 
-const decodeHosts = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))));
+/** The entries in the text of a result of `ssh_hosts`. */
+export const decodeHosts = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))));
 
 /** The entries that `ssh_hosts` lists. */
 export const listHosts = async (f: Fixture) => {
