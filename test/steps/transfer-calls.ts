@@ -159,6 +159,9 @@ export const STEPS = {
   workFolderRemoved: step((path) => `rm -rf -- /tmp/ssh-secrets-mcp-put-* by *${path}*`, HOLD_AFTER),
 } as const satisfies Readonly<Record<string, Step>>;
 
+/** The upload step of `ssh_put_sudo`, for any remote path: the Host has the whole file, and checks it. */
+export const UPLOAD_STEP = step(() => "sha256sum *</tmp/ssh-secrets-mcp-up-*/data *", HOLD);
+
 interface Hook {
   readonly struck: () => Promise<string>;
   readonly release: () => void;

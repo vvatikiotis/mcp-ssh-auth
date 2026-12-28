@@ -194,7 +194,7 @@ export interface Connections {
    * call's own output is never read, as the remote command can print anything. If vanished, it is dropped from the
    * record. Fails, keeping the record, when ssh exited with 255 and the control socket cannot be checked, or
    * `ssh -O check` gives any other answer or none in time; that error says `unknownOutcome`, such as "The command may
-   * or may not have run.".
+   * or may not have run.". After a timeout it checks nothing and is false: the call reports the timeout.
    */
   readonly vanished: (
     host: string,
@@ -846,7 +846,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
 
   const vanished: Connections["vanished"] = (host, handle, result, unknownOutcome) =>
     Effect.gen(function* () {
-      if (result.code !== 255) return false;
+      if (result.code !== 255 || result.timedOut) return false;
       const there = yield* socketThere(
         handle.controlPath,
         (code) =>

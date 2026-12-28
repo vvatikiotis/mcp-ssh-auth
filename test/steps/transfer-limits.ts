@@ -45,6 +45,7 @@ import {
   TOOLS,
   transfer,
   type TransferWorld,
+  UPLOAD_STEP,
   worked,
   writeLocal,
 } from "./transfer-calls.ts";
@@ -324,7 +325,7 @@ const outlastUploadStep = async (world: World) => {
 
 const endUploadStepLate = async (world: World) => {
   const { clock, docker } = world;
-  const checking = hook(docker, step(() => "sha256sum *</tmp/ssh-secrets-mcp-up-*/data *", HOLD), APP_CONF);
+  const checking = hook(docker, UPLOAD_STEP, APP_CONF);
   const call = put(world, "ssh_put_sudo", APP_CONF, "new\n", new AbortController().signal);
   call.catch(() => undefined);
   await checking.struck();

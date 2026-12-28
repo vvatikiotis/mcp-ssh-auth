@@ -52,6 +52,14 @@ Feature: Running commands
       [timed out after 60 s; the local ssh client was killed, the remote command may still be running]
       """
 
+  @id-run-timeout-connection-broken
+  Scenario: The timeout runs out and the Connection is broken too
+    The MCP server does not check the Connection after the timeout: the next call finds out whether it vanished.
+
+    Given `ssh_run` or `ssh_run_sudo` runs a command
+    When its timeout runs out, and the Connection vanished or it is not known whether it did (see `id-tools-exit-255-socket-unchecked` and `id-tools-check-other-answer`)
+    Then the result is as in `id-run-timeout-line`: the output so far, then the line on the timeout
+
   @id-run-signal
   Scenario: A signal stops the local ssh client
     ssh catches some signals, such as `SIGTERM`, and exits with 255: `id-run-exit-255` then applies.
