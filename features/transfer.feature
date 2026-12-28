@@ -259,6 +259,12 @@ Feature: Transferring files
     Given an `ssh_put` or `ssh_put_sudo` call to a remote folder that is missing
     Then the folder is not created
 
+  @id-transfer-put-stderr
+  Scenario: Text on stderr never changes the result of an upload
+    Given another program prints on the Host's stderr during `ssh_put` or `ssh_put_sudo`, for example one that the Login user's `~/.bashrc` started in the background
+    Then the MCP server reads what its own scripts printed from stdout alone, so the result is the same as without that text
+    And the search for the sudo password still covers both stdout and stderr (see `id-sudo-password-exposed` and `id-sudo-password-exposed-upload`)
+
   @id-transfer-script-signals
   Scenario: The signals the Host's script handles
     Known limit: the script sees that the Connection vanished only when it next prints a line, at the latest once the file is written and checked; until then it keeps writing. A Connection lost without the Host seeing it (no TCP close), or a script killed with SIGKILL, leaves the file and the copies on the Host as they are.
@@ -299,6 +305,12 @@ Feature: Transferring files
       """
       ssh_put_sudo to example-host-2:/srv/app.conf failed: Restored /srv/app.conf from the backup /var/backups/ssh-secrets-mcp/<YYYY>-<MM>-<DD>T09-30-05-123Z/srv/app.conf.
       """
+
+  @id-transfer-script-second-signal
+  Scenario: A second signal while the script undoes the write
+    Given the script gets SIGHUP, SIGINT or SIGTERM during the write, and undoes it
+    When a second such signal comes before the undoing ends
+    Then the script still undoes the write to the end: the file is restored in full from its backup, or a new file is removed
 
   @id-transfer-no-later-undo
   Scenario: The MCP server does not undo a write later
@@ -407,9 +419,9 @@ Feature: Transferring files
     Given the Connection vanishes during `ssh_get` or `ssh_get_sudo`
     Then the call fails with "The Connection to '<host>' vanished during the transfer, and ssh did not log in again. Call ssh_connect to open a new Connection.", the vanished error of every transfer
 
-  @id-transfer-put-sudo-two-steps @approved
+  @id-transfer-put-sudo-two-steps
   Scenario: `ssh_put_sudo` works in two steps
-    When sudo ends after the write step, the Login user's `/bin/sh` removes the folder of the upload step (see `id-sudo-put-write-step` and `id-sudo-put-write-step-undone`).
+    Once sudo ends after the write step, the Login user's `/bin/sh` removes the folder of the upload step (see `id-sudo-put-write-step` and `id-sudo-put-write-step-undone`).
 
     Given an `ssh_put_sudo` call
     Then first, as the Login user, it uploads the file to a private temporary folder on the Host, `"${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-<id>`
@@ -476,7 +488,7 @@ Feature: Transferring files
 
   @id-transfer-vanished-during-upload @approved
   Scenario: The Connection vanishes during the upload step
-    When the Connection vanishes during the write step, the call fails with the error of `id-transfer-vanished-during-write`.
+    A Connection that vanishes during the write step fails the call with the error of `id-transfer-vanished-during-write`.
 
     Given the Connection vanishes during the upload step of `ssh_put_sudo`
     Then the call fails with "The Connection to '<host>' vanished during the upload to a temporary folder, before <path> was written: <path> was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection."

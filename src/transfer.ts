@@ -243,7 +243,7 @@ const setDefaultGroup = (owner: string | undefined) => {
  * `writing`, or `new`; and `done` once it printed its last line or rolled back, before it deletes the temporary
  * backup), so that `UNDO` can put things back: run by `undoScript` after a timeout or abort, or by the script itself
  * when it exits before it is done (SIGHUP, SIGINT, SIGTERM, or a line it cannot print once the Connection vanished; it
- * ignores SIGPIPE). It creates that folder and records `group` first, before it checks the remote path.
+ * ignores SIGPIPE, and on its way out those three signals too, so that none of them stops its undoing). It creates that folder and records `group` first, before it checks the remote path.
  *
  * An existing file is backed up into the Connection's folder `<root>/<stamp>`, unless `recorded` (this Connection
  * recorded its first backup, or created it) or a backup of it is there already, which it never replaces. Otherwise it
@@ -287,7 +287,7 @@ t=${shQuote(o.file)}; want=${o.sha256}; mode=${o.mode ?? DEFAULT_MODE}; w=${o.wo
 fail() { finished=1; printf '%s\\n' "$*" >&2; exit 2; }
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
 (umask 077; mkdir -- "$w") || fail "Cannot create the private temporary folder $w on the Host."
-${UNDO}trap '[ -n "$finished" ] || [ -f "$w/done" ] || undo >&2; rm -rf -- "$w"' EXIT
+${UNDO}trap 'trap "" HUP INT TERM; [ -n "$finished" ] || [ -f "$w/done" ] || undo >&2; rm -rf -- "$w"' EXIT
 trap 'exit 2' HUP INT TERM
 ${PROC_STAT}g=$(procstat $$) && g=\${g%% *} && [ "$g" -ge 2 ] && leader=$(procstat "$g") || fail "Cannot read the process group of the script on the Host from /proc, which ${o.tool} needs to stop the script after a timeout; $t was not changed."
 { printf '%s %s\\n' "$g" "\${leader#* }" > "$w/group.new" && mv -f -- "$w/group.new" "$w/group"; } 2> /dev/null || fail "Cannot write to the private temporary folder $w on the Host; $t was not changed."
@@ -668,10 +668,10 @@ const getSuccessText = (o: {
 
 /**
  * True if what a step on the Host printed must be withheld because it carries the sudo password. Searches the combined
- * output, the error output alone (in the combined output, stdout may split a password), and the reason an error shows.
+ * output, each stream alone (in the combined output, the other one may split a password), and the reason an error shows.
  */
 const holdsPassword = (result: RunResult, password: Redacted.Redacted<string>) =>
-  [result.out, result.stderr, sshReason(result.stderr)].some((text) => mustWithhold(text, password, result.outTruncated));
+  [result.out, result.stdoutTail, result.stderr, sshReason(result.stderr)].some((text) => mustWithhold(text, password, result.outTruncated));
 
 /** What came of undoing a stopped `ssh_put` or `ssh_put_sudo`. */
 interface Undone {
@@ -951,7 +951,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       /** Turn what the write printed into the call's result, and record the file's first backup. */
       const finish = ({ result, undone }: Written, { recorded, record }: Upload) =>
         Effect.gen(function* () {
-          const printed = parsePutOutput(result.out, id);
+          const printed = parsePutOutput(result.stdoutTail, id);
           const note = backupNote(printed, recorded);
           const first = note === undefined ? undefined : firstBackupOf(note);
           const report = yield* checkWriteSucceeded({ tool, host, where, remotePath, handle, password, result, undone, vanish }).pipe(
@@ -987,7 +987,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             });
           }
           // The last such line: the Login user's shell files may print before the script runs.
-          const uploaded = [...up.out.matchAll(/^upload (\/.*)$/gm)].at(-1)?.[1];
+          const uploaded = [...up.stdoutTail.matchAll(/^upload (\/.*)$/gm)].at(-1)?.[1];
           if (up.code !== 0 || uploaded === undefined) {
             return yield* new ToolError({
               message: `${tool} to ${where} failed: ${sshReason(up.stderr) || `exit ${up.code}`} ${remotePath} was not changed.`,

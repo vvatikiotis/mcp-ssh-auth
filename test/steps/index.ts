@@ -24,6 +24,7 @@ import "./transfer-limits.ts";
 import "./transfer-paths.ts";
 import "./transfer-read.ts";
 import "./transfer-record.ts";
+import "./transfer-stderr.ts";
 import "./transfer-undo-fails.ts";
 import "./transfer-undo.ts";
 import "./transfer-write.ts";

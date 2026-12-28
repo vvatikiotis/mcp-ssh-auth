@@ -62,6 +62,7 @@ interface Ended extends HeldPut {
 
 interface World extends TransferWorld {
   ended: ReadonlyArray<Ended>;
+  held: ReadonlyArray<HeldCall>;
   leftWritten: ReadonlyArray<HeldCall>;
   holdAfterTheLastLine: () => Promise<ReadonlyArray<HeldCall>>;
 }
@@ -328,6 +329,41 @@ Then("it undoes nothing, and then deletes the temporary backup", (world: World) 
     expect(one.text).not.toMatch(/Restored|Removed|not changed/);
   }
 });
+
+const restoring = step((path) => `cat -- *ssh-secrets-mcp*${path} * >${path} by *`, HOLD);
+const removing = step((path) => `rm -f -- ${path} *`, HOLD);
+
+Given("the script gets SIGHUP, SIGINT or SIGTERM during the write, and undoes it", async (world: World) => {
+  await startTransfers(world, {});
+  world.held = await holdPuts(
+    world,
+    SIGNALS.flatMap(() => eachHold(KINDS, writesPart)).map((one) => ({ ...one, faults: [one.kind === "new" ? removing : restoring] })),
+  );
+});
+
+When("a second such signal comes before the undoing ends", async (world: World) => {
+  const { docker, held } = world;
+  const nameOf = (nth: number) => SIGNALS[Math.floor(nth / (KINDS.length * PUT_TOOLS.length)) % SIGNALS.length] ?? "TERM";
+  world.ended = await end(world, held, async () => {
+    for (const [nth, one] of held.entries()) signal(docker, one, nameOf(nth));
+    for (const one of held) one.hook.release();
+    for (const [nth, one] of held.entries()) {
+      const undoing = onlyOne(one.faulted, "steps of undoing");
+      const pid = Number.parseInt(await undoing.struck(), 10);
+      expect(remoteFile(docker, one.target)?.contents).toBe(one.kind === "new" ? "part" : "");
+      docker.exec(`kill -${nameOf(nth)} ${pid} ${scriptOf(docker, one)}`);
+      undoing.release();
+    }
+  });
+});
+
+Then(
+  "the script still undoes the write to the end: the file is restored in full from its backup, or a new file is removed",
+  (world: World) => {
+    expect(world.ended).toHaveLength(SIGNALS.length * KINDS.length * PUT_TOOLS.length);
+    expectUndone(world, world.ended);
+  },
+);
 
 const AT_09_30_05_123 = 34_205_123;
 
