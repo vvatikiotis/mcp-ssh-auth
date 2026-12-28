@@ -287,25 +287,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   });
 
   describe("ssh_put refuses on the Host", () => {
-    test.each([
-      ["a setuid file of another user", "daemon:daemon", "4777"],
-      ["a setgid program of another user, in a group of the Login user", `daemon:${USER}`, "2775"],
-      ["a setgid program in a group that the Login user is not in", `${USER}:daemon`, "2755"],
-      ["a setgid file in a group that the Login user is not in", `${USER}:daemon`, "2644"],
-    ])("%s, which would lose its mode", async (_, owner, mode) => {
-      const f = await connected();
-      const target = join(remote, "tool");
-      sshd.exec(`printf old > ${target} && chown ${owner} ${target} && chmod ${mode} ${target}`);
-      const result = await put(f, target, "new\n");
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: ${target} (owner ${owner.replace(":", ", group ")}, mode ${mode}) would lose its mode when the Login user ${USER} writes it. ssh_put_sudo writes through sudo.`,
-      );
-      expect(host.read(target)).toBe("old");
-      expect(host.stat(target).mode).toBe(Number.parseInt(mode, 8));
-      expect(host.exists(backupRoot)).toBe(false);
-    });
-
     test("a missing remote folder, which it does not create", async () => {
       const f = await connected();
       await local.write(join(f.workDir, "a"), "new\n");
@@ -502,11 +483,11 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   const temporaryFolder = `${FIRST_FOLDER}-temporary-[0-9a-f]{16}`;
 
   /** Upload to `target`, and run `change` on the Host as root while the file is on its way. */
-  const putWhile = async (target: string, args: Record<string, unknown>, change: string) => {
+  const putWhile = async (target: string, change: string) => {
     const f = await connected();
     await local.write(join(f.workDir, "app.conf"), "new\n");
     slow("cat");
-    const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target, ...args });
+    const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
     await eventually(() => expect(slowedPrograms()).not.toBe(""));
     sshd.exec(change);
     wakeSlowed();
@@ -517,23 +498,10 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   const withoutWaking = (result: CallToolResult) => textOf(result).replace(" failed: Terminated\n", " failed: ");
 
   describe("ssh_put and a remote file that changes during the upload", () => {
-    test.each([
-      ["a file", {}, (target: string) => `printf old > ${target} && chown ${USER} ${target}`],
-      ["a file, with mode", { mode: "0600" }, (target: string) => `printf old > ${target} && chown ${USER} ${target}`],
-      ["a symlink to another file", {}, (target: string) => `printf old > ${target}.other && chown ${USER} ${target}.other && ln -s ${target}.other ${target}`],
-    ])("%s created meanwhile is not written", async (_, args, create) => {
-      const target = `/tmp/sst-meanwhile`;
-      const result = await putWhile(target, args, create(target));
-      expect(withoutWaking(result)).toBe(`ssh_put to example-host-4:${target} failed: ${target} was created during the upload; it was not changed.`);
-      expect(result.isError).toBe(true);
-      expect(host.read(target)).toBe("old");
-      expect(host.exists(backupRoot)).toBe(false);
-    });
-
     test("a file that got a mode which the write would lose is not written", async () => {
       const target = "/tmp/sst-meanwhile";
       sshd.exec(`printf old > ${target} && chown ${USER}:daemon ${target} && chmod 0755 ${target}`);
-      const result = await putWhile(target, {}, `chmod 2755 ${target}`);
+      const result = await putWhile(target, `chmod 2755 ${target}`);
       expect(withoutWaking(result)).toContain(` failed: ${target} (owner ${USER}, group daemon, mode 2755) would lose its mode when the Login user ${USER} writes it.`);
       expect(host.read(target)).toBe("old");
       expect(host.stat(target).mode).toBe(0o2755);
@@ -542,7 +510,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
     test("a file that lost setuid does not get it back", async () => {
       const target = "/tmp/sst-meanwhile";
       sshd.exec(`printf old > ${target} && chown ${USER}:${USER} ${target} && chmod 4755 ${target}`);
-      const result = await putWhile(target, {}, `chmod 0755 ${target}`);
+      const result = await putWhile(target, `chmod 0755 ${target}`);
       expect(textOf(result)).toMatch(/ The file kept its owner \S+, group \S+, mode 0755\.$/);
       expect(host.read(target)).toBe("new\n");
       expect(host.stat(target).mode).toBe(0o755);

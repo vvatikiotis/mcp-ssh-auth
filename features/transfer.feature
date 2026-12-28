@@ -720,6 +720,23 @@ Feature: Transferring files
     Given `ssh_put` or `ssh_put_sudo` writes an existing file
     Then it keeps its owner, group and mode
 
+  @id-transfer-put-mode-lost
+  Scenario: `ssh_put` to an existing file whose mode the write would lose
+    Linux clears the setuid and setgid bits of a file when a user other than root writes it. Only the owner of the file can set them again, and setgid only as a member of the file's group.
+
+    Given the Login user of `ssh_put` can write an existing file, but the file would not have its mode after the write
+    Then the call fails without writing and without a backup
+    And for /srv/tool on example-host-2, Login user example-user, the error is:
+      """
+      ssh_put to example-host-2:/srv/tool failed: /srv/tool (owner www-data, group www-data, mode 4777) would lose its mode when the Login user example-user writes it. ssh_put_sudo writes through sudo.
+      """
+
+  @id-transfer-put-created-during
+  Scenario: The remote file is created during the upload
+    Given `ssh_put` or `ssh_put_sudo` uploads to a path where nothing exists
+    When something is created at that path after the script on the Host checked it, and before it writes there
+    Then the call fails without writing: "<tool> to <host>:<path> failed: <path> was created during the upload; it was not changed."
+
   @id-transfer-existing-file-mode-owner
   Scenario: `mode` or `owner` passed for an existing file
     Given `mode` or `owner` is passed for an existing file

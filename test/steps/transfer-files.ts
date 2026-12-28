@@ -627,6 +627,80 @@ Then("it keeps its owner, group and mode", async (world: World) => {
   await keepsModeAsRoot(world);
 });
 
+const MODES_LOST = [
+  { path: "/srv/tool", owner: "www-data:www-data", mode: "4777" },
+  { path: `${REMOTE}/setgid-of-another-user`, owner: "daemon:example-user", mode: "2775" },
+  { path: `${REMOTE}/setgid-in-another-group`, owner: "example-user:daemon", mode: "2755" },
+  { path: `${REMOTE}/setgid-file-in-another-group`, owner: "example-user:daemon", mode: "2644" },
+];
+
+Given("the Login user of `ssh_put` can write an existing file, but the file would not have its mode after the write", async (world: World) => {
+  await startTransfers(world, {});
+  prepareHost(
+    world,
+    ["/srv/tool"],
+    MODES_LOST.map(({ path, owner, mode }) => `printf old > ${path} && chown ${owner} ${path} && chmod ${mode} ${path}`),
+  );
+  world.tried = await forEachTool(["ssh_put"], MODES_LOST, (tool, { path }) => put(world, tool, path, {}));
+});
+
+Then("the call fails without writing and without a backup", (world: World) => {
+  expect(world.tried).toHaveLength(MODES_LOST.length);
+  for (const one of world.tried) {
+    const why = `${one.path} (${onTheHost(world.docker, one.path)}) would lose its mode when the Login user example-user writes it. ssh_put_sudo writes through sudo.`;
+    expectError(one, failedText("ssh_put", one.path, why));
+  }
+  expect(world.before).not.toContain(BACKUPS.ssh_put);
+  expectHostUnchanged(world);
+});
+
+Then(/^for (\/\S+) on example-host-2, Login user example-user, the error is:$/, (world: World, path: string, error: DocString) => {
+  expectExample(world, path, error);
+});
+
+const CREATE = `${FAKES}/create`;
+
+const CREATED = [
+  { what: "a file", args: {}, create: (path: string) => `printf old > ${path}` },
+  { what: "a file, with mode", args: { mode: "0600" }, create: (path: string) => `printf old > ${path}` },
+  { what: "a symlink to a file", args: {}, create: (path: string) => `printf old > ${path}.other; ln -s ${path}.other ${path}` },
+  { what: "a symlink to nothing", args: {}, create: (path: string) => `ln -s ${path}.none ${path}` },
+  { what: "a folder", args: {}, create: (path: string) => `mkdir ${path}` },
+  { what: "a FIFO", args: {}, create: (path: string) => `mkfifo ${path}` },
+];
+
+Given("`ssh_put` or `ssh_put_sudo` uploads to a path where nothing exists", async (world: World) => {
+  await startTransfers(world, {});
+  const uploaded = "/tmp/ssh-secrets-mcp-put-*/data";
+  wrapPrograms(world, world.docker, {
+    sha256sum: `case $(readlink /proc/$$/fd/0) in ${uploaded}) if [ -f ${CREATE} ]; then . ${CREATE}; rm -f ${CREATE}; fi;; esac`,
+  });
+});
+
+When("something is created at that path after the script on the Host checked it, and before it writes there", async (world: World) => {
+  const { docker } = world;
+  const tried: Transfer[] = [];
+  for (const tool of PUT_TOOLS) {
+    for (const [n, { what, args, create }] of CREATED.entries()) {
+      const path = `${REMOTE}/${tool}-${n}`;
+      docker.exec(`printf '%s\n' ${shQuote(create(path))} ${shQuote(`find ${path}* -printf '%p %y %i %s %T@\n' > ${SEEN}/${tool}-${n}`)} > ${CREATE}`);
+      const one = await put(world, tool, path, args);
+      expect(docker.exec(`find ${path}* -printf '%p %y %i %s %T@\n'`), `${tool}, ${what}`).toBe(docker.exec(`cat ${SEEN}/${tool}-${n}`));
+      tried.push(one);
+    }
+  }
+  world.tried = tried;
+});
+
+Then(/^the call fails without writing: "(<tool> to <host>:<path> failed: <path> was created during .*)"$/, (world: World, error: string) => {
+  expect(world.tried).toHaveLength(PUT_TOOLS.length * CREATED.length);
+  for (const one of world.tried) expectError(one, error.replace("<tool>", one.tool).replace("<host>", HOST).replaceAll("<path>", one.path));
+  const written = world.docker.exec(`find ${REMOTE} ${BACKUPS.ssh_put} ${BACKUPS.ssh_put_sudo} -type f -printf '%p %s\n' 2>/dev/null; true`);
+  expect(written).toContain(`${REMOTE}/ssh_put-0 3\n`);
+  expect(written.split("\n").filter((line) => line !== "" && !line.endsWith(" 3"))).toEqual([]);
+  expect(written).not.toContain("backups");
+});
+
 const NEW_FILE_ARGUMENTS = [
   { args: { mode: "0644" }, are: "mode is", tools: PUT_TOOLS },
   { args: { mode: "0604" }, are: "mode is", tools: PUT_TOOLS },

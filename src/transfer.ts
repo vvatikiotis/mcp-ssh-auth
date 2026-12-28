@@ -337,7 +337,7 @@ rollback() {
   rm -f -- "$t" && fail "$1; removed the new file."
   fail "$1; could not remove the new file $t."
 }
-if [ -e "$t" ]; then
+if [ -e "$t" ] || [ -L "$t" ]; then
   [ -n "$own" ] || fail "$t was created during the upload; it was not changed."
 ${o.sudo ? "" : RECORD_MODE}${o.recorded ? "  backup_to_temporary\n" : keptBackup}  printf '%s\\n' "$b" > "$w/backup"
   echo "existing-file $own" || exit 2
