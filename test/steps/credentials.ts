@@ -30,6 +30,7 @@ import {
   startServer,
   startWithOwnPrograms,
   SUDO_MARKER,
+  temporaryFolder,
   type Tried,
   tryAfterStoreChange,
 } from "./example-hosts.ts";
@@ -238,8 +239,7 @@ Then(
 );
 
 Given("the config file does not set `pass_store`", async (world: World) => {
-  const home = await onLocal((fs) => fs.makeTempDirectory({ prefix: "sst-home-" }));
-  world.context.onTestFinished(() => onLocal((fs) => fs.remove(home, { recursive: true, force: true })));
+  const home = await temporaryFolder(world, "sst-home-");
   await onLocal((fs) =>
     Effect.gen(function* () {
       yield* fs.makeDirectory(join(home, ".config", "ssh-secrets-mcp"), { recursive: true });

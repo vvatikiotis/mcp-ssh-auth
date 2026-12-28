@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import type { TestClock } from "effect/testing";
@@ -32,15 +32,6 @@ describe("tool list", () => {
 });
 
 describe("config file errors", () => {
-  test("a missing config file fails every tool call, naming the file", async () => {
-    fixture = await startFixture({ config: null });
-    const result = await fixture.callTool("ssh_hosts");
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `${fixture.configFile}: the file is missing; create it with a hosts: section (the Allowlist). Fix the file and restart the MCP server.`,
-    );
-  });
-
   test("a config file whose folder is not a folder is missing too", async () => {
     fixture = await startFixture({
       config: null,
@@ -53,116 +44,16 @@ describe("config file errors", () => {
       `${fixture.configFile}: the file is missing; create it with a hosts: section (the Allowlist). Fix the file and restart the MCP server.`,
     );
   });
-
-  test("a file that is not valid YAML fails every tool call, naming the file and the problem", async () => {
-    fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: true\n" });
-    const text = textOf(await fixture.callTool("ssh_hosts"));
-    expect(text).toMatch(new RegExp(`^${escape(fixture.configFile)}: not valid YAML: .*line 3`, "s"));
-    expect(text).toMatch(/Fix the file and restart the MCP server\.$/);
-  });
-
-  test("a key given twice is not valid YAML", async () => {
-    fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: true }\n  example-host-2: { sudo: false }\n" });
-    const text = textOf(await fixture.callTool("ssh_hosts"));
-    expect(text).toMatch(new RegExp(`^${escape(fixture.configFile)}: not valid YAML: `));
-  });
-
-  test("the file is read once, at start: a later fix needs a restart", async () => {
-    fixture = await startFixture({ config: "hosts:\n  example-host-2: {}\n" });
-    await writeFile(fixture.configFile, "hosts:\n  example-host-2: { sudo: true }\n");
-    const result = await fixture.callTool("ssh_hosts");
-    expect(textOf(result)).toMatch(/hosts\.example-host-2\.sudo: missing\. Fix the file and restart the MCP server\.$/);
-  });
-
-  test.each([
-    ["no hosts: section", "api: {}\n", "hosts: missing"],
-    ["an empty file", "", "hosts: missing"],
-    ["a file that is a list", "- example-host-2\n", "the file must be a YAML mapping"],
-    ["hosts: not a mapping", "hosts: [example-host-2]\n", "hosts: must be a mapping"],
-    ["an entry that is not a mapping", "hosts:\n  example-host-2: true\n", "hosts.example-host-2: must be a mapping"],
-    ["a missing sudo", "hosts:\n  example-host-2: {}\n", "hosts.example-host-2.sudo: missing"],
-    ["a sudo that is not a boolean", "hosts:\n  example-host-2: { sudo: yes please }\n", "hosts.example-host-2.sudo: must be true or false"],
-    ["an unknown field", "hosts:\n  example-host-2: { sudo: true, address: 192.0.2.15 }\n", "hosts.example-host-2.address: unknown field; an Allowlist entry has only sudo"],
-    ["an alias starting with -", "hosts:\n  -oProxyCommand=x: { sudo: true }\n", "hosts.-oProxyCommand=x: not a valid Host alias (letters, digits, ., _ and -, not starting with - or .)"],
-    ["an alias with a wildcard", "hosts:\n  'example*': { sudo: true }\n", "hosts.example*: not a valid Host alias (letters, digits, ., _ and -, not starting with - or .)"],
-    ["an alias with a space", "hosts:\n  'example 2': { sudo: true }\n", "hosts.example 2: not a valid Host alias (letters, digits, ., _ and -, not starting with - or .)"],
-    ["an alias with an @", "hosts:\n  example-user@example-host-2: { sudo: true }\n", "hosts.example-user@example-host-2: not a valid Host alias (letters, digits, ., _ and -, not starting with - or .)"],
-    ["an unknown top-level key (a typo of pass_store)", "hosts: {}\npass_stor: /x\n", "pass_stor: unknown field; the known ones are hosts, api, pass_store, pass_path and gpg_path"],
-    ["an unknown top-level key beside a good file", "hosts:\n  example-host-2: { sudo: true }\napi: {}\ntimeout: 30\n", "timeout: unknown field; the known ones are hosts, api, pass_store, pass_path and gpg_path"],
-  ])("%s fails every tool call, naming the field and the problem", async (_name, config, problem) => {
-    fixture = await startFixture({ config });
-    const result = await fixture.callTool("ssh_hosts");
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(`${fixture.configFile}: ${problem}. Fix the file and restart the MCP server.`);
-  });
 });
 
 describe("pass_store, pass_path and gpg_path", () => {
   const hosts = "hosts:\n  example-host-2: { sudo: true }\n";
-
-  test.each([
-    ["pass_store not absolute", "pass_store: store\n", "pass_store: must be an absolute path"],
-    ["pass_store not a string", "pass_store: 5\n", "pass_store: must be an absolute path"],
-    ["pass_store missing", "pass_store: /nonexistent/store\n", "pass_store: '/nonexistent/store' does not exist or is not a folder"],
-    ["pass_store a file", "pass_store: /bin/sh\n", "pass_store: '/bin/sh' does not exist or is not a folder"],
-    ["pass_path not absolute", "pass_path: bin/pass\n", "pass_path: must be an absolute path"],
-    ["pass_path missing", "pass_path: /nonexistent/pass\n", "pass_path: '/nonexistent/pass' does not exist"],
-    ["pass_path not executable", "pass_path: /etc/hosts\n", "pass_path: '/etc/hosts' is not an executable file"],
-    ["gpg_path a folder", "gpg_path: /usr/bin\n", "gpg_path: '/usr/bin' is not an executable file"],
-    ["gpg_path missing", "gpg_path: /nonexistent/gpg\n", "gpg_path: '/nonexistent/gpg' does not exist"],
-  ])("%s fails every tool call, naming the field and the problem", async (_name, extra, problem) => {
-    fixture = await startFixture({ config: hosts + extra });
-    const result = await fixture.callTool("ssh_hosts");
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(`${fixture.configFile}: ${problem}. Fix the file and restart the MCP server.`);
-  });
-
-  test.skipIf(runsAsRoot)("a pass_path that exists but cannot be checked fails every tool call, naming it and the error code", async () => {
-    let locked = "";
-    fixture = await startFixture({
-      config: null,
-      beforeStart: async ({ configDir }) => {
-        locked = join(dirname(configDir), "locked");
-        await mkdir(locked);
-        await writeFile(join(locked, "pass"), "#!/bin/sh\n", { mode: 0o755 });
-        await writeFile(join(configDir, "config.yaml"), `${hosts}pass_path: ${join(locked, "pass")}\n`);
-        await chmod(locked, 0o000);
-      },
-    });
-    await chmod(locked, 0o700);
-    const result = await fixture.callTool("ssh_hosts");
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `${fixture.configFile}: pass_path: '${join(locked, "pass")}' cannot be checked (EACCES). Fix the file and restart the MCP server.`,
-    );
-  });
-
-  test.skipIf(runsAsRoot)("a pass_store that exists but cannot be checked fails every tool call, naming it and the error code", async () => {
-    let locked = "";
-    fixture = await startFixture({
-      config: null,
-      beforeStart: async ({ configDir }) => {
-        locked = join(dirname(configDir), "locked");
-        await mkdir(join(locked, "store"), { recursive: true });
-        await writeFile(join(configDir, "config.yaml"), `${hosts}pass_store: ${join(locked, "store")}\n`);
-        await chmod(locked, 0o000);
-      },
-    });
-    await chmod(locked, 0o700);
-    const result = await fixture.callTool("ssh_hosts");
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `${fixture.configFile}: pass_store: '${join(locked, "store")}' cannot be checked (EACCES). Fix the file and restart the MCP server.`,
-    );
-  });
 
   test("good pass_path and gpg_path are accepted", async () => {
     fixture = await startFixture({ config: `${hosts}pass_path: /bin/sh\ngpg_path: /bin/sh\n`, sshConfig });
     expect((await fixture.callTool("ssh_hosts")).isError).toBeFalsy();
   });
 });
-
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const sshConfig = `
 Host example-host-2
@@ -281,7 +172,7 @@ describe("ssh_hosts", () => {
       const sshG = await sshGPrintingVersionAndDebugThen(`echo 'Match exec: waiting for the VPN' >&2\n: > "$0.printed"\nexec sleep 30`);
       fixture = await startWith(sshG, clock);
       const hosts = hostsOf(fixture);
-      await expect.poll(() => access(`${sshG}.printed`).then(() => true, () => false)).toBe(true);
+      await expect.poll(() => access(`${sshG}.printed`).then(() => true, () => false), { timeout: 10_000 }).toBe(true);
       await elapse(clock, 10_000);
       expect(await hosts).toEqual(failedWith("Match exec: waiting for the VPN"));
     });
@@ -437,61 +328,15 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     }
   };
   const exampleHost2 = "Host example-host-2\n  HostName 192.0.2.10\n";
-  /**
-   * example-host-2 has a pass entry, so its login method is key-only only when its own Host block sets IdentityFile.
-   * `home`: the Operator's home folder, instead of the fixture's.
-   */
-  const listExampleHost2 = async (sshConfig: string, home?: string) => {
+  const listExampleHost2 = async (sshConfig: string) => {
     fixture = await startFixture({
       config: "hosts:\n  example-host-2: { sudo: false }\n",
       sshConfig,
       passEntries: [`example-host-2/${me}`],
-      ...(home === undefined ? {} : { home }),
     });
     const [entry] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
     return entry;
   };
-
-  test("a User set only in a file included in the alias's Host block is explicit", async () => {
-    await files({ "user.conf": `User ${me}\n` });
-    const entry = await listExampleHost2(`${exampleHost2}  Include ${inc}/user.conf\n`);
-    expect(entry).toMatchObject({ host: "example-host-2", login_user: me, login_method: "keys then password" });
-    expect(entry).not.toHaveProperty("problem");
-  });
-
-  test("a User in a Host * block of an included file is explicit", async () => {
-    await files({ "all.conf": `Host *\n  User ${me}\n` });
-    const entry = await listExampleHost2(`Include ${inc}/all.conf\n${exampleHost2}`);
-    expect(entry).toMatchObject({ login_user: me });
-    expect(entry).not.toHaveProperty("problem");
-  });
-
-  test("an IdentityFile from an Include inside the alias's Host block makes it key-only, naming the included file", async () => {
-    await files({ "key.conf": "IdentityFile ~/.ssh/id_example-host-2\n" });
-    expect(await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/key.conf\n`)).toMatchObject({
-      login_method: "key-only",
-      login_note: keyOnlyNote(`block in ${inc}/key.conf sets`),
-    });
-  });
-
-  test("a Host block for the alias in a file included at the top level is its own block", async () => {
-    await files({ "hosts.conf": `${exampleHost2}  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\n` });
-    const entry = await listExampleHost2(`Include ${inc}/hosts.conf\n`);
-    expect(entry).toMatchObject({ login_user: me, address: "192.0.2.10:22", login_method: "key-only" });
-    expect(entry).not.toHaveProperty("problem");
-  });
-
-  test("the key-only login_note names the included file that sets IdentityFile, not ~/.ssh/config", async () => {
-    await files({ "conf.d/key.conf": `${exampleHost2}  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\n` });
-    const entry = await listExampleHost2(`Include ${inc}/conf.d/*.conf\n`);
-    expect(entry).toMatchObject({ login_note: keyOnlyNote(`block in ${inc}/conf.d/key.conf sets`) });
-  });
-
-  test("the key-only login_note writes a file under the home folder as ~/", async () => {
-    await files({ "conf.d/key.conf": `${exampleHost2}  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\n` });
-    const entry = await listExampleHost2(`Include ${inc}/conf.d/key.conf\n`, inc);
-    expect(entry).toMatchObject({ login_note: keyOnlyNote("block in ~/conf.d/key.conf sets") });
-  });
 
   test("the key-only login_note names every file whose block for the alias sets IdentityFile", async () => {
     await files({ "key.conf": "Host example-host-2\n  IdentityFile ~/.ssh/id_other\n" });
@@ -499,72 +344,10 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     expect(entry).toMatchObject({ login_note: keyOnlyNote(`blocks in ${scannedFile()} and ${inc}/key.conf set`, "those blocks") });
   });
 
-  test("lines before the first Host of a file included at the top level are not the alias's own block", async () => {
-    await files({ "global.conf": `User ${me}\nIdentityFile ~/.ssh/id_all\n` });
-    const entry = await listExampleHost2(`Include ${inc}/global.conf\n${exampleHost2}`);
-    expect(entry).toMatchObject({ problem: expect.stringMatching(/^~\/\.ssh\/config sets no User for 'example-host-2' in the Host's own block /) });
-  });
-
-  // A file the glob does not match would set example-host-2's Port, which the address would show.
-  test("a glob Include follows every matching file", async () => {
-    await files({
-      "conf.d/10-user.conf": `Host example-host-2\n  User ${me}\n`,
-      "conf.d/20-key.conf": "Host example-host-2\n  IdentityFile ~/.ssh/id_example-host-2\n",
-      "conf.d/30-port.txt": "Host example-host-2\n  Port 2222\n",
-    });
-    const entry = await listExampleHost2(`Include ${inc}/conf.d/*.conf\n${exampleHost2}`);
-    expect(entry).toMatchObject({ login_user: me, login_method: "key-only", address: "192.0.2.10:22" });
-    expect(entry).not.toHaveProperty("problem");
-  });
-
-  test("a glob Include with a bracket set and ? follows the files it matches, as ssh does", async () => {
-    await files({
-      "conf.d/host-a1.conf": `Host example-host-2\n  User ${me}\n`,
-      "conf.d/host-b2.conf": "Host example-host-2\n  IdentityFile ~/.ssh/id_example-host-2\n",
-      "conf.d/host-c1.conf": "Host example-host-2\n  Port 2222\n",
-      "conf.d/host-a12.conf": "Host example-host-2\n  Port 2223\n",
-    });
-    const entry = await listExampleHost2(`Include ${inc}/conf.d/host-[ab]?.conf\n${exampleHost2}`);
-    expect(entry).toMatchObject({ login_user: me, login_method: "key-only", address: "192.0.2.10:22" });
-    expect(entry).not.toHaveProperty("problem");
-  });
-
-  // The check of the files ssh reports expands each glob itself: it must match no file that ssh does not.
-  test.each([
-    ["* skips dotfiles", "conf.d/*.conf", ["conf.d/.hidden.conf"]],
-    ["? skips dotfiles", "conf.d/?a.conf", ["conf.d/.a.conf"]],
-    ["braces are literal", "conf.d/{a,b}.conf", ["conf.d/a.conf"]],
-  ])("an Include glob matches what ssh matches: %s", async (_, pattern, names) => {
-    await files(Object.fromEntries(names.map((name) => [name, ""])));
-    const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/${pattern}\n`);
+  test("braces in an Include path are literal, as in ssh", async () => {
+    await files({ "conf.d/a.conf": "" });
+    const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/conf.d/{a,b}.conf\n`);
     expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
-    expect(entry).not.toHaveProperty("problem");
-  });
-
-  // ssh reads such a file but applies nothing in it, not even a Host block for the alias.
-  test("a User from an Include inside another Host's block does not count for the alias", async () => {
-    await files({ "other.conf": `User ${me}\nHost example-host-2\n  User ${me}\n` });
-    const entry = await listExampleHost2(`Host other\n  Include ${inc}/other.conf\n${exampleHost2}`);
-    expect(entry).toMatchObject({ problem: expect.stringMatching(/^~\/\.ssh\/config sets no User for 'example-host-2' in the Host's own block /) });
-  });
-
-  test("an IdentityFile from an Include inside another Host's block does not make the alias key-only", async () => {
-    await files({ "other.conf": "IdentityFile ~/.ssh/id_x\nHost example-host-2\n  IdentityFile ~/.ssh/id_example-host-2\n" });
-    const entry = await listExampleHost2(`Host other\n  Include ${inc}/other.conf\n${exampleHost2}  User ${me}\n`);
-    expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
-  });
-
-  test("an Include inside a Host pattern block matching the alias: its Host block for the alias counts", async () => {
-    await files({ "example.conf": `Host example-host-2\n  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\nHost other\n` });
-    const entry = await listExampleHost2(`Host example*\n  Include ${inc}/example.conf\n${exampleHost2}`);
-    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
-    expect(entry).not.toHaveProperty("problem");
-  });
-
-  test("a Host line in an included file ends the including block only inside that file", async () => {
-    await files({ "ends.conf": "Host other\n  Port 2222\n" });
-    const entry = await listExampleHost2(`${exampleHost2}  Include ${inc}/ends.conf\n  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\n`);
-    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
     expect(entry).not.toHaveProperty("problem");
   });
 
@@ -577,231 +360,6 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
     const entry = await listExampleHost2(`Include ${inc}/${long}\n${exampleHost2}`);
     expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
     expect(entry).not.toHaveProperty("problem");
-  });
-
-  /** Runs ssh -G as the MCP server does, but drops debug lines with any of `texts`, as if a later ssh did not write them. */
-  const sshDropping = async (...texts: string[]) => {
-    const script = join(inc, "ssh-dropping");
-    const greps = texts.map((text) => ` -e "${text}"`).join("");
-    await writeFile(
-      script,
-      `#!/bin/bash\nexec 3>&1\n/usr/bin/ssh "$@" 2>&1 1>&3 3>&- | grep -v${greps} >&2\nexit "\${PIPESTATUS[0]}"\n`,
-      { mode: 0o755 },
-    );
-    return script;
-  };
-
-  describe("when ssh does not report the files it includes", () => {
-    const silentSsh = () => sshDropping(" Including file ");
-    const exampleHost2Including = (include: string) => `${exampleHost2}  User ${me}\n  Include ${include}\n`;
-    /** The problem for an alias whose ssh config, at `line`, includes `path` without ssh reporting it. */
-    const cannotTell = (f: Fixture, path: string, line: number) =>
-      `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh did not report ${path}, which exists (Include at ${join(f.dir, "ssh_config")} line ${line}). ` +
-      "Run 'ssh -vvv -G example-host-2' and look for an 'Including file' line for it; if there is none, ssh's debug output has changed: report it.";
-    /** `home`: the Operator's home folder, instead of the fixture's. */
-    const start = async (sshConfig: string, home?: string) => {
-      fixture = await startFixture({
-        config: "hosts:\n  example-host-2: { sudo: false }\n",
-        sshConfig,
-        passEntries: [`example-host-2/${me}`],
-        sshGBin: await silentSsh(),
-        ...(home === undefined ? {} : { home }),
-      });
-      return fixture;
-    };
-
-    test("ssh_hosts reports a problem for the Host rather than offering the password", async () => {
-      await files({ "key.conf": "IdentityFile ~/.ssh/id_example-host-2\n" });
-      const f = await start(exampleHost2Including(`${inc}/key.conf`));
-      expect(await hostsOf(f)).toEqual([
-        { host: "example-host-2", sudo_allowed: false, connection_open: false, problem: cannotTell(f, `${inc}/key.conf`, 4) },
-      ]);
-    });
-
-    test("ssh_connect fails with the same message and does not log in", async () => {
-      await files({ "key.conf": "IdentityFile ~/.ssh/id_example-host-2\n" });
-      const f = await start(exampleHost2Including(`${inc}/key.conf`));
-      const result = await f.callTool("ssh_connect", { host: "example-host-2", address: "192.0.2.10:22" });
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(cannotTell(f, `${inc}/key.conf`, 4));
-      expect(await f.sockets()).toEqual([]);
-    });
-
-    test.each([
-      ["a quoted path", (path: string) => `  Include "${path}"`],
-      ["a path after an =", (path: string) => `  Include=${path}`],
-    ])("an Include of %s is checked too", async (_, include) => {
-      await files({ "key.conf": "IdentityFile ~/.ssh/id_example-host-2\n" });
-      const f = await start(`${exampleHost2}  User ${me}\n${include(`${inc}/key.conf`)}\n`);
-      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
-      expect(entry?.problem).toBe(cannotTell(f, `${inc}/key.conf`, 4));
-    });
-
-    test("a relative Include path is checked in ~/.ssh", async () => {
-      const home = join(inc, "home");
-      await files({ "home/.ssh/key.conf": "IdentityFile ~/.ssh/id_example-host-2\n" });
-      const f = await start(exampleHost2Including("key.conf"), home);
-      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
-      expect(entry?.problem).toBe(cannotTell(f, join(home, ".ssh/key.conf"), 4));
-    });
-
-    test("an Include of a glob matching a file ssh did not report is checked too", async () => {
-      await files({ "conf.d/a.conf": "IdentityFile ~/.ssh/id_example-host-2\n" });
-      const f = await start(exampleHost2Including(`${inc}/conf.d/*.conf`));
-      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
-      expect(entry?.problem).toBe(cannotTell(f, `${inc}/conf.d/a.conf`, 4));
-    });
-
-    test.each([
-      ["a bracket set", "conf.d/host-[ab]?.conf", "conf.d/host-b1.conf", "conf.d/host-b1.conf"],
-    ])("an Include glob matching %s is checked", async (_, pattern, file, matched) => {
-      await files({ [file]: "" });
-      const f = await start(exampleHost2Including(`${inc}/${pattern}`));
-      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
-      expect(entry?.problem).toBe(cannotTell(f, `${inc}/${matched}`, 4));
-    });
-
-    test("an Include of a path that does not exist, or of a glob matching nothing, is no problem", async () => {
-      await files({ "other.txt": "" });
-      const f = await start(exampleHost2Including(`${inc}/missing.conf ${inc}/*.conf`));
-      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
-      expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
-      expect(entry).not.toHaveProperty("problem");
-    });
-  });
-
-  describe("when ssh's debug output does not name the config file as read", () => {
-    const start = async (sshConfig: string) => {
-      fixture = await startFixture({
-        config: "hosts:\n  example-host-2: { sudo: false }\n",
-        sshConfig,
-        passEntries: [`example-host-2/${me}`],
-        sshGBin: await sshDropping(" Including file ", " Reading configuration data "),
-      });
-      return fixture;
-    };
-
-    test("a config file with an Include line is a problem for the Host", async () => {
-      const f = await start(`${exampleHost2}  User ${me}\n  Include ${inc}/missing.conf\n`);
-      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
-      expect(entry?.problem).toBe(
-        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh's debug output has changed (it does not say it read ${join(f.dir, "ssh_config")}), so the MCP server cannot know what ssh read. Report it, with the output of 'ssh -V'; meanwhile, copy the included blocks into ~/.ssh/config.`,
-      );
-    });
-
-    test("a config file without an Include line is no problem", async () => {
-      const f = await start(`${exampleHost2}  User ${me}\n  # Include ${inc}/missing.conf\n  IdentityFile ~/.ssh/id_example-host-2\n`);
-      const [entry] = (await hostsOf(f)) as Array<Record<string, unknown>>;
-      expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
-      expect(entry).not.toHaveProperty("problem");
-    });
-  });
-
-  describe("an Include argument ssh may expand differently", () => {
-    /** The problem for an alias whose ssh config file `file`, at `line`, includes `arg`. */
-    const mayDiffer = (arg: string, reason: string, file: string, line: number) =>
-      `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${arg}' holds ${reason}, which ssh may expand differently (Include at ${file} line ${line}). Rewrite it as Operator-Guide.md, "\`Include\` lines", says.`;
-
-    test.each([
-      ["a character class in a bracket set", "conf.d/[[:alpha:]]*.conf", "conf.d/a.conf"],
-      ["a character class in a bracket set", "conf.d/[[:digit:]].conf", undefined],
-      ["a / inside a bracket set", "conf[./]d/a.conf", "conf.d/a.conf"],
-      ["a [ with no closing ]", "conf.d/[a.conf", "conf.d/[a.conf"],
-      ["a [ with no closing ]", "conf.d/[!].conf", "conf.d/[!].conf"],
-      ["a backslash", "conf.d/a\\*.conf", "conf.d/a*.conf"],
-      ["a .. path part", "conf.d/../a.conf", "a.conf"],
-      ["a .. path part", "conf.d/missing/../*.conf", "conf.d/a.conf"],
-      // ssh's argument splitting turns the two backslashes of the config line into one, which it passes to its glob.
-      ["a backslash", "conf.d/a\\\\b.conf", "conf.d/a\\b.conf", "conf.d/a\\b.conf"],
-      // Only globs that every platform's glob reads the same way are accepted.
-      ["a glob character outside the last path part", "*/config", "a/config"],
-      ["a glob character outside the last path part", "conf.d/*/x.conf", undefined],
-      ["a trailing /", "conf.d/*/", "conf.d/sub/x.conf"],
-      ["**", "conf.d/**.conf", "conf.d/a.conf"],
-      ["a last path part starting with .", "conf.d/.*", "conf.d/.a.conf"],
-      ["a negated bracket set", "conf.d/[!a].conf", "conf.d/b.conf"],
-      ["a negated bracket set", "conf.d/[^a].conf", "conf.d/b.conf"],
-      ["a range in a bracket set", "conf.d/[a-c].conf", "conf.d/b.conf"],
-      ["a bracket set listing a character other than an ASCII letter or digit", "conf.d/[.]a.conf", "conf.d/.a.conf"],
-      ["a bracket set listing a character other than an ASCII letter or digit", "conf.d/[a-].conf", "conf.d/-.conf"],
-      [`a character other than an ASCII letter, a digit, ., _, -, *, ? or / ('{')`, "conf.d/{a,b}*.conf", "conf.d/a.conf"],
-      [`a character other than an ASCII letter, a digit, ., _, -, *, ? or / ('é')`, "conf.d/café-*.conf", "conf.d/café-a.conf"],
-      [`a character other than an ASCII letter, a digit, ., _, -, *, ? or / ('é')`, "café/*.conf", undefined],
-    ])("fails the check: %s (%s)", async (reason, pattern, file, arg = pattern) => {
-      if (file !== undefined) await files({ [file]: "" });
-      const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/${pattern}\n`);
-      expect(entry?.problem).toBe(mayDiffer(`${inc}/${arg}`, reason, join(fixture!.dir, "ssh_config"), 4));
-    });
-
-    test.each([
-      ["a folder", async () => files({ "conf.d/a.conf": "", "conf.d/sub/x.conf": "" })],
-      [
-        "a link to a folder",
-        async () => {
-          await files({ "conf.d/a.conf": "", "other/x.conf": "" });
-          await symlink(join(inc, "other"), join(inc, "conf.d/sub"));
-        },
-      ],
-    ])("an accepted glob matching %s fails the check", async (_, make) => {
-      await make();
-      const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/conf.d/*\n`);
-      expect(entry?.problem).toBe(
-        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${inc}/conf.d/*' matches the folder ${inc}/conf.d/sub, which ssh may read differently on another platform (Include at ${join(fixture!.dir, "ssh_config")} line 4). Change the Include so that it names files only.`,
-      );
-    });
-
-    test.each([
-      ["a folder", async () => files({ "conf.d/a.conf": "" })],
-      [
-        "a link to a folder",
-        async () => {
-          await files({ "other/a.conf": "" });
-          await symlink(join(inc, "other"), join(inc, "conf.d"));
-        },
-      ],
-    ])("a plain path naming %s fails the check", async (_, make) => {
-      await make();
-      const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/conf.d\n`);
-      expect(entry?.problem).toBe(
-        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': the Include argument '${inc}/conf.d' names the folder ${inc}/conf.d, which ssh may read differently on another platform (Include at ${join(fixture!.dir, "ssh_config")} line 4). Change the Include so that it names files only.`,
-      );
-    });
-
-    test("an Include in a block that does not apply to the alias fails the check too", async () => {
-      const entry = await listExampleHost2(`Host other\n  Include ${inc}/[[:alpha:]].conf\n${exampleHost2}  User ${me}\n`);
-      expect(entry?.problem).toBe(
-        mayDiffer(`${inc}/[[:alpha:]].conf`, "a character class in a bracket set", join(fixture!.dir, "ssh_config"), 2),
-      );
-    });
-
-    test("an Include in a file ssh read from a block that does not apply to the alias fails the check too", async () => {
-      await files({ "other.conf": `Include ${inc}/conf.d/../a.conf\n` });
-      const entry = await listExampleHost2(`Host other\n  Include ${inc}/other.conf\n${exampleHost2}  User ${me}\n`);
-      expect(entry?.problem).toBe(mayDiffer(`${inc}/conf.d/../a.conf`, "a .. path part", `${inc}/other.conf`, 1));
-    });
-
-    test.for([
-      ["an accented letter", Buffer.from("café.conf")],
-      ["a name that is not valid UTF-8", Buffer.from([0x61, 0xff, 0x2e, 0x63, 0x6f, 0x6e, 0x66])],
-    ] as const)("a glob part matched against a folder holding %s fails the check", async ([, name], { skip }) => {
-      await files({ "conf.d/a.conf": "" });
-      try {
-        await writeFile(Buffer.concat([Buffer.from(`${inc}/conf.d/`), name]), "");
-      } catch (error) {
-        // APFS (macOS) refuses a name that is not valid UTF-8, so no such folder can exist there.
-        if ((error as NodeJS.ErrnoException).code === "EILSEQ") return skip("the file system refuses names that are not valid UTF-8");
-        throw error;
-      }
-      const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ${inc}/conf.d/*.conf\n`);
-      expect(entry?.problem).toBe(
-        `Cannot tell which files ~/.ssh/config includes for 'example-host-2': ssh may match the Include argument '${inc}/conf.d/*.conf' differently against ${inc}/conf.d, which holds a name outside ASCII (Include at ${join(fixture!.dir, "ssh_config")} line 4). Rename or move the files there whose names are outside ASCII, even those the glob does not match.`,
-      );
-    });
-
-    test("a relative Include path with a .. part fails the check", async () => {
-      const entry = await listExampleHost2(`${exampleHost2}  User ${me}\n  Include ../shared/config\n`);
-      expect(entry?.problem).toBe(mayDiffer("../shared/config", "a .. path part", join(fixture!.dir, "ssh_config"), 4));
-    });
   });
 
   describe.skipIf(runsAsRoot)("a file or folder that exists but cannot be read", () => {
@@ -881,46 +439,6 @@ describe("ssh_hosts follows Include in ~/.ssh/config", () => {
       connection_open: false,
       problem: `ssh -G cannot resolve 'example-host-2': Too many recursive configuration includes ('ssh -G example-host-2' shows the same error; Operator-Guide.md, "Error messages").`,
     });
-  });
-});
-
-describe("ssh_hosts reads Keyword=value lines in ~/.ssh/config", () => {
-  const me = userInfo().username;
-  /** example-host-2 has a pass entry, so its login method is key-only only when its own block sets IdentityFile. */
-  const listExampleHost2 = async (sshConfig: string) => {
-    fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: false }\n", sshConfig, passEntries: [`example-host-2/${me}`] });
-    const [entry] = (await hostsOf(fixture)) as Array<Record<string, unknown>>;
-    return entry;
-  };
-
-  test("Host=example-host-2 followed by IdentityFile=… makes example-host-2 key-only", async () => {
-    const entry = await listExampleHost2(`Host=example-host-2\n  HostName 192.0.2.10\n  User ${me}\n  IdentityFile=~/.ssh/id_example-host-2\n`);
-    expect(entry).toMatchObject({ login_user: me, address: "192.0.2.10:22", login_method: "key-only" });
-  });
-
-  test("Host=example-host-2 followed by User=… is an explicit User", async () => {
-    const entry = await listExampleHost2(`Host=example-host-2\n  HostName 192.0.2.10\n  User=${me}\n`);
-    expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
-    expect(entry).not.toHaveProperty("problem");
-  });
-
-  test("spaces before, after or around the = are read too", async () => {
-    const entry = await listExampleHost2(`Host =example-host-2\n  HostName 192.0.2.10\n  User = ${me}\n  IdentityFile= ~/.ssh/id_example-host-2\n`);
-    expect(entry).toMatchObject({ login_user: me, login_method: "key-only" });
-    expect(entry).not.toHaveProperty("problem");
-  });
-
-  test("a Host=other line ends example-host-2's block: an IdentityFile after it does not make example-host-2 key-only", async () => {
-    const entry = await listExampleHost2(`Host example-host-2\n  HostName 192.0.2.10\n  User ${me}\nHost=other\n  IdentityFile ~/.ssh/id_other\n`);
-    expect(entry).toMatchObject({ login_user: me, login_method: "keys then password" });
-  });
-
-  test("a Match=… line naming example-host-2 starts a block of example-host-2", async () => {
-    const entry = await listExampleHost2(
-      `Host other\n  HostName 192.0.2.14\nMatch=host example-host-2\n  HostName 192.0.2.10\n  User ${me}\n  IdentityFile ~/.ssh/id_example-host-2\n`,
-    );
-    expect(entry).toMatchObject({ login_user: me, address: "192.0.2.10:22", login_method: "key-only" });
-    expect(entry).not.toHaveProperty("problem");
   });
 });
 

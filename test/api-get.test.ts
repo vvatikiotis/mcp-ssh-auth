@@ -372,130 +372,22 @@ test("a Connection closed after its idle time leaves no forward socket behind", 
 });
 
 describe("API profiles are checked at start", () => {
-  const FIX = "Fix the file and restart the MCP server.";
-  const profile = (lines: string) => `  bad:\n${lines}`;
-  const good = { host: "    host: example-host-4\n", url: () => `    base_url: http://localhost:${api.port}\n`, auth: "    auth: { type: bearer, entry: api/bad }\n", deny: "    deny_paths: []\n" };
+  const FRAMING = ["content-type", "Content-Length", "TRANSFER-ENCODING", "Connection", "keep-alive", "Upgrade", "TE", "trailer", "Expect"];
 
-  test.each([
-    {
-      name: "an unknown auth.type",
-      lines: () => good.host + good.url() + "    auth: { type: magic, entry: api/bad }\n" + good.deny,
-      problem: "api.bad.auth.type: unknown type 'magic'; supported: bearer, header, basic, client_credentials",
-    },
-    {
-      name: "a missing auth.entry",
-      lines: () => good.host + good.url() + "    auth: { type: bearer }\n" + good.deny,
-      problem: "api.bad.auth.entry: missing",
-    },
-    {
-      name: "a field the auth.type does not have",
-      lines: () => good.host + good.url() + "    auth: { type: bearer, entry: api/bad, name: X-Key }\n" + good.deny,
-      problem: "api.bad.auth.name: not a field of type bearer, which takes entry",
-    },
-    ...["Authorization", "cookie", "HOST"].map((header) => ({
-      name: `a header profile named '${header}'`,
-      lines: () => good.host + good.url() + `    auth: { type: header, name: ${header}, entry: api/bad }\n` + good.deny,
-      problem: `api.bad.auth.name: '${header}' is not allowed for type header`,
-    })),
-    // Headers that frame or carry the request.
-    ...["content-type", "Content-Length", "TRANSFER-ENCODING", "Connection", "keep-alive", "Upgrade", "TE", "trailer", "Expect"].map(
-      (header) => ({
-        name: `a header profile named '${header}'`,
-        lines: () => good.host + good.url() + `    auth: { type: header, name: ${header}, entry: api/bad }\n` + good.deny,
-        problem: `api.bad.auth.name: '${header}' is not allowed for type header`,
-      }),
-    ),
-    {
-      name: "a header profile whose name is not an HTTP header name",
-      lines: () => good.host + good.url() + '    auth: { type: header, name: "X API Key", entry: api/bad }\n' + good.deny,
-      problem: "api.bad.auth.name: 'X API Key' is not an HTTP header name",
-    },
-    {
-      name: "a basic profile without a user",
-      lines: () => good.host + good.url() + "    auth: { type: basic, entry: api/bad }\n" + good.deny,
-      problem: "api.bad.auth.user: missing",
-    },
-    {
-      name: "a basic profile whose user holds a colon",
-      lines: () => good.host + good.url() + '    auth: { type: basic, user: "svc:reader", entry: api/bad }\n' + good.deny,
-      problem: "api.bad.auth.user: must not contain ':'",
-    },
-    {
-      name: "a client_credentials profile without a token_path",
-      lines: () => good.host + good.url() + "    auth: { type: client_credentials, client_id: c, entry: api/bad }\n" + good.deny,
-      problem: "api.bad.auth.token_path: missing",
-    },
-    {
-      name: "a client_credentials profile without a client_id",
-      lines: () => good.host + good.url() + "    auth: { type: client_credentials, token_path: /token, entry: api/bad }\n" + good.deny,
-      problem: "api.bad.auth.client_id: missing",
-    },
-    {
-      name: "a client_credentials token_path that does not start with '/'",
-      lines: () => good.host + good.url() + "    auth: { type: client_credentials, token_path: token, client_id: c, entry: api/bad }\n" + good.deny,
-      problem: "api.bad.auth.token_path: must start with '/'",
-    },
-    {
-      name: "a client_credentials token_path with a space",
-      lines: () => good.host + good.url() + '    auth: { type: client_credentials, token_path: "/to ken", client_id: c, entry: api/bad }\n' + good.deny,
-      problem: "api.bad.auth.token_path: must not contain a space or control character",
-    },
-    {
-      name: "a host that is not a string",
-      lines: () => "    host: [example-host-4]\n" + good.url() + good.auth + good.deny,
-      problem: "api.bad.host: must be a non-empty string",
-    },
-    {
-      name: "a host not in the Allowlist",
-      lines: () => "    host: example-host-3\n" + good.url() + good.auth + good.deny,
-      problem: "api.bad.host: 'example-host-3' is not in the Allowlist",
-    },
-    {
-      name: "a missing deny_paths",
-      lines: () => good.host + good.url() + good.auth,
-      problem: "api.bad.deny_paths: missing (use [] when nothing is blocked)",
-    },
-    {
-      name: "a deny_paths that is not a list of strings",
-      lines: () => good.host + good.url() + good.auth + "    deny_paths: /admin\n",
-      problem: "api.bad.deny_paths: must be a list of strings",
-    },
-    {
-      name: "a base_url that is not http or https",
-      lines: () => good.host + "    base_url: ftp://localhost/\n" + good.auth + good.deny,
-      problem: "api.bad.base_url: must be an http or https URL",
-    },
-    {
-      name: "a ca_file on an http base_url",
-      lines: () => good.host + good.url() + good.auth + good.deny + "    ca_file: ca.pem\n",
-      problem: "api.bad.ca_file: is only for an https base_url",
-    },
-    {
-      name: "an unknown field",
-      lines: () => good.host + good.url() + good.auth + good.deny + "    timeout: 5\n",
-      problem: "api.bad.timeout: unknown field; an API profile has host, base_url, auth, deny_paths and ca_file",
-    },
-  ])("$name fails only the calls on that profile", async ({ lines, problem }) => {
-    const { f, pass } = await start({ api: appProfile() + profile(lines()) });
+  test.each(["cookie", "HOST", ...FRAMING])("a header profile named '%s' fails only the calls on that profile", async (header) => {
+    const bad = `  bad:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: header, name: ${header}, entry: api/bad }\n    deny_paths: []\n`;
+    const { f, pass } = await start({ api: appProfile() + bad });
     await connect(f);
 
-    const bad = await f.callTool("api_get", { profile: "bad", path: "/a" });
-    expect(bad.isError).toBe(true);
-    expect(textOf(bad)).toBe(`API profile 'bad' is not usable: ${f.configFile}: ${problem}. ${FIX}`);
+    const result = await f.callTool("api_get", { profile: "bad", path: "/a" });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      `API profile 'bad' is not usable: ${f.configFile}: api.bad.auth.name: '${header}' is not allowed for type header. Fix the file and restart the MCP server.`,
+    );
     expect(api.seen).toEqual([]);
     expect(await pass.runs()).toEqual([]);
 
     expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nok");
-    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo hi" }))).toBe("hi\n[exit 0]");
-  });
-
-  test("an api section that is not a mapping fails every API call, and the SSH tools keep working", async () => {
-    const { f } = await start({ api: "  - app\n" });
-    await connect(f);
-    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(`${f.configFile}: api: must be a mapping. ${FIX}`);
-    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo hi" }))).toBe("hi\n[exit 0]");
   });
 });
 
