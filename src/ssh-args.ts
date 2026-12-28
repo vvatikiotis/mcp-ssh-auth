@@ -8,7 +8,7 @@ import { SSH_BIN } from "./ssh-config.ts";
 
 /** What every ssh call for one Connection needs. */
 export interface ConnectionHandle {
-  /** An ssh config file for `-F`; unset: ssh reads its usual files. */
+  /** An ssh config file for `-F`; unset: ssh reads its usual files. `ssh -O` commands read none. */
   readonly configFile?: string;
   readonly controlPath: string;
   readonly loginUser: string;
@@ -71,8 +71,8 @@ export const masterArgs = (handle: ConnectionHandle, login: LoginMethod, idleTim
   ...options(
     "ControlMaster=yes",
     `ControlPersist=${idleTimeout}`,
-    // What the Host sends below ERROR (a login banner, keyboard-interactive instructions, its reason for
-    // disconnecting) is not printed: the agent must get no text from the Host.
+    // What the Host sends below ERROR (a login banner, keyboard-interactive instructions) is not printed: the agent
+    // must get no text from the Host. Its reason for disconnecting is printed; `loginReason` keeps it from the agent.
     "LogLevel=ERROR",
     "StrictHostKeyChecking=yes",
     `ConnectTimeout=${CONNECT_TIMEOUT_S}`,
@@ -124,12 +124,12 @@ export const runRemote = (handle: ConnectionHandle, command: string, options: Ru
   );
 
 /**
- * What every `ssh -O` command needs. `ControlMaster=no` keeps a `ControlMaster yes` or `ask` in `~/.ssh/config` from
- * making ssh skip the control socket and log in to the Host, and `NO_FALLBACK_LOGIN` stops any login should one still
- * be tried. `LogLevel=ERROR` keeps a `LogLevel QUIET` there from hiding ssh's line.
+ * What every `ssh -O` command needs (`id-tools-ssh-o-control-socket-only`, `id-tools-ssh-o-log-level`). `-F /dev/null`
+ * keeps `ssh -O forward` from adding the forwards of the Host's block (`id-connect-no-forwarding`).
  */
-const controlCommand = (handle: ConnectionHandle, command: string) => [
-  ...configArgs(handle),
+const controlCommand = (command: string) => [
+  "-F",
+  "/dev/null",
   ...options("ControlMaster=no", "LogLevel=ERROR"),
   ...NO_FALLBACK_LOGIN,
   "-O",
@@ -137,17 +137,17 @@ const controlCommand = (handle: ConnectionHandle, command: string) => [
 ];
 
 /** `ssh -O exit`: tells the master to close. */
-export const exitArgs = (handle: ConnectionHandle): string[] => [...controlCommand(handle, "exit"), ...tail(handle)];
+export const exitArgs = (handle: ConnectionHandle): string[] => [...controlCommand("exit"), ...tail(handle)];
 
 /** `ssh -O check`: asks the master whether it is running. */
-export const checkArgs = (handle: ConnectionHandle): string[] => [...controlCommand(handle, "check"), ...tail(handle)];
+export const checkArgs = (handle: ConnectionHandle): string[] => [...controlCommand("check"), ...tail(handle)];
 
 /**
  * `ssh -O forward`: the master adds a forward from the local Unix socket `socket` to `remoteHost:remotePort` as seen
  * from the Host. No new login. Nothing here may clear the forward, so no `ClearAllForwardings`.
  */
 export const forwardArgs = (handle: ConnectionHandle, socket: string, remoteHost: string, remotePort: number): string[] => [
-  ...controlCommand(handle, "forward"),
+  ...controlCommand("forward"),
   "-L",
   `${socket}:${remoteHost}:${remotePort}`,
   ...tail(handle),

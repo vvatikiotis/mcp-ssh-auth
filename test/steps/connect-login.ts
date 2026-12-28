@@ -17,7 +17,7 @@ import { expect, vi } from "vitest";
 import { shQuote } from "../../src/shell.ts";
 import type { DockerSshd } from "../docker-sshd.ts";
 import { failingFileSystem } from "../failing-file-system.ts";
-import { type FixtureOptions, onLocal, runsAsRoot, textOf } from "../fixture.ts";
+import { type Fixture, type FixtureOptions, onLocal, runsAsRoot, textOf } from "../fixture.ts";
 import { configOf, fakeSsh } from "./config-include.ts";
 import {
   type Attempts,
@@ -45,7 +45,7 @@ import {
 } from "./connect-hosts.ts";
 import { CREDENTIAL, type DocString, exists, listHosts, LOGIN_ENTRY, onlyOne, programsOf, temporaryFolder, unreadableStores } from "./example-hosts.ts";
 import { freePort, listening } from "../sshd.ts";
-import { localSshd } from "./servers.ts";
+import { localSshd, type ScenarioWorld } from "./servers.ts";
 import { loginsSeen, watchPrograms } from "./tool-calls.ts";
 import { controlSocketOf, effectiveOptions, killMasters } from "./tools-control-socket.ts";
 
@@ -69,10 +69,13 @@ const THIRD = "example-host-3";
 const SIXTH = "example-host-6";
 const SEVENTH = "example-host-7";
 
-const LISTENING = "Server listening on 0.0.0.0 port 22.";
-const SSHD_CONFIG = "/etc/ssh/sshd_config.d/00-sst.conf";
+/** What the Docker sshd logs when it starts or loads its config again. */
+export const LISTENING = "Server listening on 0.0.0.0 port 22.";
+/** A config file of the Docker sshd that a scenario makes, and removes when it ends. */
+export const SSHD_CONFIG = "/etc/ssh/sshd_config.d/00-sst.conf";
 
-const reloadSshd = async (docker: DockerSshd, change: string) => {
+/** Run `change`, a shell command, in the Docker sshd, which then loads its config again. */
+export const reloadSshd = async (docker: DockerSshd, change: string) => {
   const starts = () => docker.log().split(LISTENING).length;
   const before = starts();
   docker.exec(`${change} && kill -HUP 1`);
@@ -544,15 +547,17 @@ const expectNoPassphrase = async (world: World) => {
   const side = await startSide(world, { tool: "ssh_connect", user: "example-user" }, [HOST], docker.hostBlock(HOST, "example-user") + everyHostKey(key), {});
   const before = docker.log().length;
   expect(await opened(side, HOST)).toContain(`; login: password from pass entry ${LOGIN_ENTRY}).`);
-  const byHand = spawnSync(SSH, ["-F", configOf(side.f), HOST, "true"], {
-    encoding: "utf8",
-    env: { SSH_ASKPASS: await answering(world, CREDENTIAL), SSH_ASKPASS_REQUIRE: "force" },
-  });
+  const byHand = await sshByHand(world, side.f, HOST, CREDENTIAL);
   expect(byHand.status, byHand.stderr).toBe(0);
   await expect.poll(() => docker.log().slice(before), { timeout: 10_000 }).toContain("Accepted publickey for example-user ");
 };
 
-const answering = (world: World, answer: string) => fakeSsh(world, `echo ${shQuote(answer)}`);
+/** Run `ssh <host>` by hand, with the MCP server's `~/.ssh/config`. A program gives `answer` to each question of ssh. */
+export const sshByHand = async (world: ScenarioWorld, f: Fixture, host: string, answer: string, options: ReadonlyArray<string> = []) =>
+  spawnSync(SSH, ["-F", configOf(f), ...options.flatMap((option) => ["-o", option]), host, "true"], {
+    encoding: "utf8",
+    env: { SSH_ASKPASS: await fakeSsh(world, `echo ${shQuote(answer)}`), SSH_ASKPASS_REQUIRE: "force" },
+  });
 
 Then("it gets no answer", async (world: World) => {
   letExampleUserUseTheKey(world, world.docker);
@@ -595,10 +600,7 @@ Given("the Host's host key is unknown or changed", async (world: World) => {
 });
 
 const acceptByHand = async (world: World, { side, host }: Refused) => {
-  const { status, stderr } = spawnSync(SSH, ["-F", configOf(side.f), host, "true"], {
-    encoding: "utf8",
-    env: { SSH_ASKPASS: await answering(world, "yes"), SSH_ASKPASS_REQUIRE: "force" },
-  });
+  const { status, stderr } = await sshByHand(world, side.f, host, "yes");
   expect(status, stderr).toBe(0);
 };
 

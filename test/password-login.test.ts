@@ -108,12 +108,4 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
     expect(await pass.runs()).toBe(0);
   });
 
-  test("no entry: login uses keys only, and says no password was offered", async () => {
-    const pass = await fakePass(`${PWUSER_PASSWORD}\\n`);
-    const f = await start({ pass: pass.path, passEntries: [] });
-    const result = await connect(f);
-    expect(textOf(result)).toMatch(/no pass entry <…>\/example-host-5\/pwuser exists, so no password was offered\. /);
-    expect(textOf(result)).toMatch(/For password login, the Operator adds it: PASSWORD_STORE_DIR=\S+ pass insert example-host-5\/pwuser\.$/);
-    expect(await pass.runs()).toBe(0);
-  });
 });

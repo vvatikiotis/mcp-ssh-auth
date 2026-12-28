@@ -68,7 +68,7 @@ Feature: Tools and default approvals
       Invalid arguments for ssh_connect: Missing key at ["address"]
       """
 
-  @id-tools-unknown-argument @approved
+  @id-tools-unknown-argument
   Scenario: A call with an argument that the tool does not know
     Given a call of one of the MCP server's tools with an argument that the tool does not know
     Then nothing runs, and the call fails with "Invalid arguments for <tool>: <problem>", which names the argument

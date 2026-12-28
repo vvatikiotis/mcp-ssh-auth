@@ -90,24 +90,6 @@ describe("ssh_hosts", () => {
       },
     ];
 
-    test("a non-zero exit with no reason line names its exit code", async () => {
-      fixture = await startWith(await sshGPrintingVersionAndDebugThen("exit 255"), testClock());
-      expect(await hostsOf(fixture)).toEqual(failedWith("ssh -G exited with code 255 and gave no reason"));
-    });
-
-    test("a stop by a signal names the signal", async () => {
-      fixture = await startWith(await sshGPrintingVersionAndDebugThen("kill -KILL $$"), testClock());
-      expect(await hostsOf(fixture)).toEqual(failedWith("ssh -G was stopped by SIGKILL"));
-    });
-
-    test("a run past the 10 s time limit with no reason line says it timed out", async () => {
-      const clock = testClock();
-      fixture = await startWith(await sshGPrintingVersionAndDebugThen("exec sleep 30"), clock);
-      const hosts = hostsOf(fixture);
-      await elapse(clock, 10_000);
-      expect(await hosts).toEqual(failedWith("ssh -G timed out after 10 s"));
-    });
-
     test("a run past the 10 s time limit gives the reason line ssh printed before it", async () => {
       const clock = testClock();
       const sshG = await sshGPrintingVersionAndDebugThen(`echo 'Match exec: waiting for the VPN' >&2\n: > "$0.printed"\nexec sleep 30`);
@@ -117,26 +99,6 @@ describe("ssh_hosts", () => {
       await elapse(clock, 10_000);
       expect(await hosts).toEqual(failedWith("Match exec: waiting for the VPN"));
     });
-
-    test("debug output past 1 MiB gives Node's message, which holds no output of ssh", async () => {
-      fixture = await startWith(await sshGPrintingVersionAndDebugThen("yes 'debug3: kex names ok' | head -c 1100000 >&2"), testClock());
-      expect(await hostsOf(fixture)).toEqual(failedWith("stderr maxBuffer length exceeded"));
-    });
-  });
-
-  test("an ssh -G that does not start gives Node's message, which holds no output of ssh", async () => {
-    const folder = await mkdtemp(join(tmpdir(), "ssh-secrets-mcp-ssh-g-"));
-    fakeSshGFolders.push(folder);
-    const missingSsh = join(folder, "ssh");
-    fixture = await startFixture({ config: "hosts:\n  example-host-2: { sudo: false }\n", sshGBin: missingSsh });
-    expect(await hostsOf(fixture)).toEqual([
-      {
-        host: "example-host-2",
-        sudo_allowed: false,
-        connection_open: false,
-        problem: `ssh -G cannot resolve 'example-host-2': spawn ${missingSsh} ENOENT ('ssh -G example-host-2' shows the same error; Operator-Guide.md, "Error messages").`,
-      },
-    ]);
   });
 
   test("a User that names the local username is explicit when the config sets it", async () => {

@@ -111,7 +111,9 @@ const Timeout = (description: string) =>
   Schema.Number.annotate({ ...timeoutRule, description })
     .check(Schema.isInt(timeoutRule), Schema.isBetween({ minimum: 1, maximum: RUN_TIMEOUT.max }, timeoutRule));
 
-const NoArgs = Schema.Struct({});
+const NoArgs = Schema.Struct({}).check(
+  Schema.makeFilter((args) => Object.keys(args).slice(0, 1).map((key) => ({ path: [key], issue: "Expected no excess property" }))),
+);
 const HostArgs = Schema.Struct({ host: Host });
 const ConnectArgs = Schema.Struct({
   host: Host,

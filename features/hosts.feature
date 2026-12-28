@@ -70,28 +70,28 @@ Feature: Listing Hosts
       ~/.ssh/config sets no User for 'example-host-2' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username. ssh_connect will refuse it. The Operator adds 'User <name>' to the Host's own block.
       """
 
-  @id-hosts-unresolved-problem @approved
+  @id-hosts-unresolved-problem
   Scenario: The `problem` of an alias that `ssh -G` cannot resolve
     Given an Allowlist alias that `ssh -G` cannot resolve
     Then the `problem` reads `ssh -G cannot resolve '<alias>': <reason> ('ssh -G <alias>' shows the same error; Operator-Guide.md, "Error messages").`
     And the reason is ssh's own error output, without its debug lines, its version line (such as `OpenSSH_9.9p2, LibreSSL 3.3.6`, which `ssh -vvv` prints first, and macOS's ssh prints before a config error), and the notice OpenSSH prints when its input is not a terminal
     And it holds no debug line and no `Command failed: …` text
 
-  @id-hosts-unresolved-timeout @approved
+  @id-hosts-unresolved-timeout
   Scenario: `ssh -G` runs past its time limit and gives no reason
     Given an Allowlist alias that `ssh -G` cannot resolve
     And ssh's error output holds only the lines that `id-hosts-unresolved-problem` leaves out of the reason
     And `ssh -G` ran past its time limit of 10 s
     Then the reason is `ssh -G timed out after 10 s`
 
-  @id-hosts-unresolved-signal @approved
+  @id-hosts-unresolved-signal
   Scenario: A signal stops `ssh -G`, and it gives no reason
     Given an Allowlist alias that `ssh -G` cannot resolve
     And ssh's error output holds only the lines that `id-hosts-unresolved-problem` leaves out of the reason
     And a signal stopped `ssh -G`
     Then the reason is `ssh -G was stopped by <SIGNAL>`
 
-  @id-hosts-unresolved-exit-code @approved
+  @id-hosts-unresolved-exit-code
   Scenario: `ssh -G` exits with a non-zero code and gives no reason
     Given an Allowlist alias that `ssh -G` cannot resolve
     And ssh's error output holds only the lines that `id-hosts-unresolved-problem` leaves out of the reason
@@ -102,7 +102,7 @@ Feature: Listing Hosts
       ssh -G cannot resolve 'example-host-2': ssh -G exited with code 255 and gave no reason ('ssh -G example-host-2' shows the same error; Operator-Guide.md, "Error messages").
       """
 
-  @id-hosts-unresolved-node-error @approved
+  @id-hosts-unresolved-node-error
   Scenario: `ssh -G` did not start, or printed more than 1 MiB
     For example, when `/usr/bin/ssh` is missing, the reason is `spawn /usr/bin/ssh ENOENT`.
 

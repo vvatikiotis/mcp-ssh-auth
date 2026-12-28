@@ -231,14 +231,14 @@ const RESOLVE_ERROR =
 const CONNECT_ERROR =
   "(?:Connection refused|Connection timed out|Operation timed out|No route to host|Network is unreachable|Connection reset by peer)";
 /** ssh's literal for the peer of a ProxyCommand or ProxyJump, which has no address. */
-const PEER = String.raw`(?:UNKNOWN|(?<host>\S+)) port (?<port>\d{1,5})`;
+const PEER = String.raw`(?:(?<unnamed>UNKNOWN)|(?<host>\S+)) port (?<port>\d{1,5})`;
 
 /**
  * ssh's known error lines. Their variable parts (the named groups) are checked by `loginReason` against what the MCP
  * server knows.
  */
 const KNOWN_SSH_LINES = [
-  String.raw`(?:(?<user>[^@\s]+)@(?<host>\S+): )?Permission denied \(${AUTH_METHOD}(?:,${AUTH_METHOD})*\)\.`,
+  String.raw`(?:(?<user>[^@\s]+)@(?<host>\S+): )?Permission denied \((?<methods>${AUTH_METHOD}(?:,${AUTH_METHOD})*)\)\.`,
   String.raw`Host key verification failed\.`,
   String.raw`No ${KEY_TYPE} host key is known for (?<host>\S+) and you have requested strict checking\.`,
   String.raw`(?:ssh: connect to host (?<host>\S+) port (?<port>\d{1,5}): )?${CONNECT_ERROR}`,
@@ -252,9 +252,12 @@ const KNOWN_SSH_LINES = [
   String.raw`Bad owner or permissions on (?<path>/\S*)`,
 ].map((pattern) => new RegExp(`^${pattern}$`));
 
+const QUOTES_THE_HOST = /Received disconnect from |Permission denied \(/;
+
 /** What a login's error lines may name: the Login user, and the alias, its HostName and its jump hosts. */
 interface KnownNames {
   readonly loginUser: string;
+  readonly proxied: boolean;
   /** Lowercase: ssh prints host names in lowercase. */
   readonly hosts: ReadonlySet<string>;
 }
@@ -268,12 +271,16 @@ const hostOk = (host: string, known: KnownNames) => {
   return known.hosts.has(host.toLowerCase());
 };
 
+const hasNoRepeats = (names: ReadonlyArray<string>) => new Set(names).size === names.length;
+
 const knownLine = (line: string, known: KnownNames) =>
   KNOWN_SSH_LINES.some((pattern) => {
     const groups = pattern.exec(line)?.groups;
     if (groups === undefined) return pattern.test(line);
-    const { user, host, port, path } = groups;
+    const { methods, user, unnamed, host, port, path } = groups;
     return (
+      (methods === undefined || hasNoRepeats(methods.split(","))) &&
+      (unnamed === undefined || known.proxied) &&
       (user === undefined || user === known.loginUser) &&
       (host === undefined || hostOk(host, known)) &&
       (port === undefined || portOk(port)) &&
@@ -293,7 +300,9 @@ const loginReason = (stderr: string, tag: string, known: KnownNames, alias: stri
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith(`ssh-secrets-mcp ${tag} `));
-  const shown = lines.filter((line) => knownLine(line, known));
+  const quote = lines.findIndex((line) => QUOTES_THE_HOST.test(line));
+  const ofSsh = quote === -1 ? lines : lines.slice(0, quote + 1);
+  const shown = ofSsh.filter((line) => knownLine(line, known));
   const others = lines.length - shown.length;
   const note =
     others === 0
@@ -394,7 +403,7 @@ const failedLoginReason = (failed: FailedLogin) => {
   const { host, loginUser, resolved, entry, result, events, expired, tag, readTimeoutMs } = failed;
   const hosts = new Set([host, resolved.hostname, ...resolved.jumpHosts].map((name) => name.toLowerCase()));
   if (result.notStarted !== undefined) return `the local ssh client did not start: ${result.notStarted}. Nothing was opened.`;
-  const { shown, text: reason } = loginReason(result.stderr, tag, { loginUser, hosts }, host);
+  const { shown, text: reason } = loginReason(result.stderr, tag, { loginUser, proxied: resolved.route.via !== undefined, hosts }, host);
   if (expired === "read") {
     const retry = " On a retry, the Operator answers the pinentry if it asks for the gpg passphrase.";
     return `reading pass entry ${entry} timed out after ${readTimeoutMs / 1000} s.${retry}${reason ? `\n${reason}` : ""}`;
