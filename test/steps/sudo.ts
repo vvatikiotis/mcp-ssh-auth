@@ -12,7 +12,6 @@ import { basename, join } from "node:path";
 import { Effect } from "effect";
 import { Given, Then, When } from "quickpickle";
 import { expect, vi } from "vitest";
-import { outputForAgent } from "../../src/output.ts";
 import { shQuote } from "../../src/shell.ts";
 import { TailBuffer } from "../../src/tail-buffer.ts";
 import type { DockerSshd } from "../docker-sshd.ts";
@@ -24,6 +23,7 @@ import {
   connected,
   CREDENTIAL,
   expectFailure,
+  expectNothingKept,
   expectText,
   LOGIN_ENTRY,
   nothingRanWithSudo,
@@ -39,6 +39,7 @@ import {
   tryAfterStoreChange,
   trySudoTools,
 } from "./example-hosts.ts";
+import { NO_FAKE_TIME_PER_POLL, useFakeTimeouts } from "./fake-time.ts";
 import type { ScenarioWorld } from "./servers.ts";
 
 interface Leak extends Tried {
@@ -119,8 +120,17 @@ Given("`ssh_run_sudo` runs a command", async (world: World) => {
   await start(world, {});
 });
 
-const timedOut = (seconds: number) =>
+/** The last line of a result after a timeout. */
+export const timedOut = (seconds: number) =>
   `[timed out after ${seconds} s; the local ssh client was killed, the remote command may still be running]`;
+
+/** The last line of a result after a signal stopped the local ssh client. */
+export const STOPPED_BY_SIGNAL =
+  "[exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]";
+
+/** The last line of a result after exit 255, on an open Connection. */
+export const EXIT_255 =
+  "[exit 255; the remote command exited with 255, or the local ssh client failed or was stopped and the remote command may still be running]";
 
 interface LimitCase {
   readonly name: string;
@@ -145,7 +155,7 @@ const LIMITS: ReadonlyArray<LimitCase> = [
   {
     name: "id-run-exit-255",
     args: { command: "echo so far; exit 255" },
-    text: "so far\n[exit 255; the remote command exited with 255, or the local ssh client failed or was stopped and the remote command may still be running]",
+    text: `so far\n${EXIT_255}`,
     isError: true,
   },
   {
@@ -176,9 +186,11 @@ const LIMITS: ReadonlyArray<LimitCase> = [
 
 const TOOLS = ["ssh_run", "ssh_run_sudo"] as const;
 
-const localClientsOf = (f: Fixture) => `ControlMaster=no.*ControlPath=${f.socketDir}/`;
+/** A pattern for `pgrep` and `pkill`: the local ssh clients of the commands that the MCP server runs on a Host. */
+export const localClientsOf = (f: Fixture) => `ControlMaster=no.*ControlPath=${f.socketDir}/`;
 
-const localClients = (f: Fixture) => spawnSync("pgrep", ["-f", localClientsOf(f)], { encoding: "utf8" }).stdout;
+/** The process ids of those clients, one on each line. */
+export const localClients = (f: Fixture) => spawnSync("pgrep", ["-f", localClientsOf(f)], { encoding: "utf8" }).stdout;
 
 const expectLimit = async ({ f }: Server, { name, args, text, isError }: LimitCase) => {
   for (const tool of TOOLS) {
@@ -199,22 +211,9 @@ const expectSignal = async ({ f, docker }: Server) => {
     expect(spawnSync("pkill", ["-KILL", "-f", localClientsOf(f)]).status, tool).toBe(0);
     const result = await running;
     expect(result.isError, tool).toBe(true);
-    expect(textOf(result), tool).toBe(
-      "so far\n[exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]",
-    );
+    expect(textOf(result), tool).toBe(`so far\n${STOPPED_BY_SIGNAL}`);
   }
 };
-
-const expectNothingKeptBelowZero = () => {
-  const kept = new TailBuffer(-1);
-  kept.push(Buffer.from("out\n"));
-  kept.push(Buffer.from("err\n"));
-  expect(outputForAgent(kept.text(), kept.truncated)).toBe(
-    "[Output truncated: showing the last 0 lines (0 bytes); the MCP server kept only the last 1 MB of the output]\n",
-  );
-};
-
-const NO_FAKE_TIME_PER_POLL = 0;
 
 const expectLongTimeouts = async (world: World, { f, docker }: Server) => {
   const begun = (n: number) => `/var/tmp/sst-long-${n}`;
@@ -232,23 +231,15 @@ const expectLongTimeouts = async (world: World, { f, docker }: Server) => {
       }),
   );
   void Promise.allSettled(results);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  world.context.onTestFinished(() => {
-    vi.useRealTimers();
-  });
+  const { advanceTo, advanceBy } = useFakeTimeouts(world);
   const poll = { interval: NO_FAKE_TIME_PER_POLL, timeout: 20_000 };
   const running = () => localClients(f).split("\n").filter(Boolean).length;
   await expect.poll(() => docker.exec("ls /var/tmp | grep -c '^sst-long-' || true"), poll).toBe(`${calls.length}\n`);
-  let clock = 0;
-  const advanceTo = (ms: number) => {
-    vi.advanceTimersByTime(ms - clock);
-    clock = ms;
-  };
   const untilEndedAtRealSpeed = async (count: number) => {
     let last = Math.round(performance.now());
     const tick = () => {
       const now = Math.round(performance.now());
-      advanceTo(clock + now - last);
+      advanceBy(now - last);
       last = now;
       return ended;
     };
@@ -293,7 +284,7 @@ Then(/^its result, timeout and output limits are as for `ssh_run`: (.*)$/, async
   nothingRanWithSudo(server);
   await expectSignal(server);
   await expectLongTimeouts(world, server);
-  expectNothingKeptBelowZero();
+  expectNothingKept(new TailBuffer(-1));
 });
 
 const readsSoFar = async (world: World) => (await world.programsRun()).length;

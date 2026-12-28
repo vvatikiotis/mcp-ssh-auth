@@ -8,34 +8,34 @@ Feature: Running commands
 
   Out of scope: interactive commands (TTY).
 
-  @id-run-dash-command @approved
+  @id-run-dash-command
   Scenario: A command starting with `-`
     Given a command starting with `-`
     Then it is the remote command, never an ssh option
 
-  @id-run-result @approved
+  @id-run-result
   Scenario: The result of a command
     Given `ssh_run` runs a command
     Then the result is the combined stdout and stderr, then `[exit N]`
     And another line replaces `[exit N]` after a timeout (`id-run-timeout-line`), when a signal stopped the local ssh client (`id-run-signal`), or after exit 255 (`id-run-exit-255`)
 
-  @id-run-error-result @approved
+  @id-run-error-result
   Scenario: A non-zero exit or a timeout
     Given `ssh_run` runs a command
     And the command exits with a non-zero status, or times out
     Then the result is an error result
 
-  @id-run-timeout-range @approved
+  @id-run-timeout-range
   Scenario: The timeout of a command
     Given an `ssh_run` call
     Then `timeout` is in seconds, 60 by default, up to 120
 
-  @id-run-timeout-invalid @approved
+  @id-run-timeout-invalid
   Scenario: A timeout that is not allowed
     Given an `ssh_run` call with a `timeout` above 120, or one that is not a positive whole number
     Then the call fails without running, naming the allowed range
 
-  @id-run-timeout-kills @approved
+  @id-run-timeout-kills
   Scenario: The timeout runs out
     The remote process may keep running. Longer jobs are started in the background (for example with `nohup … &`) and checked on later.
 
@@ -43,7 +43,7 @@ Feature: Running commands
     When its timeout runs out
     Then the local client is killed
 
-  @id-run-timeout-line @approved
+  @id-run-timeout-line
   Scenario: The result after a timeout
     Given `ssh_run` runs a command with a timeout of 60 s
     When its timeout runs out
@@ -52,7 +52,7 @@ Feature: Running commands
       [timed out after 60 s; the local ssh client was killed, the remote command may still be running]
       """
 
-  @id-run-signal @approved
+  @id-run-signal
   Scenario: A signal stops the local ssh client
     ssh catches some signals, such as `SIGTERM`, and exits with 255: `id-run-exit-255` then applies.
 
@@ -63,7 +63,7 @@ Feature: Running commands
       [exit unknown; the local ssh client was stopped by a signal, the remote command may still be running]
       """
 
-  @id-run-exit-255 @approved
+  @id-run-exit-255
   Scenario: ssh exits with 255, and the Connection is open
     ssh gives the remote command's own exit status, and exits with 255 itself after an error or a signal that it catches. The MCP server cannot tell these apart.
 
@@ -74,7 +74,7 @@ Feature: Running commands
       [exit 255; the remote command exited with 255, or the local ssh client failed or was stopped and the remote command may still be running]
       """
 
-  @id-run-client-not-started @approved
+  @id-run-client-not-started
   Scenario: The local ssh client cannot start
     For example, `/usr/bin/ssh` is missing, or the command is too long for the operating system.
 
@@ -86,7 +86,7 @@ Feature: Running commands
       The local ssh client did not start: spawn E2BIG. Nothing was run on 'example-host-2'.
       """
 
-  @id-run-output-limits @approved
+  @id-run-output-limits
   Scenario: The output limits
     Given `ssh_run` runs a command
     Then the agent gets the last 2000 lines or the last 50 KB of the output, whichever is smaller
@@ -94,14 +94,14 @@ Feature: Running commands
     And a cut never splits a character
     And truncation is stated at the start of the result
 
-  @id-run-output-limit-below-zero @approved
+  @id-run-output-limit-below-zero
   Scenario: A limit on output kept in memory below 0
     Given `ssh_run` runs a command
     And the limit on output kept in memory is below 0 (a bug in the MCP server: every such limit is the fixed 1 MB)
     Then none of the output is kept and the result states that it was truncated
     And the call does not crash
 
-  @id-run-send-fds-retry @approved
+  @id-run-send-fds-retry
   Scenario: macOS's ssh cannot hand its stdin, stdout and stderr to the master
     The spaces change its size, not what the Host's shell runs.
 
@@ -113,7 +113,7 @@ Feature: Running commands
     And the MCP server runs the command once more, with 256 spaces in front of it
     And this holds for every command the MCP server runs on a Host through a Connection: `ssh_run`, `ssh_run_sudo`, the transfer tools, and `id -u` after login (see `id-connect-root-check`)
 
-  @id-run-no-other-retry @approved
+  @id-run-no-other-retry
   Scenario: No other failure is run again
     Given a command the MCP server runs on a Host through a Connection fails in any other way than `id-run-send-fds-retry`
     Then it is not run again
