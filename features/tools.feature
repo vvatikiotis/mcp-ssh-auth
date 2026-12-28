@@ -153,6 +153,8 @@ Feature: Tools and default approvals
   Scenario: The Connection vanished
     `ssh_put`, and each of the two steps of `ssh_put_sudo`, have their own vanished error, and their own sentences on what may have run (see `features/transfer.feature`).
 
+    A call whose timeout runs out too gives the error on the timeout instead (`id-run-timeout-connection-broken` and `id-transfer-timeout-connection-broken`).
+
     Given the Connection vanished during or before a call
     Then the call fails
     And ssh does not log in again by any method

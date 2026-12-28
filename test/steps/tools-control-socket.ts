@@ -716,7 +716,8 @@ Then("the MCP server asks the master with `ssh -O check` on that control socket"
   await expectUsable(world);
 });
 
-const RUN_TOOLS = ["ssh_run", "ssh_run_sudo"] as const;
+/** The tools that run a command on a Host. */
+export const RUN_TOOLS = ["ssh_run", "ssh_run_sudo"] as const;
 
 const printsAndExits255 = (world: World, tool: (typeof RUN_TOOLS)[number], line: string) =>
   world.server.f.callTool(tool, { host: HOST, command: `echo '${line}' >&2; exit 255` });

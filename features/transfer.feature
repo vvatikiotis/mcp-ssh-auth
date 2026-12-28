@@ -90,6 +90,16 @@ Feature: Transferring files
     When it times out, or the tool call is aborted
     Then the local file is left unchanged
 
+  @id-transfer-timeout-connection-broken
+  Scenario: A transfer times out and the Connection is broken too
+    The MCP server does not check the Connection after the timeout: the next call finds out whether it vanished.
+
+    Given `ssh_put`, `ssh_put_sudo`, `ssh_get` or `ssh_get_sudo` runs on a Connection
+    When its 120 s run out, and the Connection vanished or it is not known whether it did (see `id-tools-exit-255-socket-unchecked` and `id-tools-check-other-answer`)
+    Then the error is the one after a timeout, never the one of a lost Connection
+    And after an upload it says what undoing did, or that undoing failed (see `id-transfer-undo-fails`)
+    And after a download it is "<tool> from <host>:<path> timed out after 120 s. The local file was not changed."
+
   @id-transfer-undo-after-temp-backup-deleted
   Scenario: Undoing runs after the script deleted its temporary backup
     The script marks the temporary backup as gone before it deletes it, and undoing restores the file only from a backup that exists.
