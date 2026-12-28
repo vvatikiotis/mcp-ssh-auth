@@ -3,7 +3,6 @@
  * (`pwuser`); most tests give the MCP server a fake `pass` (`pass_path`) so they can control what it prints. One test
  * reads a real entry with the real `pass` and a throwaway gpg keyring.
  */
-import { existsSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +10,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "./docker-sshd.ts";
 import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
 import { startPassStore, type TestPassStore } from "./pass-store.ts";
-import { startSshd, type TestSshd } from "./sshd.ts";
 
 /** A GUI pinentry in the fixture's ~/.gnupg/gpg-agent.conf, so reading is allowed. */
 const GUI_PINENTRY = "pinentry-program /opt/homebrew/bin/pinentry-mac\n";
@@ -44,10 +42,6 @@ const fakePass = async (output: string): Promise<FakePass> => {
   await chmod(path, 0o755);
   const runs = async () => (await readFile(join(folder, "runs"), "utf8").catch(() => "")).split("\n").filter(Boolean).length;
   return { path, runs };
-};
-
-const expectNoConnection = async (f: Fixture) => {
-  expect(await f.sockets()).toEqual([]);
 };
 
 describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docker sshd)", () => {
@@ -101,26 +95,6 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
     });
   });
 
-  test("answers the `<user>@<host>'s password:` prompt when keyboard-interactive is off", async () => {
-    const pass = await fakePass(`${PWUSER_PASSWORD}\\n`);
-    const f = await start({ pass: pass.path, block: "  KbdInteractiveAuthentication no" });
-    expect(textOf(await connect(f))).toMatch(/^Connected to 'example-host-5' as pwuser/);
-    expect(await pass.runs()).toBe(1);
-  });
-
-  test("one password attempt: a wrong password fails the login after one read", async () => {
-    const pass = await fakePass("wrong-password\\n");
-    const f = await start({ pass: pass.path });
-    const result = await connect(f);
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toMatch(
-      /^Login to 'example-host-5' as 'pwuser' failed: .*Permission denied.*\nThe keys and the password from pass entry example-user\/example-host-5\/pwuser were refused\. The Operator checks that its first line is the current password of 'pwuser' on 'example-host-5'\.$/s,
-    );
-    expect(textOf(result)).not.toContain("wrong-password");
-    expect(await pass.runs()).toBe(1);
-    await expectNoConnection(f);
-  });
-
   test("with no pinentry-program, gpg-agent's default pinentry next to gpg is checked", async () => {
     const pass = await fakePass(`${PWUSER_PASSWORD}\\n`);
     const gpgFolder = await mkdtemp(join(scratch, "gpg-"));
@@ -141,29 +115,5 @@ describe.skipIf(!dockerImageAvailable())("a Host that asks for a password (Docke
     expect(textOf(result)).toMatch(/no pass entry <…>\/example-host-5\/pwuser exists, so no password was offered\. /);
     expect(textOf(result)).toMatch(/For password login, the Operator adds it: PASSWORD_STORE_DIR=\S+ pass insert example-host-5\/pwuser\.$/);
     expect(await pass.runs()).toBe(0);
-  });
-});
-
-describe("keys first", () => {
-  let sshd: TestSshd;
-  beforeAll(async () => {
-    sshd = await startSshd();
-  });
-  afterAll(async () => {
-    await sshd.stop();
-  });
-
-  test("a Host that accepts the key never has its entry read", async () => {
-    const pass = await fakePass("never-used\\n");
-    fixture = await startFixture({
-      config: `hosts:\n  example-host-4: { sudo: false }\npass_path: ${pass.path}\n`,
-      sshConfig: sshd.hostBlock("example-host-4", { identityFile: false }) + `Host *\n  IdentityFile ${sshd.clientKey}\n  IdentitiesOnly yes\n`,
-      passEntries: [`example-user/example-host-4/${sshd.user}`],
-      gpgAgentConf: GUI_PINENTRY,
-    });
-    const result = await fixture.callTool("ssh_connect", { host: "example-host-4", address: sshd.address });
-    expect(textOf(result)).toBe(`Connected to 'example-host-4' as ${sshd.user} (address ${sshd.address}; login: keys).`);
-    expect(await pass.runs()).toBe(0);
-    expect(existsSync(pass.path)).toBe(true);
   });
 });

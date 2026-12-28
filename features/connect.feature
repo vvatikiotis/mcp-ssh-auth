@@ -14,23 +14,23 @@ Feature: Connecting
 
   Every scenario from `id-connect-not-allowlisted` on applies to both tools; in them, "`ssh_connect`" means either.
 
-  @id-connect-root-check @approved
+  @id-connect-root-check
   Scenario: When the MCP server checks for a root Login user
     Given `ssh_connect` or `ssh_connect_root` opens a Connection
     Then the MCP server checks the name of the Login user from `ssh -G` before connecting
     And when that name is not `root`, it runs `id -u` right after login
 
-  @id-connect-root-named @approved
+  @id-connect-root-named
   Scenario: `ssh_connect` with a Login user named `root`
     Given a Login user named `root`
     Then `ssh_connect` fails and tells the agent to use `ssh_connect_root`, without connecting
 
-  @id-connect-root-uid-0 @approved
+  @id-connect-root-uid-0
   Scenario: `ssh_connect` with a Login user whose user id is 0
     Given a Login user not named `root`, whose user id is 0
     Then `ssh_connect` fails and tells the agent to use `ssh_connect_root`, by closing the new Connection at once, before any other call can use it
 
-  @id-connect-root-tool-not-root @approved
+  @id-connect-root-tool-not-root
   Scenario: `ssh_connect_root` with a Login user that is not root
     Given a Login user that is not root
     Then `ssh_connect_root` logs in and runs `id -u`, then closes the new Connection at once, before any other call can use it
@@ -41,7 +41,7 @@ Feature: Connecting
       'example-host-2' logs in as 'example-user', whose user id is not 0, so it is not root. Closed the new Connection: use ssh_connect for a Login user that is not root.
       """
 
-  @id-connect-not-allowlisted @approved
+  @id-connect-not-allowlisted
   Scenario: A `host` that is not in the Allowlist
     Given `host` is not in the Allowlist
     Then `ssh_connect` fails without connecting
@@ -50,7 +50,7 @@ Feature: Connecting
       'example-host-9' is not in the Allowlist. ssh_hosts lists the Hosts in it; only the Operator adds one, under hosts: in /Users/example-user/.config/ssh-secrets-mcp/config.yaml.
       """
 
-  @id-connect-no-user @approved
+  @id-connect-no-user
   Scenario: `~/.ssh/config` sets no `User` for the alias
     A user name from `ssh -G` that differs from the local username is accepted, wherever `~/.ssh/config` sets it.
     For example, a `User` with the local username only in a pattern block, such as `Host web-*`, does not count.
@@ -64,19 +64,19 @@ Feature: Connecting
       ~/.ssh/config sets no User for 'example-host-2' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username 'example-user'. Not connecting. The Operator adds 'User <name>' to the Host's own block.
       """
 
-  @id-connect-route-differs @approved
+  @id-connect-route-differs
   Scenario: The stated Route differs from `ssh -G`
     For example, with the config `HostName 192.0.2.10`, the call `ssh_connect(host: "example-host-2", address: "192.0.2.10:22")` connects, and `address: "192.0.2.11:22"` fails.
 
     Given `address` differs from `hostname:port` of `ssh -G`, or `via` differs from its `ProxyJump`/`ProxyCommand` (including one given and the other absent)
     Then `ssh_connect` fails, naming both values, without connecting
 
-  @id-connect-one-master @approved
+  @id-connect-one-master
   Scenario: The stated Route matches `ssh -G`
     Given `address` and `via` match the values of `ssh -G`
     Then the MCP server opens one master connection for that Host and Login user
 
-  @id-connect-key-only-login @approved
+  @id-connect-key-only-login
   Scenario: Login to a key-only Host
     An `IdentityFile` in a pattern block, such as `Host web-*`, or in a `Host *` block does not make a Host key-only.
 
@@ -85,7 +85,7 @@ Feature: Connecting
     Then password and keyboard-interactive login are off
     And `pass` is not read for login
 
-  @id-connect-other-login @approved
+  @id-connect-other-login
   Scenario: Login to a Host that is not key-only
     Given `address` and `via` match the values of `ssh -G`
     And a Host that is not key-only
@@ -93,14 +93,14 @@ Feature: Connecting
     And the entry is read only if the Host asks for a password
     And there is one password attempt
 
-  @id-connect-store-unreadable @approved
+  @id-connect-store-unreadable
   Scenario: A Host that is not key-only, and a `pass` store that cannot be read
     Given `address` and `via` match the values of `ssh -G`
     And a Host that is not key-only and a `pass` store that cannot be read (see `id-credentials-store-unreadable`)
     Then `ssh_connect` fails, naming the `pass` store and the error code, without connecting
     And it never logs in with keys only instead
 
-  @id-connect-store-unreadable-key-only @approved
+  @id-connect-store-unreadable-key-only
   Scenario: A key-only Host, and a `pass` store that cannot be read
     A key-only Host does not look up its entry.
 
@@ -108,7 +108,7 @@ Feature: Connecting
     And a key-only Host and a `pass` store that cannot be read
     Then it connects as usual
 
-  @id-connect-askpass-unwritable @approved
+  @id-connect-askpass-unwritable
   Scenario: The askpass helper cannot be written
     Given `address` and `via` match the values of `ssh -G`
     And a Host that is not key-only and the askpass helper cannot be written to a temporary folder
@@ -118,7 +118,7 @@ Feature: Connecting
       Could not write the askpass helper to a temporary folder: ENOSPC. Nothing was opened.
       """
 
-  @id-connect-password-prompt @approved
+  @id-connect-password-prompt
   Scenario: The prompts that the password is answered for
     For example, `example-user@example-host-2's password:`, `(example-user@example-host-2) Password: ` and `example-user@example-host-2's PASSWORD:` are answered, and `Password: ` too without a proxy; `(other-user@example-host-2) Password:` and `Enter passphrase for key '/Users/example-user/.ssh/id_ed25519':` are not.
 
@@ -126,19 +126,19 @@ Feature: Connecting
     And ssh shows a prompt during login
     Then the password is answered only for a prompt on one line that starts with `<login-user>@<hostname>'s ` or `(<login-user>@<hostname>) `, exactly, followed by `password:` in any letter case and then only spaces or tabs
 
-  @id-connect-bare-password-prompt @approved
+  @id-connect-bare-password-prompt
   Scenario: A bare `password:` prompt
     Given `address` and `via` match the values of `ssh -G`
     And ssh shows a bare `password:`, in any letter case and followed only by spaces or tabs
     Then it is answered only without a proxy
 
-  @id-connect-other-prompts @approved
+  @id-connect-other-prompts
   Scenario: Prompts that get no answer
     Given `address` and `via` match the values of `ssh -G`
     And ssh shows a key passphrase, OTP, host-key or new-password prompt
     Then it gets no answer
 
-  @id-connect-host-key @approved
+  @id-connect-host-key
   Scenario: An unknown or changed host key
     The Operator accepts a new key by running `ssh <alias>` once by hand.
 
@@ -152,7 +152,7 @@ Feature: Connecting
     Then the Connection has no agent forwarding, no X11, no `LocalCommand`, no `RemoteCommand`, and no port forwards from `~/.ssh/config`
     And a call through the master can never start a login of its own (see `id-tools-ssh-o-control-socket-only`)
 
-  @id-connect-new-socket-unchecked @approved
+  @id-connect-new-socket-unchecked
   Scenario: The control socket of a new Connection cannot be checked
     Given the login succeeded
     When the control socket of the new Connection exists but cannot be checked
@@ -164,7 +164,7 @@ Feature: Connecting
       """
     And it ends with the sentence on what the Operator checks (see `id-unreadable-operator-check-sentence`)
 
-  @id-connect-already-open @approved
+  @id-connect-already-open
   Scenario: A Connection to the Host is already open
     Given a Connection to the Host is already open
     Then `ssh_connect` fails and opens nothing, whatever the Login user of the open Connection (root or not), and whatever the call's `address` and `via`, even when they match the open Connection
@@ -175,7 +175,7 @@ Feature: Connecting
       REFUSED: a Connection to 'example-host-2' is already open (Login user example-user, address 192.0.2.10:22). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened.
       """
 
-  @id-connect-being-opened @approved
+  @id-connect-being-opened
   Scenario: A Connection to the Host is being opened by another call
     Given a Connection to the Host is being opened by another call
     Then the call fails and opens nothing
@@ -184,7 +184,7 @@ Feature: Connecting
       REFUSED: a Connection to 'example-host-2' is being opened by another call. Only one Connection per Host; retry after it completes.
       """
 
-  @id-connect-concurrent @approved
+  @id-connect-concurrent
   Scenario: Two `ssh_connect` calls for one Host at the same time
     Given two `ssh_connect` calls for one Host run at the same time
     Then at most one opens a Connection, also when one waits on the check of an earlier Connection's control socket
