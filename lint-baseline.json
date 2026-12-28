@@ -63,9 +63,8 @@
   "test/connection.test.ts": {
     "effecttsgo(global-date)": 2,
     "effecttsgo(global-random)": 1,
-    "effecttsgo(global-timers)": 3,
+    "effecttsgo(global-timers)": 2,
     "effecttsgo(node-builtin-import)": 2,
-    "effecttsgo(process-env)": 1,
     "typescript(consistent-type-assertions)": 2,
     "typescript(no-non-null-assertion)": 1
   },

@@ -47,7 +47,9 @@ export const decodeArgs = <S extends Schema.ConstraintDecoder<unknown>>(tool: st
     }),
   );
 
-const isSchemaMap = (value: unknown): value is Record<string, object> => isObject(value) && Object.values(value).every(isObject);
+const isMapping = (value: unknown): value is object => isObject(value) && !Array.isArray(value);
+
+const isSchemaMap = (value: unknown): value is Record<string, object> => isMapping(value) && Object.values(value).every(isMapping);
 
 const isStringList = (value: unknown): value is ReadonlyArray<string> =>
   Array.isArray(value) && value.every((item) => typeof item === "string");

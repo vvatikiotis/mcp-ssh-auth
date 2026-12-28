@@ -518,6 +518,7 @@ Then("it starts, and each tool call fails", async (world: World) => {
 
 const WRONG_SCHEMAS = [
   { name: "a property that is a text", wrong: { properties: { host: "wrong-schema" } } },
+  { name: "a property that is a list", wrong: { properties: { host: [], command: {} } } },
   { name: "a property that is null", wrong: { properties: { host: null, command: {} } } },
   { name: "a required that is a text", wrong: { required: "wrong-schema" } },
   { name: "a required that holds a number", wrong: { required: ["host", 77] } },
@@ -635,6 +636,10 @@ Then("it opens no network port", async (world: World) => {
   await callApi(session);
   expect(await socketsIn(session, "fwd-"), "API forwards").toHaveLength(1);
   expect(await inetSockets(session.pid), "with a Connection and an API forward").toEqual([]);
+  process.kill(session.pid, "SIGUSR1");
+  await expectOpenHosts(session, ["example-host-4"]);
+  expect(await inetSockets(session.pid), "after SIGUSR1, which opens Node's debugger").toEqual([]);
+  expect(session.output.stderr).not.toMatch(/debugger|inspector/i);
   const master = Number(onlyOne(processesNaming(session.subfolder).split("\n").filter(Boolean), "masters"));
   expect(await inetSockets(master), "the master, whose only socket goes to the Host").toEqual(["TCP ESTABLISHED"]);
 });

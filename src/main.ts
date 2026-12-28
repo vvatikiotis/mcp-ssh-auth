@@ -14,7 +14,10 @@ const refuseToStart = (problem: string) => {
   process.exitCode = 1;
 };
 
-// Before anything else: the problems that stop the MCP server from starting, no user id first, then the home folders.
+const keepDebuggerClosed = () => {};
+process.on("SIGUSR1", keepDebuggerClosed);
+
+// The problems that stop the MCP server from starting, no user id first, then the home folders.
 const uid = process.getuid?.();
 if (uid === undefined) {
   refuseToStart(

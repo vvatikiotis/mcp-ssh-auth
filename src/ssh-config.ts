@@ -92,7 +92,7 @@ const resolveError = (alias: string, reason: string, cause: unknown): SshResolve
     cause,
   });
 
-const sshVersionLine = /^OpenSSH_[^\s,]+, /;
+const sshVersionLine = /^OpenSSH_[^,]+, /;
 
 const reasonOf = (stderr: string): string =>
   stderr
@@ -102,6 +102,9 @@ const reasonOf = (stderr: string): string =>
     .filter((line) => !sshVersionLine.test(line))
     .filter((line) => !line.startsWith("Pseudo-terminal will not be allocated"))
     .join("; ");
+
+const wholeLines = (stderr: string, error: ExecFileException): string =>
+  error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? stderr.slice(0, stderr.lastIndexOf("\n") + 1) : stderr;
 
 const failureOf = (error: ExecFileException, timedOut: boolean): string => {
   if (timedOut) return `ssh -G timed out after ${SSH_G_TIMEOUT_MS / 1000} s`;
@@ -140,7 +143,7 @@ const sshG = (alias: string, options: SshConfigOptions) =>
     );
     const { error, stdout, stderr } = yield* Effect.race(runSshG(alias, options, timeLimit.signal), killAtTimeLimit);
     if (error === null) return { stdout, stderr } satisfies SshGOutput;
-    return yield* resolveError(alias, reasonOf(stderr) || failureOf(error, timeLimit.signal.aborted), error);
+    return yield* resolveError(alias, reasonOf(wholeLines(stderr, error)) || failureOf(error, timeLimit.signal.aborted), error);
   });
 
 /** One file that ssh included, from its debug output. */

@@ -146,7 +146,7 @@ Feature: Connecting
     And the Host's host key is unknown or changed
     Then `ssh_connect` fails
 
-  @id-connect-no-forwarding @approved
+  @id-connect-no-forwarding
   Scenario: No forwarding and no local or remote command
     Given `address` and `via` match the values of `ssh -G`
     Then the Connection has no agent forwarding, no X11, no `LocalCommand`, no `RemoteCommand`, and no port forwards from `~/.ssh/config`
@@ -195,7 +195,7 @@ Feature: Connecting
     Given the login fails
     Then the error says why (timed out, key-only and key refused, no entry so no password offered), without any Credential
 
-  @id-connect-client-not-started @approved
+  @id-connect-client-not-started
   Scenario: The local ssh client cannot start for the login
     For example, the operating system has no room for another process.
 
@@ -239,13 +239,14 @@ Feature: Connecting
       'example-host-2' is key-only (its Host blocks in ~/.ssh/config and ~/.ssh/conf.d/example-host-2.conf set IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for 'example-user'.
       """
 
-  @id-connect-no-host-text @approved
+  @id-connect-no-host-text
   Scenario: No text that can come from the Host reaches the agent
     The MCP server does not hold the login password (the askpass helper reads it), so it cannot search for it as `features/withheld.feature` does; a Host that received the password could otherwise print it back, disguised or not.
 
     Given `ssh_connect` logs in to a Host
     Then no text that can come from the Host reaches the agent
-    And the login runs with ssh's `LogLevel=ERROR`, so ssh does not print what the Host sends at lower levels: login banners, keyboard-interactive instructions, and the Host's reasons for disconnecting
+    And the login runs with ssh's `LogLevel=ERROR`, so ssh does not print login banners and keyboard-interactive instructions
+    And each line of the Host's reason for disconnecting, which ssh prints also at that level, is counted as in `id-connect-other-lines`, also when it has the shape of a known error message
 
   @id-connect-known-errors
   Scenario: Only ssh's known error messages are returned
@@ -253,7 +254,7 @@ Feature: Connecting
     And ssh prints error output
     Then of ssh's own error output, only whole lines matching one of ssh's known error messages, listed here, are returned:
       | Known error message                                                                                           |
-      | `Permission denied (…)` (only when every listed name is an SSH authentication method)                       |
+      | `Permission denied (…)` (only when every listed name is an SSH authentication method, and no name is listed twice) |
       | `Host key verification failed.`                                                                               |
       | `No <key type> host key is known for <host> and you have requested strict checking.` (a known SSH key type) |
       | `Connection refused`                                                                                          |
@@ -272,7 +273,7 @@ Feature: Connecting
       | `Bad owner or permissions on <local path>`                                                                    |
     And a connection error still matches with `ssh: connect to host <host> port <port>: ` before it, as ssh may print it
 
-  @id-connect-known-errors-variable-parts @approved
+  @id-connect-known-errors-variable-parts
   Scenario: The variable parts of a known error message are checked
     A Host could otherwise send a banner line in the shape of an allowed one.
 
@@ -336,7 +337,7 @@ Feature: Connecting
       Login to 'example-host-2' as 'example-user' failed: timed out after 11 s.
       """
 
-  @id-connect-ssh-g-timeout @approved
+  @id-connect-ssh-g-timeout
   Scenario: `ssh -G` runs past its own time limit
     Given an `ssh_connect` call
     And `ssh -G` runs past its time limit of 10 s (for example a slow `Match exec`) and gives no reason

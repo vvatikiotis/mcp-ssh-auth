@@ -5,7 +5,7 @@
  * The Host is the Docker sshd, whose banner, PAM rules and `id` a scenario replaces until it ends; the real `id` is then
  * `/usr/bin/id.real`. That sshd does not choose its reason for disconnecting. A TCP server that does stands in for a Host
  * that got the password in an earlier login: it answers ssh's version line with a disconnect message, which SSH allows
- * before any key exchange.
+ * before any key exchange. A shell script stands in for ssh where the Host's list of authentication methods holds lines.
  *
  * The `id` that prints its marker first waits 0.5 s before it prints the user id. The marker also goes to stderr, which
  * ssh passes on through another pipe: without the pause, it could reach the MCP server after the user id.
@@ -14,7 +14,7 @@ import { Given, Then } from "quickpickle";
 import { expect } from "vitest";
 import { shQuote } from "../../src/shell.ts";
 import type { DockerSshd } from "../docker-sshd.ts";
-import { onLocal, textOf } from "../fixture.ts";
+import { type Fixture, onLocal, textOf } from "../fixture.ts";
 import { start } from "./config.ts";
 import { configOf } from "./config-include.ts";
 import { expectNoneOpen, HOST, isMasterLogin } from "./connect-hosts.ts";
@@ -24,6 +24,8 @@ import {
   blockAt,
   expectReasons,
   KEY_ONLY_HOST,
+  keyRefused,
+  loginFailed,
   MARKER,
   NO_ENTRY_HOST,
   otherLines,
@@ -89,7 +91,7 @@ const twoBytesInAPort = (text: string) => {
   return Array.from({ length: bytes.length / 2 }, (_, i) => bytes.readUInt16BE(2 * i));
 };
 
-const REASON_LINES = [
+const HOST_LINES = [
   "Bye",
   CREDENTIAL,
   ...twoBytesInAPort(CREDENTIAL).map((port) => `Connection closed by UNKNOWN port ${port}`),
@@ -99,22 +101,45 @@ const REASON_LINES = [
   MARKER,
 ];
 
-const expectNoLineOfTheReason = async (world: World) => {
-  const disconnects = await tcpHost(world, (socket) => {
-    socket.write("SSH-2.0-OpenSSH_9.9\r\n");
-    socket.once("data", () => socket.end(disconnectPacket(REASON_LINES.join("\n"))));
-  });
-  const f = await start(world, { config: allowlist(HOST), sshConfig: blockAt(HOST, disconnects.port) });
-  const before = world.watch.started.length;
-  const tried = await withEachTool((tool) => f.callTool(tool, { host: HOST, address: disconnects.address }), "a reason of several lines");
-  const logins = world.watch.started.slice(before).filter(({ args }) => isMasterLogin(args));
+interface Quoting {
+  readonly name: string;
+  readonly f: Fixture;
+  readonly address: string;
+  /** What ssh puts before the Host's text, on its first line. */
+  readonly before: string;
+  /** ssh's own error, which the agent sees. */
+  readonly shown: string;
+}
+
+const expectNoneOfTheLines = async (world: World, { name, f, address, before, shown }: Quoting) => {
+  const startedBefore = world.watch.started.length;
+  const tried = await withEachTool((tool) => f.callTool(tool, { host: HOST, address }), name);
+  const logins = world.watch.started.slice(startedBefore).filter(({ args }) => isMasterLogin(args));
   expect(logins).toHaveLength(TOOLS.length);
-  for (const { stderr } of logins) expect(stderr(), "ssh prints the whole reason").toContain(REASON_LINES.join("\n"));
-  for (const { name, result } of tried) {
-    expect(result.isError, name).toBe(true);
-    const lines = textOf(result).split("\n");
-    expect(REASON_LINES.filter((line) => lines.some((one) => one.includes(line))), name).toEqual([]);
+  for (const { stderr } of logins) expect(stderr(), `${name}: ssh prints every line`).toContain(before + HOST_LINES.join("\n"));
+  for (const { name: call, result } of tried) {
+    expect(result.isError, call).toBe(true);
+    expect(textOf(result), call).toBe(`${loginFailed(HOST, USER)}${shown}`);
   }
+};
+
+const LOCAL_TEXT = `Match exec "printf 'checking VPN... ' >&2; false"\n`;
+
+const startAt = async (world: World, answer: Buffer, before: string) => {
+  const host = await tcpHost(world, (socket) => {
+    socket.write("SSH-2.0-OpenSSH_9.9\r\n");
+    socket.once("data", () => socket.end(answer));
+  });
+  return { f: await start(world, { config: allowlist(HOST), sshConfig: before + blockAt(HOST, host.port) }), address: host.address };
+};
+
+const expectNoneAfterTheMethods = async (world: World) => {
+  const f = await start(world, { config: allowlist(HOST), sshConfig: blockAt(HOST, 22) });
+  const denied = `${USER}@127.0.0.1: Permission denied (publickey).`;
+  world.watch.replace((args) => (isMasterLogin(args) ? `printf '%s\\n' ${[denied, ...HOST_LINES, ")."].map(shQuote).join(" ")} >&2\nexit 255` : undefined));
+  const shown = `${denied}\n${otherLines(`${HOST_LINES.length + 1} other lines`, HOST)}\n${keyRefused(HOST, USER, `block in ${configOf(f)} sets`)}`;
+  await expectNoneOfTheLines(world, { f, address: "127.0.0.1:22", name: "the authentication methods", before: `${denied}\n`, shown });
+  world.watch.replace(() => undefined);
 };
 
 Then("no text that can come from the Host reaches the agent", async (world: World) => {
@@ -122,7 +147,7 @@ Then("no text that can come from the Host reaches the agent", async (world: Worl
   const { f, docker } = server;
   await onLocal((fs) => fs.writeFileString(configOf(f), `Host ${HOST}\n  LogLevel DEBUG3\n`, { flag: "a" }));
   await sendsText(world, docker);
-  const { stderr: byHand } = await sshByHand(world, f, HOST, CREDENTIAL, ["LogLevel=INFO", "NumberOfPasswordPrompts=1"]);
+  const { stderr: byHand } = await sshByHand(world, f, HOST, CREDENTIAL, ["LogLevel=DEBUG1", "NumberOfPasswordPrompts=1", "PubkeyAuthentication=no"]);
   for (const text of [BANNER, INSTRUCTION, DISCONNECT_REASON]) expect(byHand, "what the Host sends").toContain(text);
 
   const { address } = docker;
@@ -141,17 +166,27 @@ Then("no text that can come from the Host reaches the agent", async (world: Worl
     expect(text).not.toContain(MARKER);
     expect(text).not.toContain(DISCONNECT_REASON);
   }
-  await expectNoLineOfTheReason(world);
+  await expectNoneAfterTheMethods(world);
 });
 
 Then(
-  "the login runs with ssh's `LogLevel=ERROR`, so ssh does not print what the Host sends at lower levels: login banners, keyboard-interactive instructions, and the Host's reasons for disconnecting",
+  "the login runs with ssh's `LogLevel=ERROR`, so ssh does not print login banners and keyboard-interactive instructions",
   ({ watch }: World) => {
     const logins = watch.started.filter(({ args }) => isMasterLogin(args));
     expect(logins).toHaveLength(6);
     for (const { args } of logins) expect(effectiveOptions(args)).toContain("loglevel ERROR");
-    for (const text of [BANNER, INSTRUCTION, DISCONNECT_REASON]) {
-      for (const { stderr } of logins) expect(stderr()).not.toContain(text);
+    for (const text of [BANNER, INSTRUCTION]) for (const { stderr } of logins) expect(stderr()).not.toContain(text);
+    expect(logins.filter(({ stderr }) => stderr().includes(DISCONNECT_REASON))).toHaveLength(TOOLS.length);
+  },
+);
+
+Then(
+  "each line of the Host's reason for disconnecting, which ssh prints also at that level, is counted as in `id-connect-other-lines`, also when it has the shape of a known error message",
+  async (world: World) => {
+    const shown = `ssh exited with 255\n${otherLines(`${HOST_LINES.length} other lines`, HOST)}`;
+    for (const [name, local] of [["the reason", ""], ["the reason, after text of a local program with no line end", LOCAL_TEXT]] as const) {
+      const disconnects = await startAt(world, disconnectPacket(HOST_LINES.join("\n")), local);
+      await expectNoneOfTheLines(world, { ...disconnects, name, before: ":2: ", shown });
     }
   },
 );

@@ -21,6 +21,7 @@ import { shQuote } from "../../src/shell.ts";
 import { connectExampleHost4 } from "../api-server.ts";
 import { failingFileSystem } from "../failing-file-system.ts";
 import { type Fixture, onLocal, runsAsRoot, textOf } from "../fixture.ts";
+import { configOf } from "./config-include.ts";
 import {
   connected,
   type DocString,
@@ -52,6 +53,8 @@ interface ControlCommand extends Started {
   readonly command: string;
   readonly socket: string;
   readonly masterAlive: boolean;
+  /** The ssh config that the block is in. */
+  readonly configFile: string;
 }
 
 interface OnBlock extends LocalServer {
@@ -153,7 +156,7 @@ const runOnBlock = async (world: World, { f, local, line }: OnBlock) => {
     .filter(({ args }) => isControl(args) && [withMaster, ...withoutMaster].includes(socketIn(args)))
     .map((started) => {
       const socket = socketIn(started.args);
-      return { ...started, line, command: String(optionAfter(started.args, "-O")), socket, masterAlive: socket === withMaster };
+      return { ...started, line, command: String(optionAfter(started.args, "-O")), socket, masterAlive: socket === withMaster, configFile: configOf(f) };
     });
   for (const masterAlive of [true, false]) {
     const ran = commands.filter((command) => command.masterAlive === masterAlive).map(({ command }) => command);
@@ -193,7 +196,9 @@ export const effectiveOptions = (args: ReadonlyArray<string>) => {
   return stdout.split("\n");
 };
 
-const expectNoLoginWith = async ({ args }: Started, local: LocalServer["local"]) => {
+const expectNoLoginWith = async ({ args: started, configFile }: ControlCommand, local: LocalServer["local"]) => {
+  expect(started.slice(0, 2)).toEqual(["-F", "/dev/null"]);
+  const args = started.with(1, configFile);
   const login = (options: ReadonlyArray<string>) => spawnSync(SSH, [...options, "true"], { encoding: "utf8", timeout: 20_000 }).status;
   const before = await local.authCount();
   expect(login(asLogin(args))).toBe(255);
@@ -206,7 +211,7 @@ const expectNoLoginWith = async ({ args }: Started, local: LocalServer["local"])
   expect(reached.connections).toBe(before.connections + 1);
   expect(reached.logins, "no login, also when the Host is reached").toBe(before.logins);
 
-  expect(login(["-F", String(optionAfter(args, "-F")), "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "example-host-4"])).toBe(0);
+  expect(login(["-F", configFile, "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "example-host-4"])).toBe(0);
   expect((await local.authCount()).logins, "a login without these options").toBeGreaterThan(reached.logins);
 };
 

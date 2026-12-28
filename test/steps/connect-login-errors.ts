@@ -5,7 +5,8 @@
  * The lines of ssh's error output come from the real ssh where it prints them on demand: a Host that refuses the login, a
  * local port that is closed or closes each connection, an unknown host key. The other lines come from a shell script that
  * runs in place of the local ssh client and prints them as ssh does; no connection is made then. A Host that resets the
- * connection at once is tried on macOS only: on Linux, the moment of the reset decides whether ssh prints a line.
+ * connection at once is tried on macOS only: on Linux, the moment of the reset decides whether ssh prints a line. A line
+ * that quotes the Host is printed alone, and last: the MCP server shows no line after it.
  */
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
@@ -153,7 +154,8 @@ export const NO_ENTRY_HOST = "example-host-6";
 /** On the servers of `startWithOwnPrograms`, a key-only Host. */
 export const KEY_ONLY_HOST = "example-host-5";
 
-const keyRefused = (host: string, user: string, blocks: string) =>
+/** The end of the error when a key-only Host refused the key. */
+export const keyRefused = (host: string, user: string, blocks: string) =>
   `'${host}' is key-only (its Host ${blocks} IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${user}'.`;
 
 const refusals = ({ f, docker }: Server): ReadonlyArray<Failing> => {
@@ -428,6 +430,8 @@ const KNOWN_LINES: Readonly<Record<string, ReadonlyArray<string>>> = {
 const NOT_KNOWN_LINES = [
   `Permission denied (publickey,${MARKER}).`,
   "Permission denied ().",
+  "Permission denied (publickey,publickey).",
+  `${USER}@${EXAMPLE_NAME}: Permission denied (publickey,password,publickey).`,
   "Permission denied, please try again.",
   `No ${MARKER} host key is known for ${EXAMPLE_NAME} and you have requested strict checking.`,
   ...Object.values(KNOWN_LINES).flatMap(([line = ""]) => [`${MARKER} ${line}`, `${line} ${MARKER}`]),
@@ -478,13 +482,32 @@ Given("ssh prints error output", async (world: World) => {
   world.f = await startExample(world);
 });
 
+const TIMED_OUT = "Connection timed out";
+
+const quotesTheHost = (line: string) => line.includes("Received disconnect from ") || line.includes("Permission denied (");
+
+const inSeparateRuns = (lines: ReadonlyArray<string>) => [lines.filter((line) => !quotesTheHost(line)), ...lines.filter(quotesTheHost).map((line) => [line])];
+
+const expectShown = async (world: World, f: Fixture, lines: ReadonlyArray<string>, via: Readonly<Record<string, unknown>> = {}) => {
+  for (const printed of inSeparateRuns(lines)) {
+    expectText(await errorsAfter(world, f, [TIMED_OUT, ...printed], via), returned([TIMED_OUT, ...printed]));
+  }
+};
+
+const expectNotShown = async (world: World, f: Fixture, lines: ReadonlyArray<string>, via: Readonly<Record<string, unknown>> = {}) => {
+  for (const printed of inSeparateRuns(lines)) {
+    const count = printed.length === 1 ? "1 other line" : `${printed.length} other lines`;
+    expectText(await errorsAfter(world, f, [KNOWN_LINE, ...printed], via), `${returned([KNOWN_LINE])}\n${otherLines(count, HOST)}`);
+  }
+};
+
 const isTimeOut = (line: string) => / timed out/.test(line);
 
 const returned = (lines: ReadonlyArray<string>) => loginFailed(HOST, USER) + [...(lines.some(isTimeOut) ? ["timed out after 10 s."] : []), ...lines].join("\n");
 
 const expectKnownLines = async (world: World) => {
   const known = Object.values(KNOWN_LINES).flat();
-  expectText(await errorsAfter(world, world.f, known), returned(known));
+  await expectShown(world, world.f, known);
   const timeOuts = known.filter(isTimeOut);
   expect(timeOuts).toHaveLength(4);
   for (const line of timeOuts) expectText(await errorsAfter(world, world.f, [line]), returned([line]));
@@ -493,9 +516,7 @@ const expectKnownLines = async (world: World) => {
 };
 
 const expectOtherLinesNotShown = async (world: World) => {
-  const known = "Host key verification failed.";
-  const tried = await errorsAfter(world, world.f, [...NOT_KNOWN_LINES, known]);
-  expectText(tried, `${returned([known])}\n${otherLines(`${NOT_KNOWN_LINES.length} other lines`, HOST)}`);
+  await expectNotShown(world, world.f, NOT_KNOWN_LINES);
 };
 
 const expectRealFailures = async (world: World) => {
@@ -582,8 +603,8 @@ Then(
         ...[join(folder, MARKER), join(folder, "config", MARKER), "config", MARKER].map(namingPath),
         ...["root", MARKER, `${USER}x`, `x${USER}`, "Example-User"].map(namingUser),
       ];
-      expectText(await errorsAfter(world, f, shown, stated), returned(shown));
-      expectText(await errorsAfter(world, f, [...notShown, KNOWN_LINE], stated), `${returned([KNOWN_LINE])}\n${otherLines(`${notShown.length} other lines`, HOST)}`);
+      await expectShown(world, f, shown, stated);
+      await expectNotShown(world, f, notShown, stated);
     }
   },
 );

@@ -85,6 +85,13 @@ const start = (cmd: string, args: ReadonlyArray<string>, options: RunOptions): C
   }
 };
 
+const hasPipes = (child: ChildProcess) => child.stdout !== undefined && child.stderr !== undefined;
+
+const didNotStart = ({ message }: Error): RunResult => {
+  const line = `${message}\n`;
+  return { code: null, out: line, outTruncated: false, stderr: line, timedOut: false, notStarted: message };
+};
+
 /**
  * Run a program and collect its output. The child leads its own process group, so a timeout or an
  * interruption (the tool call was aborted) also ends its children. The Effect ends when the child exits,
@@ -94,8 +101,11 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
   Effect.callback<RunResult>((resume) => {
     const child = start(cmd, args, options);
     if (child instanceof Error) {
-      const line = `${child.message}\n`;
-      resume(Effect.succeed({ code: null, out: line, outTruncated: false, stderr: line, timedOut: false, notStarted: child.message }));
+      resume(Effect.succeed(didNotStart(child)));
+      return;
+    }
+    if (!hasPipes(child)) {
+      child.once("error", (error) => resume(Effect.succeed(didNotStart(error))));
       return;
     }
     if (options.input !== undefined && child.stdin) {

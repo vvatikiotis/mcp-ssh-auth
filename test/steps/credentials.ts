@@ -75,6 +75,8 @@ interface World extends ProgramsWorld {
   privateFolders: ReadonlyArray<ReadonlyArray<string>>;
   changes: ReadonlyArray<{ readonly name: string; readonly make: () => Promise<void> }>;
   calls: ReadonlyArray<Call & { readonly result: Promise<CallToolResult> }>;
+  /** The calls that ended while their read should still run, with their results. */
+  endedTooEarly: ReadonlyArray<string>;
   abort: () => void;
   otherGpg2: FakePrograms;
   logBefore: string;
@@ -733,13 +735,19 @@ const startSlowReads = async (world: World, signal: AbortSignal) => {
   await openWithoutCredential(server);
   world.server = server;
   world.calls = callsNeedingACredential(server, signal).map(({ name, entry, call }) => ({ name, entry, result: call() }));
-  for (const { result } of world.calls) result.catch(() => undefined);
+  const ended: string[] = [];
+  world.endedTooEarly = ended;
+  for (const { name, result } of world.calls) {
+    result.then((early) => ended.push(`${name}: ${textOf(early)}`)).catch(() => undefined);
+  }
 };
 
 const NO_FAKE_TIME_PER_POLL = 0;
 
 const everyCallReads = (world: World) =>
-  expect.poll(async () => (await pidsReading(world)).length, { interval: NO_FAKE_TIME_PER_POLL, timeout: 20_000 }).toBe(world.calls.length);
+  expect
+    .poll(async () => ({ reading: (await pidsReading(world)).length, ended: world.endedTooEarly }), { interval: NO_FAKE_TIME_PER_POLL, timeout: 20_000 })
+    .toEqual({ reading: world.calls.length, ended: [] });
 
 const everyReadStops = (world: World) => expect.poll(() => pidsReading(world), { timeout: 10_000 }).toEqual([]);
 
