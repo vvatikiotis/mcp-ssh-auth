@@ -54,6 +54,7 @@ import { LEFT_OUT, print } from "./hosts.ts";
 import { localSshd } from "./servers.ts";
 import { notOpen, type ProgramWatch, watchPrograms } from "./tool-calls.ts";
 import { effectiveOptions } from "./tools-control-socket.ts";
+import { startTransfers, type TransferWorld } from "./transfer-calls.ts";
 
 interface Timed extends Tried {
   readonly seconds: number;
@@ -391,7 +392,11 @@ Then("it closes", async ({ server }: World) => {
   await openConnections(server);
 });
 
-Given("an open Connection", async (world: World) => {
+Given("an open Connection", async (world: World & TransferWorld) => {
+  if (world.info.tags.includes("@id-transfer-backup-first-change")) {
+    await startTransfers(world, {});
+    return;
+  }
   const { server } = await startWithOwnPrograms(world, {});
   await openConnections(server);
   world.server = server;

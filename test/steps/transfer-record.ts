@@ -7,7 +7,7 @@
  * writes there what a scenario wants the script to read: `line <pid> <group> <start time>` prints a `/proc/<pid>/stat`, `$g`
  * is the group of the script, and `$PPID` is its process id.
  *
- * While the file DROPPED exists, sudo runs its command without the variable that the file names.
+ * While the file FIRST_LINE exists, sudo runs the line of sh in it before its command.
  */
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Given, Then } from "quickpickle";
@@ -158,7 +158,7 @@ const makeRefused = (docker: DockerSshd) => {
   }
 };
 
-const callOf = async ({ server: { f } }: World, { path, mode, owner }: Pick<Refusal, "path" | "mode" | "owner">, tool: PutTool) =>
+const callOf = async ({ server: { f } }: TransferWorld, { path, mode, owner }: Pick<Refusal, "path" | "mode" | "owner">, tool: PutTool) =>
   f.callTool(tool, {
     host: HOST,
     local_path: "refused",
@@ -167,7 +167,7 @@ const callOf = async ({ server: { f } }: World, { path, mode, owner }: Pick<Refu
     ...(owner === undefined ? {} : { owner }),
   });
 
-const expectEachRefused = async (world: World, what: string, text: (refusal: Refusal, tool: PutTool) => string) => {
+const expectEachRefused = async (world: TransferWorld, what: string, text: (refusal: Refusal, tool: PutTool) => string) => {
   const cases = REFUSALS.flatMap((refusal) => refusal.tools.map((tool) => ({ refusal, tool })));
   const results = await Promise.all(cases.map(async (one) => ({ ...one, result: await callOf(world, one.refusal, one.tool) })));
   expect(results).toHaveLength(15);
@@ -179,6 +179,15 @@ const expectEachRefused = async (world: World, what: string, text: (refusal: Ref
 };
 
 const usualText = ({ text }: Refusal, tool: PutTool) => text(tool, folderOf(tool));
+
+/** Make a remote path for each check of the script, which refuses it. */
+export const makeRefusedPaths = async (world: TransferWorld) => {
+  makeRefused(world.docker);
+  await putLocal(world);
+};
+
+/** Each check of the remote path gives its own error, also when `what` is wrong on the Host. */
+export const expectUsualRefusals = (world: TransferWorld, what: string) => expectEachRefused(world, what, usualText);
 
 const connectAgain = async ({ server }: TransferWorld) => {
   await server.f.callTool("ssh_close", { host: HOST });
@@ -214,12 +223,11 @@ export const PROC_ERROR = (tool: string) =>
   `Cannot read the process group of the script on the Host from /proc, which ${tool} needs to stop the script after a timeout; `;
 
 Given("the Host's script of `ssh_put` or `ssh_put_sudo` starts", async (world: World) => {
-  const { docker } = await startTransfers(world, {});
-  makeRefused(docker);
-  await putLocal(world);
+  await startTransfers(world, {});
+  await makeRefusedPaths(world);
 });
 
-const putLocal = async (world: World) => {
+const putLocal = async (world: TransferWorld) => {
   const target = `${folderOf("ssh_put")}/refused`;
   const result = await put(world, "ssh_put", target, "refused\n", new AbortController().signal);
   expect(result.isError ?? false, textOf(result)).toBe(false);
@@ -278,16 +286,28 @@ Then("the texts of those refusals do not change, and the script still removes it
   await expectNothingLeft(world.docker);
 });
 
-const DROPPED = "/run/sst-sudo-drops";
+const FIRST_LINE = "/run/sst-sudo-first-line";
 
-const DROPS_VARIABLE = `if [ -e ${DROPPED} ]; then n=$#; i=0; for a; do i=$((i + 1)); if [ $i -eq $n ]; then set -- "$@" "unset $(cat.real ${DROPPED}); $a"; else set -- "$@" "$a"; fi; done; shift $n; fi`;
+const RUNS_FIRST_LINE = `if [ -e ${FIRST_LINE} ]; then n=$#; i=0; for a; do i=$((i + 1)); if [ $i -eq $n ]; then set -- "$@" "$(cat.real ${FIRST_LINE}); $a"; else set -- "$@" "$a"; fi; done; shift $n; fi`;
+
+/** Wrap sudo until the scenario ends. The function that it returns gives the line of sh that sudo runs before its command from then on. */
+export const hookSudo = (world: TransferWorld) => {
+  const { docker } = world;
+  world.context.onTestFinished(() => {
+    docker.exec(`rm.real -f ${FIRST_LINE}`);
+  });
+  wrapPrograms(world, docker, { sudo: RUNS_FIRST_LINE });
+  return (line: string) => {
+    docker.exec(`printf '%s\\n' ${shQuote(line)} > ${FIRST_LINE}`);
+  };
+};
 
 Then(/^through sudo, the `SUDO_UID`\/`SUDO_GID` and `\/usr\/sbin\/chroot` errors still come after the checks of the remote path$/, async (world: World) => {
   const { docker } = world;
   world.context.onTestFinished(() => {
-    docker.exec(`rm.real -f ${DROPPED}; if [ -e /usr/sbin/chroot.away ]; then mv /usr/sbin/chroot.away /usr/sbin/chroot; fi`);
+    docker.exec("if [ -e /usr/sbin/chroot.away ]; then mv /usr/sbin/chroot.away /usr/sbin/chroot; fi");
   });
-  wrapPrograms(world, docker, { sudo: DROPS_VARIABLE });
+  const sudoFirstRuns = hookSudo(world);
   const expectError = async (text: string) => {
     await expectEachRefused(world, text, usualText);
     const { target, contents, before } = await preparePut(world, { tool: "ssh_put_sudo", kind: "existing" });
@@ -299,7 +319,7 @@ Then(/^through sudo, the `SUDO_UID`\/`SUDO_GID` and `\/usr\/sbin\/chroot` errors
   docker.exec("mv /usr/sbin/chroot /usr/sbin/chroot.away");
   await expectError("The Host has no /usr/sbin/chroot (GNU coreutils), which ssh_put_sudo needs to read the upload as the Login user");
   for (const name of ["SUDO_UID", "SUDO_GID"]) {
-    docker.exec(`echo ${name} > ${DROPPED}`);
+    sudoFirstRuns(`unset ${name}`);
     await expectError(
       "Cannot tell which user ran sudo on the Host (SUDO_UID or SUDO_GID is not set), and ssh_put_sudo reads the upload as that user",
     );

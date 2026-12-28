@@ -10,8 +10,8 @@
  *
  * A held script and the command that undoes it each take a session of the Connection, so the sshd allows 100 of them, not 10.
  *
- * The clock of the MCP server stands still at 0, so a Connection opens at OPENED. The time limit of one program is on a real
- * clock: it is LIMIT_S where a scenario waits for it.
+ * The clock of the MCP server stands still at 0, so a Connection opens at OPENED, unless a step moves the clock. The time
+ * limit of one program is on a real clock: it is LIMIT_S where a scenario waits for it.
  *
  * Undoing after an abort ended when its ssh client did, or when the MCP server wrote a line on it. That line can come after
  * the client's end, as the MCP server first waits up to 0.5 s for the rest of the output: hence WARNS_WITHIN_MS.
@@ -19,7 +19,7 @@
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { Effect } from "effect";
+import { DateTime, Effect } from "effect";
 import type { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { shQuote } from "../../src/shell.ts";
@@ -133,6 +133,22 @@ export const startTransfers = async (world: TransferWorld, options: ServerOption
 /** The file of the examples in `features/transfer.feature`. */
 export const APP_CONF = "/srv/app.conf";
 
+/** Close the Connection to example-host-2. */
+export const closeConnection = async ({ server: { f } }: TransferWorld) => {
+  expect(textOf(await f.callTool("ssh_close", { host: HOST }))).toBe(`Closed the Connection to '${HOST}'.`);
+};
+
+/** Set the clock of the MCP server to `time`, a UTC time as `2026-03-05T09:30:05.123Z`. */
+export const setClock = ({ clock }: TransferWorld, time: string) =>
+  Effect.runPromise(clock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(time))));
+
+/** Close the Connection to example-host-2, and open one at `time`, a UTC time as `2026-03-05T09:30:05.123Z`. */
+export const openConnectionAt = async (world: TransferWorld, time: string) => {
+  await closeConnection(world);
+  await setClock(world, time);
+  await connected(world.server, HOST);
+};
+
 /** Where a hook strikes, and what it does then, in sh. */
 export interface Step {
   /**
@@ -147,6 +163,9 @@ export interface Step {
 export const HOLD = "hold";
 /** Run the program, then hold it before it ends. */
 export const HOLD_AFTER = `"$real" "$@"; status=$?; hold; exit $status`;
+
+/** `rm -rf -- <path>` fails, and says so as the real one does. */
+export const RM_FAILS = `echo "rm: cannot remove '$3': Operation not permitted" >&2; struck; exit 1`;
 
 /** A step of a call. */
 export const step = (pattern: Step["pattern"], action: string): Step => ({ pattern, action });
@@ -172,8 +191,11 @@ export const STEPS = {
 /** The upload step of `ssh_put_sudo`, for any remote path: the Host has the whole file, and checks it. */
 export const UPLOAD_STEP = step(() => "sha256sum *</tmp/ssh-secrets-mcp-up-*/data *", HOLD);
 
-/** The MCP server's removal of an upload folder fails. */
-export const REMOVAL_FAILS = step(() => `rm -rf -- */ssh-secrets-mcp-up-${"?".repeat(16)} <*`, "struck; exit 1");
+/** The MCP server's own command that removes the upload folder fails. */
+export const REMOVAL_FAILS = step(
+  () => "shell *-c 'rm -rf -- *ssh-secrets-mcp-up-*",
+  "echo 'rm: cannot remove it: Operation not permitted' >&2; struck; exit 1",
+);
 
 interface Hook {
   readonly struck: () => Promise<string>;
@@ -259,10 +281,53 @@ export interface Put {
 export interface PreparedPut extends Put {
   readonly target: string;
   readonly before: RemoteFile | undefined;
+  /** The first backup that this Connection already made of the file, as `backedUpFiles` gives it. */
+  readonly firstBackup: ReadonlyArray<string>;
   readonly contents: string;
 }
 
-const OWNERS: Readonly<Record<PutTool, string>> = { ssh_put: "example-user:sudo", ssh_put_sudo: "www-data:adm" };
+/** What an upload writes, and where. */
+export type Uploaded = Pick<PreparedPut, "tool" | "target" | "contents">;
+
+/** The owner, group and mode of an existing file that `preparePut` makes, as a result names them. */
+export const OWNER_WORDS = {
+  ssh_put: { user: "example-user", group: "sudo", mode: "0640" },
+  ssh_put_sudo: { user: "www-data", group: "adm", mode: "0640" },
+} as const satisfies Readonly<Record<PutTool, Readonly<Record<string, string>>>>;
+
+/** Make a remote file as `preparePut` does. */
+export const makeExisting = (docker: DockerSshd, tool: PutTool, target: string, contents: string) => {
+  const { user, group, mode } = OWNER_WORDS[tool];
+  docker.exec(`echo ${shQuote(contents)} > ${target} && chown ${user}:${group} ${target} && chmod ${mode} ${target}`);
+};
+
+const ownerKept = (tool: PutTool) => {
+  const { user, group, mode } = OWNER_WORDS[tool];
+  return `The file kept its owner ${user}, group ${group}, mode ${mode}.`;
+};
+
+/** What a result says of an existing file that `preparePut` made, when the upload made its first backup at `backup`. */
+export const firstBackupText = (tool: PutTool, backup: string) => `Backup of the old file: ${backup}. ${ownerKept(tool)}`;
+
+/** What a result says of an existing file that `preparePut` made, when an earlier upload made its first backup at `backup`. */
+export const earlierBackupText = (tool: PutTool, backup: string) =>
+  `The backup from before this Connection first changed the file stays in ${backup}. ${ownerKept(tool)}`;
+
+/** The path on the Host of the first backup of a file on the Connection that `startTransfers` opened. */
+export const firstBackupPath = ({ tool, target }: Pick<PreparedPut, "tool" | "target">) => `${BACKUPS[tool]}/${OPENED}${target}`;
+
+/**
+ * Every file at or below the paths `roots`: its path, type, owner, mode, inode, and the time when anything of it last changed.
+ * So a backup that was written again differs, also with the same contents.
+ */
+export const backedUpFiles = (docker: DockerSshd, roots: ReadonlyArray<string>) =>
+  roots.flatMap((root) =>
+    docker
+      .exec(`if [ -e ${root} ]; then find ${root} ! -type d -printf '%p %y %u:%g %m %i %C@\\n'; fi`)
+      .split("\n")
+      .filter(Boolean)
+      .sort(),
+  );
 
 /** Upload `contents` to `target` on example-host-2. */
 export const put = async ({ server: { f } }: TransferWorld, tool: PutTool, target: string, contents: string, signal: AbortSignal) => {
@@ -273,6 +338,11 @@ export const put = async ({ server: { f } }: TransferWorld, tool: PutTool, targe
 
 /** The signal of a call that is never aborted. */
 export const NEVER_ABORTED = new AbortController().signal;
+
+/** The result of an upload that worked; `ending` is about the file and its backup. */
+export const uploadedText = ({ server: { f } }: TransferWorld, { tool, target, contents }: Uploaded, ending: string) =>
+  `Uploaded ${join(f.workDir, basename(target))} to ${HOST}:${target} as ${tool === "ssh_put" ? "example-user" : "root through sudo"}.\n` +
+  `Size: ${Buffer.byteLength(contents)} bytes. SHA-256: ${sha256(contents)} (checked on the Host).\n${ending}`;
 
 /** An upload that must work. */
 export const putWorks = async (world: TransferWorld, tool: PutTool, target: string, contents: string) => {
@@ -288,9 +358,10 @@ export const preparePut = async (world: TransferWorld, { tool, kind }: Put): Pro
   world.remoteFiles += 1;
   const name = `app-${world.remoteFiles}.conf`;
   const target = `${folderOf(tool)}/${name}`;
-  if (kind !== "new") docker.exec(`echo 'old ${name}' > ${target} && chown ${OWNERS[tool]} ${target} && chmod 0640 ${target}`);
+  if (kind !== "new") makeExisting(docker, tool, target, `old ${name}`);
   if (kind === "changed before") await putWorks(world, tool, target, `changed ${name}\n`);
-  return { tool, kind, target, before: remoteFile(docker, target), contents: `new ${name}\n` };
+  const firstBackup = kind === "changed before" ? backedUpFiles(docker, [firstBackupPath({ tool, target })]) : [];
+  return { tool, kind, target, before: remoteFile(docker, target), firstBackup, contents: `new ${name}\n` };
 };
 
 /** Make this upload while each of these steps goes wrong, and wait until each did. */

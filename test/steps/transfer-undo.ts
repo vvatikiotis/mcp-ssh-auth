@@ -118,6 +118,9 @@ const expectUntouched = ({ stopped, untouched }: UndoWorld) => {
   for (const one of stopped) expect(one.after, one.name).toEqual(untouched(one));
 };
 
+/** Restoring the file from its backup fails halfway. */
+export const RESTORING_FAILS = step((path) => `cat -- /*backups/*${path} * >${path} by *`, "printf part; struck; exit 1");
+
 /** Writing the file fails halfway. */
 export const failsToWrite = step(STEPS.writing.pattern, "printf part; struck; exit 1");
 

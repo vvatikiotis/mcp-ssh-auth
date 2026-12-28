@@ -518,7 +518,8 @@ const expectVanishedError = (outcome: Outcome) => {
   expectOnlyCopiesAfterTheError(outcome, false);
 };
 
-const exitMaster = ({ socket }: World) => {
+/** Let the master of this control socket exit. */
+export const exitMaster = ({ socket }: Pick<World, "socket">) => {
   expect(spawnSync(SSH, ["-F", "/dev/null", "-O", "exit", "-o", `ControlPath=${socket}`, "x"]).status).toBe(0);
 };
 
@@ -900,7 +901,8 @@ Then("on example-host-2, when `ssh -O check` gives no answer within 10 s, the er
   expectExampleError(world, error);
 });
 
-const otherAnswers = (socket: string): ReadonlyArray<{ readonly script: Script; readonly why: string }> => [
+/** Answers of `ssh -O check` from which the MCP server cannot tell whether the Connection vanished, and what it says of each. */
+export const otherAnswers = (socket: string): ReadonlyArray<{ readonly script: Script; readonly why: string }> => [
   ...(runsAsRoot
     ? []
     : [

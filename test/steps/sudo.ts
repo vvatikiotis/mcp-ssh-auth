@@ -768,7 +768,8 @@ Given(
   },
 );
 
-const EXPOSED =
+/** The error when the output of sudo held the sudo password. */
+export const EXPOSED =
   `SUDO PASSWORD EXPOSED: the output of sudo on '${HOST}' contained the sudo password used in this call, so something on the Host may have captured it. ` +
   `Output withheld, and the Connection to '${HOST}' was closed. The Operator checks the Login user's shell files on '${HOST}' ` +
   'before approving sudo there again (Operator-Guide.md, "Sudo password exposed").';

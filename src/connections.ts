@@ -73,7 +73,7 @@ export type FirstBackup =
 
 /** One upload of a remote file, holding the Connection's lock on that file. */
 export interface Upload {
-  /** What this Connection recorded of the file: unset if no upload on it backed the file up or created it yet. */
+  /** What this Connection recorded of the file: unset if no upload on it that succeeded backed the file up or created it. */
   readonly recorded: FirstBackup | undefined;
   /** Records the file's first backup, or that this Connection created it. A file's first record stays. */
   readonly record: (first: FirstBackup) => Effect.Effect<void>;

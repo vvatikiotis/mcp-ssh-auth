@@ -115,7 +115,8 @@ const expectUploadFails = async (world: World, tool: PutTool, text: string) => {
   expect(remoteFile(world.docker, target), tool).toEqual(before);
 };
 
-const without = async ({ context, docker }: World, program: string, during: () => Promise<void>) => {
+/** Take a program away from the Host while `during` runs. */
+export const without = async ({ context, docker }: TransferWorld, program: string, during: () => Promise<void>) => {
   const putBack = `if [ -e ${program}.away ]; then mv.real ${program}.away ${program}; fi`;
   context.onTestFinished(() => {
     docker.exec(putBack);
@@ -190,7 +191,7 @@ const WAITS_AFTER_PASS_MS = 2000;
 
 const pidIn = async (file: string) => Number(await readLocal(file));
 
-const callForLong = async ({ server: { f } }: World, tool: Tool, args: Record<string, unknown>) =>
+const callForLong = async ({ server: { f } }: TransferWorld, tool: Tool, args: Record<string, unknown>) =>
   CallToolResultSchema.parse(await f.client.callTool({ name: tool, arguments: { host: HOST, ...args } }, CallToolResultSchema, { timeout: 600_000 }));
 
 const isTransferStep = (args: ReadonlyArray<string>) => args.includes("ControlMaster=no") && !args.includes("-O");
@@ -198,7 +199,8 @@ const commandOf = (args: ReadonlyArray<string>) => String(args.at(-1));
 /** Whether these are the arguments of the local ssh client of an upload step of `ssh_put_sudo`. */
 export const isUploadStep = (args: ReadonlyArray<string>) => isTransferStep(args) && commandOf(args).includes("mkdir -- \"$u\"");
 
-const expectEndsAfter = async ({ server: { f } }: World, pids: ReadonlyArray<number>, seconds: number, advanceTo: (ms: number) => void) => {
+/** The local programs `pids` run until `seconds` passed on fake timers, and end then. */
+export const expectEndsAfter = async ({ server: { f } }: TransferWorld, pids: ReadonlyArray<number>, seconds: number, advanceTo: (ms: number) => void) => {
   advanceTo(seconds * 1000 - 1);
   await f.callTool("ssh_hosts");
   for (const pid of pids) expect(alive(pid), `1 ms before ${seconds} s`).toBe(true);
@@ -236,18 +238,23 @@ Then("its timeout is 120 s", async (world: World) => {
   watch.replace(() => undefined);
 });
 
-const expectTotal = async (world: World, uploadS: number | undefined, leftS: number) => {
+/**
+ * The 120 s of an upload with `tool` run from the start of the call: 50 s pass while it waits for another upload of the file, `uploadS`
+ * in its upload step, or none when that step does not end, and its last step ends after the other `leftS`.
+ */
+export const expectTotal = async (world: TransferWorld, tool: PutTool, uploadS: number | undefined, leftS: number) => {
   const { clock, docker, server, watch } = world;
   const { f } = server;
   const pass = (seconds: number) => Effect.runPromise(clock.adjust(seconds * 1000));
-  const { target } = await preparePut(world, { tool: "ssh_put_sudo", kind: "existing" });
+  const { target } = await preparePut(world, { tool, kind: "existing" });
   const first = hook(docker, STEPS.written, target);
-  const firstUpload = put(world, "ssh_put_sudo", target, "first\n", NEVER_ABORTED);
+  const firstUpload = put(world, tool, target, "first\n", NEVER_ABORTED);
   firstUpload.catch(() => undefined);
   await first.struck();
 
   await writeLocal(join(f.workDir, "second"), "second\n");
-  const [uploading, uploaded, writing] = ["uploading", "uploaded", "writing"].map((step) => join(f.dir, `${step}-${leftS}`));
+  const [uploading, uploaded, writing] = ["uploading", "uploaded", "writing"].map((step) => join(f.dir, `${step}-${tool}-${leftS}`));
+  const firstStep = String(tool === "ssh_put" ? writing : uploading);
   watch.replace((args) => {
     if (isWriteOf(target)(args)) return endsOnSigterm(String(writing));
     if (!isUploadStep(args)) return undefined;
@@ -256,24 +263,24 @@ const expectTotal = async (world: World, uploadS: number | undefined, leftS: num
     return `touch '${uploading}'; while [ ! -e '${uploaded}' ]; do sleep 0.05; done; echo 'upload /tmp/${folder}'`;
   });
   const before = watch.started.length;
-  const secondUpload = callForLong(world, "ssh_put_sudo", { local_path: "second", remote_path: target });
+  const secondUpload = callForLong(world, tool, { local_path: "second", remote_path: target });
   secondUpload.catch(() => undefined);
   const passEnded = () => watch.started.slice(before).map((program) => program.ended());
-  await expect.poll(passEnded, { timeout: 10_000, message: "the read of the sudo password, which is not counted" }).toEqual([true]);
+  await expect.poll(passEnded, { timeout: 10_000, message: "the read of the sudo password, which is not counted" }).toEqual(tool === "ssh_put" ? [] : [true]);
   await Effect.runPromise(Effect.sleep(WAITS_AFTER_PASS_MS));
   const { advanceTo } = useFakeTimeouts(world);
   await pass(50);
-  expect(await exists(String(uploading)), "the upload step waits for the first upload").toBe(false);
+  expect(await exists(firstStep), "the upload waits for the first one").toBe(false);
   first.release();
   worked(await firstUpload, "the first upload");
-  await expect.poll(() => exists(String(uploading)), POLL).toBe(true);
+  await expect.poll(() => exists(firstStep), POLL).toBe(true);
   if (uploadS !== undefined) {
     await pass(uploadS);
     await writeLocal(String(uploaded), "");
     await expect.poll(() => exists(String(writing)), POLL).toBe(true);
   }
-  await expectEndsAfter(world, [await pidIn(String(uploadS === undefined ? uploading : writing))], leftS, advanceTo);
-  expect(textOf(await secondUpload)).toMatch(new RegExp(`^ssh_put_sudo to ${HOST}:${target} timed out after 120 s\\. `));
+  await expectEndsAfter(world, [await pidIn(uploadS === undefined ? firstStep : String(writing))], leftS, advanceTo);
+  expect(textOf(await secondUpload)).toMatch(new RegExp(`^${tool} to ${HOST}:${target} timed out after 120 s\\. `));
   vi.useRealTimers();
   watch.replace(() => undefined);
 };
@@ -281,8 +288,8 @@ const expectTotal = async (world: World, uploadS: number | undefined, leftS: num
 Then(
   /^for `ssh_put_sudo` the 120 s are the total for the wait for another upload \(see `id-transfer-wait-abort`\) and both steps$/,
   async (world: World) => {
-    await expectTotal(world, undefined, 70);
-    await expectTotal(world, 30, 40);
+    await expectTotal(world, "ssh_put_sudo", undefined, 70);
+    await expectTotal(world, "ssh_put_sudo", 30, 40);
   },
 );
 

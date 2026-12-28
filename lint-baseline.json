@@ -129,7 +129,6 @@
     "typescript(consistent-type-assertions)": 3
   },
   "test/transfer-sudo.test.ts": {
-    "effecttsgo(global-timers)": 1,
     "effecttsgo(node-builtin-import)": 2
   },
   "test/transfer.test.ts": {
