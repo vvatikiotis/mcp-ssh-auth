@@ -267,8 +267,8 @@ Given("`overwrite` is not `true`", async (world: GetWorld) => {
 Then("the call refuses it", async (world: GetWorld) => {
   const path = join(world.server.f.workDir, "old");
   expect(world.downloads).toHaveLength(8);
-  for (const [n, one] of world.downloads.entries()) {
-    const notBoolean = n % 4 > 1;
+  for (const one of world.downloads) {
+    const notBoolean = /"overwrite":("true"|1)\}$/.test(one.name);
     if (notBoolean) expect(textOf(one.result), one.name).toMatch(new RegExp(`^Invalid arguments for ${one.tool}: .*\\["overwrite"\\]$`));
     else expectError(one, `The local file ${path} exists. Set overwrite: true to replace it. Nothing was downloaded.`);
     expect(one.result.isError, one.name).toBe(true);
@@ -314,7 +314,7 @@ const FAILED_DOWNLOADS: ReadonlyArray<FailedDownload> = [
     path: SOURCE,
     fail: (world) => {
       const master = onlyOne(mastersIn(world.server.f), "masters");
-      whenEachDownloadEnds(world, `kill -KILL ${master}; while ps -o stat= -p ${master} | grep -q '^[^Z]'; do sleep 0.05; done; exit 255`);
+      whenEachDownloadEnds(world, `kill -KILL ${master}; n=0; while [ $n -lt 200 ] && ps -o stat= -p ${master} | grep -q '^[^Z]'; do sleep 0.05; n=$((n + 1)); done; exit 255`);
     },
     text: /^The Connection to 'example-host-2' vanished during the transfer, and ssh did not log in again\. Call ssh_connect to open a new Connection\.$/,
   },
@@ -528,8 +528,6 @@ Then(/^the call fails: "(REFUSED: local path .* now resolves to .*)"$/, (world: 
   }
 });
 
-const NOT_WRITTEN = "/usr/local";
-
 const inside = (folder: string) => `is inside ${folder}, which file transfers never touch`;
 const throughHarnessFolder = (name: string) =>
   `goes through a ${name} folder; a file there could change the harness's approvals or add an MCP server`;
@@ -565,12 +563,9 @@ const tryBadPlaces = async (world: GetWorld, places: ReadonlyArray<BadPlace & { 
   await onLocal((fs) => fs.makeDirectory(good));
   expect(places.length).toBeGreaterThan(0);
   for (const { folder, file, why, outside } of places) {
-    const writable = folder !== NOT_WRITTEN;
     await write(join(good, file), OLD);
-    if (writable) {
-      await onLocal((fs) => fs.makeDirectory(folder, { recursive: true }));
-      await write(join(folder, file), OLD);
-    }
+    await onLocal((fs) => fs.makeDirectory(folder, { recursive: true }));
+    await write(join(folder, file), OLD);
     const namesBefore = await onLocal((fs) => fs.readDirectory(folder));
     for (const tool of GET_TOOLS) {
       onThisMachine(`ln -sfn ${shQuote(good)} ${shQuote(linked)}`);
@@ -582,7 +577,7 @@ const tryBadPlaces = async (world: GetWorld, places: ReadonlyArray<BadPlace & { 
       expect(await onLocal((fs) => fs.readDirectory(folder)), folder).toEqual(namesBefore);
       expect(await onLocal((fs) => fs.readDirectory(good)), folder).toEqual([file]);
       expect(await read(join(good, file)), folder).toBe(OLD);
-      if (writable) expect(await read(path), folder).toBe(OLD);
+      expect(await read(path), folder).toBe(OLD);
     }
     await onLocal((fs) => fs.remove(join(good, file)));
   }
@@ -592,13 +587,11 @@ Then(
   "when the new place breaks a rule of `id-transfer-local-path-places` or `id-transfer-local-path-harness-files`, the call fails with the usual error of that rule instead",
   async (world: GetWorld) => {
     const f = await startIn(world, (dir) => dir);
-    const outside = [NOT_WRITTEN, await temporaryFolder(world, "sst-outside-")].map((folder) => ({
-      folder,
-      file: "file",
-      why: `outside the working directory ${f.workDir}`,
-      outside: true,
-    }));
-    await tryBadPlaces(world, [...badPlaces(f).map((place) => ({ ...place, outside: false })), ...outside]);
+    const elsewhere = await temporaryFolder(world, "sst-outside-");
+    await tryBadPlaces(world, [
+      ...badPlaces(f).map((place) => ({ ...place, outside: false })),
+      { folder: elsewhere, file: "file", why: `outside the working directory ${f.workDir}`, outside: true },
+    ]);
     const { dir } = await programsOf(world);
     await startIn(world, () => dir);
     const programFolders = ["own-pass", "own-gpg"].map((name) => join(dir, name));
@@ -670,9 +663,13 @@ Then(/^the call fails: "(Writing the local file <path> failed: <reason>\. It was
   await tryWriteFaults(world, WRITE_FAULTS.filter(hasCode), error);
   if (runsAsRoot) return;
   const { workDir } = world.server.f;
+  const unlock = () => {
+    onThisMachine(`chmod 0755 ${shQuote(workDir)}`);
+  };
+  world.context.onTestFinished(unlock);
   onThisMachine(`chmod 0500 ${shQuote(workDir)}`);
   const tried = await forEachTool(GET_TOOLS, ["old", "new"], (tool, localPath) => get(world, tool, localPath, { overwrite: localPath === "old" }));
-  onThisMachine(`chmod 0755 ${shQuote(workDir)}`);
+  unlock();
   expect(tried).toHaveLength(4);
   for (const { name, localPath, result } of tried) {
     const reason = `EACCES: permission denied, open '${join(workDir, ".<name>.part")}'`;

@@ -86,6 +86,9 @@ export const programsOf = async (world: ProgramsWorld): Promise<FakePrograms> =>
   return programs;
 };
 
+/** How often `pass` ran so far, so how often the MCP server read an entry. */
+export const readsSoFar = async (world: ProgramsWorld) => (await (await programsOf(world)).runs()).length;
+
 export const startServer = async (world: ProgramsWorld, config: string, options: ServerOptions): Promise<Server> => {
   const docker = await dockerSshd(world);
   const [local, api] = await Promise.all([localSshd(), testApi()]);

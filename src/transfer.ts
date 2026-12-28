@@ -86,16 +86,32 @@ const shCommand = (script: string) => `exec /bin/sh -c ${shQuote(script)}`;
 const TAR_HINT = "File transfers copy single files only: pack a folder into an archive with ssh_run and tar";
 
 /**
- * The shell function `keep_mode` of `putScript` and `undoScript`: Linux clears setuid and setgid when a user other than
- * root writes a file, so set the mode that `$w/mode` records again. Prints a sentence if the file did not get it back. Through sudo nothing
- * records a mode: root's write keeps it, and a `chmod` by root could follow a symlink that replaced the file.
+ * Shell functions of `putScript` and `undoScript` on a setuid or setgid file of `ssh_put`, whose mode Linux changes when
+ * a user other than root writes it. `$w/mode` holds the mode, for no other file. `keep_mode`: set the mode of `$t`
+ * again if it changed. `restore`: put the backup `$b` back into `$t`, with that mode.
  */
-const KEEP_MODE = `keep_mode() {
+const KEEP_MODE = `has_mode() {
+  case $1 in [4567]???) [ -u "$t" ];; esac && case $1 in [2367]???) [ -g "$t" ];; esac
+}
+keep_mode() {
   [ -f "$w/mode" ] || return 0
   IFS= read -r m < "$w/mode"
-  chmod -- "$m" "$t" &&
-    case $m in [4567]???) [ -u "$t" ];; esac &&
-    case $m in [2367]???) [ -g "$t" ];; esac || echo " Its mode was $m, and setting it again failed."
+  has_mode "$m" || { chmod -- "$m" "$t" && has_mode "$m"; }
+}
+restore() { cat -- "$b" > "$t" && { keep_mode || :; }; }
+`;
+
+/**
+ * Shell functions of `putScript`. `clears_mode <mode>`: true if a write by the user it runs as, not root, may clear the
+ * setuid or setgid bit of a file with `<mode>`. `can_keep_mode <mode>`: true if that user can write such a file `$t` so
+ * that it has `<mode>` afterwards. For setgid it must be a member of the group of the file. A write clears setuid, and
+ * setgid with group execute: only the owner can set them again.
+ */
+const CAN_KEEP_MODE = `clears_mode() { case $1 in [2-7]???) [ "$(id -u)" != 0 ];; *) return 1;; esac; }
+group_id() { set -f; set -- $(ls -nd -- "$1"); set +f; echo "$4"; }
+can_keep_mode() {
+  case $1 in [2367]???) case " $(id -G) " in *" $(group_id "$t") "*) ;; *) return 1;; esac;; esac
+  case $1 in [23]?[0246]?) ;; *) [ -O "$t" ];; esac
 }
 `;
 
@@ -110,13 +126,12 @@ const UNDO = `${KEEP_MODE}undo() {
   if [ -f "$w/writing" ] && [ -f "$w/backup" ]; then
     IFS= read -r b < "$w/backup"
     if [ ! -f "$b" ]; then echo "Not restored: the backup $b is gone; check $t."
-    elif ! cat -- "$b" > "$t"; then echo "RESTORING FAILED: $t may be damaged. The old file is in $b."
-    elif [ -z "$temporary" ]; then echo "Restored $t from the backup $b.$(keep_mode)"
+    elif ! restore; then echo "RESTORING FAILED: $t may be damaged. The old file is in $b."
+    elif [ -z "$temporary" ]; then echo "Restored $t from the backup $b."
     else
-      kept=$(keep_mode)
       : > "$w/done"
-      if rm -rf -- "$temporary"; then echo "Restored $t from the temporary backup $b, then deleted it.$kept"
-      else echo "Restored $t from the temporary backup $b; deleting it failed.$kept"
+      if rm -rf -- "$temporary"; then echo "Restored $t from the temporary backup $b, then deleted it."
+      else echo "Restored $t from the temporary backup $b; deleting it failed."
       fi
     fi
   elif [ -f "$w/new" ]; then
@@ -155,8 +170,8 @@ const NOT_UNDONE = "ssh-secrets-mcp-not-undone-";
  * folder on the way to the absolute `<path>`, so no test of `<path>` can tell whether it exists; `$p` is then the real
  * path of that folder. It follows each symlink by hand, as the closed folder may be behind it.
  *
- * The shell function `real_path <path>` prints the real path of a symlink, also when a part of that path is missing or
- * closed, where `readlink -f` prints nothing.
+ * The shell function `real_path <path>` prints the real path of a symlink. Where `readlink -f` prints nothing, as a part
+ * of that path is missing or closed, it takes the folder and the rest of the path at which `closed_folder` stopped.
  */
 const CLOSED_FOLDER = `closed_folder() {
   p=; rest=$1; links=0
@@ -178,7 +193,7 @@ const CLOSED_FOLDER = `closed_folder() {
     case $link in /*) p=;; *) p=$parent;; esac
   done
 }
-real_path() { closed_folder "$1/."; rest=$p/$rest; printf '%s\\n' "\${rest%/.}"; }
+real_path() { readlink -f -- "$1" || { closed_folder "$1/."; real=$p/$rest; printf '%s\\n' "\${real%/.}"; }; }
 `;
 
 /** What `ssh_put` and `ssh_get` say, as the Login user, after `closed_folder <path>` was true: a part of a shell word in double quotes. */
@@ -194,11 +209,35 @@ digits "\${SUDO_UID-}" && digits "\${SUDO_GID-}" || fail "Cannot tell which user
 [ -x /usr/sbin/chroot ] || fail "The Host has no /usr/sbin/chroot (GNU coreutils), which ssh_put_sudo needs to read the upload as the Login user; $t was not changed."
 /usr/sbin/chroot --userspec="$SUDO_UID:$SUDO_GID" / dd if=${shQuote(`${o.upload}/data`)} iflag=nonblock bs=65536 status=none | /usr/bin/head -c ${o.size} > "$w/data"`;
 
+/** The commands of `putScript` that refuse an existing file `$t` which `ssh_put` cannot write without changing its mode. */
+const REFUSE_LOST_MODE = `  if clears_mode "\${info##* }"; then
+    can_keep_mode "\${info##* }" || fail "$t ($own) would lose its mode when the Login user $(id -un) writes it. ssh_put_sudo writes through sudo."
+  fi
+`;
+
+/** The commands of `putScript` that read the owner, group and mode again after the upload, and record a mode for `keep_mode`. */
+const RECORD_MODE = `  info=$(stats "$t") || fail "Cannot read the owner, group and mode of $t."
+  own=$(describe "$info")
+  if clears_mode "\${info##* }"; then
+    printf '%s\\n' "\${info##* }" > "$w/mode" || fail "Cannot write to the private temporary folder $w on the Host; $t was not changed."
+  fi
+`;
+
+/**
+ * The command of `putScript` that gives a new file in a setgid folder, where it got the group of the folder, the group it
+ * gets elsewhere: the default group of the Login user, or root's for `ssh_put_sudo` with an `owner` that names no group.
+ */
+const setDefaultGroup = (owner: string | undefined) => {
+  if (owner?.includes(":")) return "";
+  return `  [ ! -g "$d" ] || chgrp -- ${owner === undefined ? '"$(id -g)"' : "0"} "$t" || rollback "Setting the group of $t failed"
+`;
+};
+
 /**
  * The script of `ssh_put` and `ssh_put_sudo`. It copies the file into a private folder `work` (from stdin, or through
  * sudo from the folder `upload` that the Login user filled), which also records how far it got (first `group`, its
- * process group and the start time of that group's leader; then `temporary`, `backup-started` and `backup`, then
- * `mode` for a setuid or setgid file of `ssh_put`, then `writing`, or `new`; and `done` once it printed its last line or rolled back, before it deletes the temporary
+ * process group and the start time of that group's leader; then `mode`, `temporary`, `backup-started` and `backup`, then
+ * `writing`, or `new`; and `done` once it printed its last line or rolled back, before it deletes the temporary
  * backup), so that `UNDO` can put things back: run by `undoScript` after a timeout or abort, or by the script itself
  * when it exits before it is done (SIGHUP, SIGINT, SIGTERM, or a line it cannot print once the Connection vanished; it
  * ignores SIGPIPE). It creates that folder and records `group` first, before it checks the remote path.
@@ -238,8 +277,6 @@ const putScript = (o: {
     echo "backup $b" || exit 2
   fi
 `;
-  // In a setgid folder a new file gets the folder's group: the group to set, unless `owner` names one.
-  const ownGroup = o.sudo === undefined ? '"$(id -g)"' : o.sudo.owner.includes(":") ? undefined : "0";
   const are = o.newFileArgs.includes(" and ") ? "are" : "is";
   return `set -u
 trap '' PIPE
@@ -266,7 +303,7 @@ stats() {
 describe() { set -f; set -- $1; set +f; printf 'owner %s, group %s, mode %04d' "$1" "$2" "$3"; }
 ${CLOSED_FOLDER}if [ -L "$t" ]; then fail "REFUSED: $t is a symlink to $(real_path "$t"). Give the real path."; fi
 if [ -d "$t" ]; then fail "$t is a directory. ${TAR_HINT}."; fi
-${o.sudo ? "" : `if closed_folder "$t"; then fail "${closedFolder("$t")} ssh_put_sudo writes through sudo."; fi
+${o.sudo ? "" : `${CAN_KEEP_MODE}if closed_folder "$t"; then fail "${closedFolder("$t")} ssh_put_sudo writes through sudo."; fi
 `}d=$(dirname -- "$t")
 [ -d "$d" ] || fail "The remote folder $d does not exist; ${o.tool} does not create folders. Create it first (mkdir -p, with ssh_run or ssh_run_sudo)."
 if [ -e "$t" ]; then
@@ -275,9 +312,7 @@ if [ -e "$t" ]; then
   own=$(describe "$info")
 ${o.newFileArgs ? `  fail "REFUSED: $t exists ($own). ${o.newFileArgs} ${are} only for a new file: an existing file keeps its owner, group and mode. Nothing was written; leave out ${o.newFileArgs} to overwrite it."
 ` : ""}${o.sudo ? "" : `  [ -w "$t" ] || fail "$t ($own) is not writable by the Login user $(id -un). ssh_put_sudo writes through sudo."
-  special=; case \${info##* } in [2-7]???) special=\${info##* };; esac
-  [ -z "$special" ] || [ -O "$t" ] || fail "$t ($own) does not belong to the Login user $(id -un), who cannot keep its mode when writing it. ssh_put_sudo writes through sudo."
-`}${o.sudo ? "" : `else
+${REFUSE_LOST_MODE}`}${o.sudo ? "" : `else
   [ -w "$d" ] || fail "The Login user $(id -un) cannot create files in $d. ssh_put_sudo writes through sudo."
 `}fi
 ${o.sudo ? readUpload(o.sudo) : `cat > "$w/data"`} || fail "The upload to $w failed; $t was not changed."
@@ -290,10 +325,9 @@ backup_to_temporary() {
 delete_temporary() { : > "$w/done"; if rm -rf -- "$temporary"; then printf ', then deleted it'; else printf '; deleting it failed'; fi; }
 rollback() {
   if [ -f "$w/backup" ]; then
-    if cat -- "$b" > "$t" && [ "$(sum "$t")" = "$(sum "$b")" ]; then
-      kept=$(keep_mode)
-      [ -n "$temporary" ] && fail "$1; restored the old file from the temporary backup $b$(delete_temporary).$kept"
-      fail "$1; restored the old file from the backup $b.$kept"
+    if restore && [ "$(sum "$t")" = "$(sum "$b")" ]; then
+      [ -n "$temporary" ] && fail "$1; restored the old file from the temporary backup $b$(delete_temporary)."
+      fail "$1; restored the old file from the backup $b."
     fi
     fail "$1; RESTORING FAILED: $t may be damaged. The old file is in $b."
   fi
@@ -301,24 +335,22 @@ rollback() {
   fail "$1; could not remove the new file $t."
 }
 if [ -e "$t" ]; then
-${o.recorded ? "  backup_to_temporary\n" : keptBackup}  printf '%s\\n' "$b" > "$w/backup"
+${o.sudo ? "" : RECORD_MODE}${o.recorded ? "  backup_to_temporary\n" : keptBackup}  printf '%s\\n' "$b" > "$w/backup"
   echo "existing-file $own" || exit 2
-${o.sudo ? "" : `  if [ -n "$special" ]; then printf '%s\\n' "$special" > "$w/mode" || fail "Cannot write to the private temporary folder $w on the Host; $t was not changed."; fi
-`}  : > "$w/writing"
+  : > "$w/writing"
   cat -- "$w/data" > "$t" || rollback "Writing $t failed"
-  [ -z "$(keep_mode)" ] || rollback "Setting the mode of $t failed"
 else
   (umask 077; set -C; : > "$t") || fail "Cannot create $t; it was not changed."
   : > "$w/new"
 ${o.sudo ? `  chown -- ${shQuote(o.sudo.owner)} "$t" || rollback "Setting the owner of $t to ${o.sudo.owner} failed"
-` : ""}${ownGroup === undefined ? "" : `  [ ! -g "$d" ] || chgrp -- ${ownGroup} "$t" || rollback "Setting the group of $t failed"
-`}  cat -- "$w/data" > "$t" || rollback "Writing $t failed"
+` : ""}${setDefaultGroup(o.sudo?.owner)}  cat -- "$w/data" > "$t" || rollback "Writing $t failed"
   chmod -- "$mode" "$t" || rollback "Setting the mode of $t failed"
   info=$(stats "$t") || rollback "Cannot read the owner, group and mode of $t"
   echo "new-file $(describe "$info")" || exit 2
 fi
 s=$(sum "$t")
 [ "$s" = "$want" ] || rollback "The SHA-256 of $t after writing is \${s:-unknown}, not $want"
+keep_mode || rollback "Setting the mode of $t failed"
 echo "sha256 $s" || exit 2
 : > "$w/done"
 if [ -n "$temporary" ]; then rm -rf -- "$temporary" || echo "temporary-backup-left $temporary"; fi

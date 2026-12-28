@@ -3,8 +3,8 @@
  * that the Login user cannot use. The scenarios on the local file of a download are in `transfer-get.ts`.
  *
  * The Host is example-host-2, the Docker sshd, with the paths that the scenarios name. The steps read its files outside
- * any Connection: `hostState` gives every file and folder that a transfer could change, with its contents, so "without
- * writing" means that nothing there differs.
+ * any Connection: `hostState` gives every file and folder that a transfer could change, but the file that sudo makes at its
+ * first use, with the SHA-256 of each file under 1 MB, so "without writing" means that nothing there differs.
  *
  * Each call uploads another remote file, so the first backup of one file never changes the result for another. In
  * place of `/usr/bin/stat`, a script runs what the folder STAT holds for the name of the file, and keeps what the file held
@@ -19,7 +19,7 @@ import { shQuote } from "../../src/shell.ts";
 import type { DockerSshd } from "../docker-sshd.ts";
 import { onLocal, textOf } from "../fixture.ts";
 import { type ConnectWorld, HOST } from "./connect-hosts.ts";
-import { connected, type DocString, onlyOne, programsOf, type Server, type ServerOptions, startWithOwnPrograms, type Tried } from "./example-hosts.ts";
+import { connected, type DocString, onlyOne, readsSoFar, type Server, type ServerOptions, startWithOwnPrograms, type Tried } from "./example-hosts.ts";
 import { addToShellFile, wrapPrograms } from "./sudo.ts";
 import { watchPrograms } from "./tool-calls.ts";
 
@@ -60,8 +60,7 @@ const FAKES = "/var/tmp/sst-transfer";
 const STAT = `${FAKES}/stat`;
 const SEEN = `${FAKES}/seen`;
 const BACKUPS = { ssh_put: "/home/example-user/.ssh-secrets-mcp-backups", ssh_put_sudo: "/var/backups/ssh-secrets-mcp" };
-/** What the local file `upload` holds. */
-export const LOCAL = "uploaded";
+const LOCAL = "uploaded";
 
 /** The SHA-256 of `text`, in hex. */
 export const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -69,14 +68,10 @@ export const sha256 = (text: string) => createHash("sha256").update(text).digest
 const PLACES = "/srv /etc /tmp /home/example-user /var/backups /var/log";
 const NOT_OF_SUDO = "! -name .sudo_as_admin_successful";
 
-/**
- * Every file and folder of example-host-2 that a transfer could change: type, inode, owner, group, mode, and what it holds.
- * Without the file that sudo makes at its first use.
- */
-export const hostState = (docker: DockerSshd) => {
+const hostState = (docker: DockerSshd) => {
   const state = docker.exec(
     `find ${PLACES} ${NOT_OF_SUDO} \\( -type d -printf '%p %y %i %U:%G %m\\n' \\) -o ${NOT_OF_SUDO} -printf '%p %y %i %U:%G %m %T@ %l\\n' | sort && ` +
-      `find ${PLACES} ${NOT_OF_SUDO} -type f -size -1M -exec sha256sum {} + | sort`,
+      `find ${PLACES} ${NOT_OF_SUDO} -type f -size -1048576c -exec sha256sum {} + | sort`,
   );
   expect(state).toContain(`${REMOTE} d `);
   return state;
@@ -134,6 +129,11 @@ export const expectError = ({ name, result }: Tried, text: string) => {
   expect(result.isError, name).toBe(true);
 };
 
+const allEnded = async <Result>(lanes: ReadonlyArray<Promise<ReadonlyArray<Result>>>): Promise<ReadonlyArray<Result>> => {
+  await Promise.allSettled(lanes);
+  return (await Promise.all(lanes)).flat();
+};
+
 /** Run `attempt` for each of `cases`: one case after the other for each of `tools`, and the tools at the same time. */
 export const forEachTool = async <Tool extends string, Case, Result>(
   tools: ReadonlyArray<Tool>,
@@ -141,22 +141,20 @@ export const forEachTool = async <Tool extends string, Case, Result>(
   attempt: (tool: Tool, one: Case, n: number) => Promise<Result>,
 ): Promise<ReadonlyArray<Result>> => {
   expect(tools.length * cases.length).toBeGreaterThan(0);
-  const results = await Promise.all(
+  return allEnded(
     tools.map(async (tool) => {
       const ofTool: Result[] = [];
       for (const [n, one] of cases.entries()) ofTool.push(await attempt(tool, one, n));
       return ofTool;
     }),
   );
-  return results.flat();
 };
 
 const uploadedText = ({ server: { f } }: TransferWorld, tool: PutTool, path: string, lastLine: string) =>
   `Uploaded ${join(f.workDir, "upload")} to ${HOST}:${path} as ${tool === "ssh_put" ? "example-user" : "root through sudo"}.\n` +
   `Size: 8 bytes. SHA-256: ${sha256(LOCAL)} (checked on the Host).\n${lastLine}`;
 
-/** The upload worked, and its result is the usual text with `lastLine`. */
-export const expectUploaded = (world: TransferWorld, tool: PutTool, { name, path, result }: Transfer, lastLine: string) => {
+const expectUploaded = (world: TransferWorld, tool: PutTool, { name, path, result }: Transfer, lastLine: string) => {
   expect(textOf(result), name).toBe(uploadedText(world, tool, path, lastLine));
   expect(result.isError ?? false, name).toBe(false);
   expect(world.docker.exec(`cat ${path}`), name).toBe(LOCAL);
@@ -185,6 +183,8 @@ const LINKS = [
   { name: "to-link", target: "relative", real: `${REMOTE}/real/file` },
   { name: "to-folder", target: `${REMOTE}/real`, real: `${REMOTE}/real` },
   { name: "to-nothing", target: `${REMOTE}/real/none`, real: `${REMOTE}/real/none` },
+  { name: "to-root", target: "/", real: "/" },
+  { name: "relative-to-root", target: "../..", real: "/" },
   { name: "to-missing-folder", target: "real/../none/file", real: `${REMOTE}/none/file` },
   { name: "to-closed-folder", target: "/srv/private/app.conf", real: "/srv/private/app.conf" },
   { name: "relative-to-closed-folder", target: "../private/app.conf", real: "/srv/private/app.conf" },
@@ -206,12 +206,11 @@ Then("it is refused, naming the real path", async (world: World) => {
   expect(world.tried).toHaveLength(ALL_TOOLS.length * LINKS.length);
   expectHostUnchanged(world);
   expect(await onLocal((fs) => fs.readDirectory(world.server.f.workDir))).toEqual(["upload"]);
-  for (const { name, target, real } of LINKS) {
+  for (const { name, real } of LINKS) {
     const ofLink = world.tried.filter(({ path }) => path === `${REMOTE}/${name}`);
     expect(ofLink).toHaveLength(ALL_TOOLS.length);
     for (const one of ofLink) {
       expectError(one, failedText(one.tool, one.path, `REFUSED: ${one.path} is a symlink to ${real}. Give the real path.`));
-      expect(target === real || !textOf(one.result).includes(` to ${target}.`), one.name).toBe(true);
     }
   }
 });
@@ -266,8 +265,6 @@ const beforeTheHost = async (world: World) => {
   world.readsBefore = await readsSoFar(world);
   world.startedBefore = world.watch.count();
 };
-
-const readsSoFar = async (world: World) => (await (await programsOf(world)).runs()).length;
 
 const BAD_MODES = ["rw-r--r--", "", "6", "64", "00644", "0o644", "0648", "644 ", "644\n", "-644", "u+x", "0644; id"];
 
@@ -545,15 +542,13 @@ When("it prints anything other than three fields, an owner, a group and a mode o
   prepareHost(world, [], badOutputFiles.filter(({ path }) => path.includes("/existing-")).map(({ path }) => `printf old > ${path} && chmod 0666 ${path}`));
   failStat(world, badOutputFiles.map(({ path, out }) => [path, { out, err: "", status: 0 }]));
   const lanes = PUT_TOOLS.flatMap((tool) => [`${newFileOf(tool)}-`, `${existingFileOf(tool)}-`]);
-  world.tried = (
-    await Promise.all(
-      lanes.map(async (lane) => {
-        const tried: Transfer[] = [];
-        for (const { tool, path } of badOutputFiles.filter((file) => file.path.startsWith(lane))) tried.push(await put(world, tool, path, {}));
-        return tried;
-      }),
-    )
-  ).flat();
+  world.tried = await allEnded(
+    lanes.map(async (lane) => {
+      const tried: Transfer[] = [];
+      for (const { tool, path } of badOutputFiles.filter((file) => file.path.startsWith(lane))) tried.push(await put(world, tool, path, {}));
+      return tried;
+    }),
+  );
 });
 
 Then("the owner, group and mode count as not read", (world: World) => {
@@ -591,21 +586,45 @@ const EXISTING = [
   { owner: "www-data:daemon", mode: "0400", tools: ["ssh_put_sudo"] },
   { owner: "root:root", mode: "4755", tools: ["ssh_put_sudo"] },
   { owner: "example-user:example-user", mode: "2644", tools: PUT_TOOLS },
+  { owner: "daemon:sudo", mode: "2664", tools: PUT_TOOLS },
   { owner: "example-user:example-user", mode: "4755", tools: PUT_TOOLS },
   { owner: "example-user:example-user", mode: "2755", tools: PUT_TOOLS },
 ] satisfies ReadonlyArray<{ owner: string; mode: string; tools: ReadonlyArray<PutTool> }>;
 
+const keepsModeAsRoot = async ({ docker, server: { f } }: World) => {
+  const [host, path] = ["example-host-8", `${REMOTE}/as-root`];
+  expect(textOf(await f.callTool("ssh_connect_root", { host, address: docker.address }))).toMatch(/^Connected/);
+  for (const [owner, mode] of [["www-data:www-data", "4755"], ["daemon:sudo", "2755"]]) {
+    docker.exec(`printf old > ${path} && chown ${owner} ${path} && chmod ${mode} ${path}`);
+    const before = onTheHost(docker, path);
+    const uploaded = await f.callTool("ssh_put", { host, local_path: "upload", remote_path: path });
+    expect(textOf(uploaded)).toContain(` The file kept its ${before}.`);
+    expect(onTheHost(docker, path)).toBe(before);
+    expect(docker.exec(`cat ${path}`)).toBe(LOCAL);
+  }
+};
+
 Then("it keeps its owner, group and mode", async (world: World) => {
   const { docker } = world;
-  const files = EXISTING.flatMap(({ owner, mode, tools }, n) => tools.map((tool) => ({ owner, mode, tool, path: `${existingFileOf(tool)}-${n}` })));
-  docker.exec(files.map(({ owner, mode, path }) => `printf old > ${path} && chown ${owner} ${path} && chmod ${mode} ${path}`).join(" && "));
-  await forEachTool(PUT_TOOLS, files, async (lane, { owner, mode, tool, path }) => {
-    if (tool !== lane) return;
-    const words = `owner ${owner.replace(":", ", group ")}, mode ${mode}`;
-    const uploaded = await put(world, tool, path, {});
-    expect(onTheHost(docker, path), uploaded.name).toBe(words);
-    expectUploaded(world, tool, uploaded, keptText(docker, tool, path, words));
-  });
+  const files = EXISTING.map((file, n) => ({ ...file, pathOf: (tool: PutTool) => `${existingFileOf(tool)}-${n}` }));
+  docker.exec(
+    files
+      .flatMap(({ owner, mode, tools, pathOf }) => tools.map(pathOf).map((path) => `printf old > ${path} && chown ${owner} ${path} && chmod ${mode} ${path}`))
+      .join(" && "),
+  );
+  await allEnded(
+    PUT_TOOLS.map(async (tool) => {
+      for (const { owner, mode, pathOf } of files.filter(({ tools }) => tools.some((one) => one === tool))) {
+        const path = pathOf(tool);
+        const words = `owner ${owner.replace(":", ", group ")}, mode ${mode}`;
+        const uploaded = await put(world, tool, path, {});
+        expect(onTheHost(docker, path), uploaded.name).toBe(words);
+        expectUploaded(world, tool, uploaded, keptText(docker, tool, path, words));
+      }
+      return [];
+    }),
+  );
+  await keepsModeAsRoot(world);
 });
 
 const NEW_FILE_ARGUMENTS = [
@@ -650,7 +669,6 @@ Then("the call fails without writing", (world: World) => {
   expectNothingWritten(world);
 });
 
-/** For `path`, the call failed with `error`. */
 const expectExample = (world: World, path: string, error: DocString) => {
   expectError(onlyOne(world.tried.filter((one) => one.path === path), path), error.toString());
 };

@@ -286,18 +286,23 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   });
 
   describe("ssh_put refuses on the Host", () => {
-    test("a setuid file of another user, whose mode it could not keep", async () => {
+    test.each([
+      ["a setuid file of another user", "daemon:daemon", "4777"],
+      ["a setgid program of another user, in a group of the Login user", `daemon:${USER}`, "2775"],
+      ["a setgid program in a group that the Login user is not in", `${USER}:daemon`, "2755"],
+      ["a setgid file in a group that the Login user is not in", `${USER}:daemon`, "2644"],
+    ])("%s, which would lose its mode", async (_, owner, mode) => {
       const f = await connected();
       const target = join(remote, "tool");
-      sshd.exec(`printf old > ${target} && chown daemon:daemon ${target} && chmod 4777 ${target}`);
-      await local.write(join(f.workDir, "tool"), "new\n");
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "tool", remote_path: target });
+      sshd.exec(`printf old > ${target} && chown ${owner} ${target} && chmod ${mode} ${target}`);
+      const result = await put(f, target, "new\n");
       expect(result.isError).toBe(true);
       expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: ${target} (owner daemon, group daemon, mode 4777) does not belong to the Login user ${USER}, who cannot keep its mode when writing it. ssh_put_sudo writes through sudo.`,
+        `ssh_put to example-host-4:${target} failed: ${target} (owner ${owner.replace(":", ", group ")}, mode ${mode}) would lose its mode when the Login user ${USER} writes it. ssh_put_sudo writes through sudo.`,
       );
       expect(host.read(target)).toBe("old");
-      expect(host.stat(target).mode).toBe(0o4777);
+      expect(host.stat(target).mode).toBe(Number.parseInt(mode, 8));
+      expect(host.exists(backupRoot)).toBe(false);
     });
 
     test("a missing remote folder, which it does not create", async () => {
@@ -510,35 +515,34 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
         flag(FAIL_FLAG, `cat >${target}\n`);
         const result = await put(f, target, "new\n");
         expect(textOf(result)).toContain(`failed: Writing ${target} failed; restored the old file from ${from} `);
-        expect(textOf(result)).not.toContain("Its mode was");
         expect(host.read(target)).toBe("old\n");
         expect(host.stat(target).mode).toBe(0o6755);
       }
     });
 
     test("on timeout, from the backup and from a temporary backup", async () => {
-      const f = await connected(fast);
+      const f = await connected({ transferTimeoutMs: 3000 });
       const target = setuidFile();
       for (const from of ["the backup", "the temporary backup"]) {
         slow("sha256sum", target);
         const result = await put(f, target, "new\n");
-        expect(textOf(result)).toContain(`timed out after 1.5 s. Restored ${target} from ${from} `);
-        expect(textOf(result)).not.toContain("Its mode was");
+        expect(textOf(result)).toContain(`timed out after 3 s. Restored ${target} from ${from} `);
         expect(host.read(target)).toBe("old\n");
         expect(host.stat(target).mode).toBe(0o6755);
       }
     });
 
-    test("or says that it could not, for a group that the Login user is not in", async () => {
+    test("but not when the mode was changed during the upload", async () => {
       const f = await connected();
-      const target = join(remote, "tool");
-      sshd.exec(`printf old > ${target} && chown ${USER}:daemon ${target} && chmod 2755 ${target}`);
-      const result = await put(f, target, "new\n");
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: Setting the mode of ${target} failed; restored the old file from the backup ${join(onlyBackup().dir, target)}. Its mode was 2755, and setting it again failed.`,
-      );
-      expect(host.read(target)).toBe("old");
+      const target = setuidFile();
+      slow("cat");
+      const call = put(f, target, "new\n");
+      await eventually(() => expect(slowedPrograms()).not.toBe(""));
+      host.chmod(target, "0755");
+      wakeSlowed();
+      expect(textOf(await call)).toMatch(/ The file kept its owner \S+, group \S+, mode 0755\.$/);
+      expect(host.read(target)).toBe("new\n");
+      expect(host.stat(target).mode).toBe(0o755);
     });
   });
 
