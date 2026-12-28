@@ -227,24 +227,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(sshd.exec("ls -A /var/backups/ssh-secrets-mcp")).toBe("");
     });
 
-    test("a new file belongs to owner, given as user:group or user", async () => {
-      const { f } = await connected();
-      await writeFile(join(f.workDir, "a"), "a\n");
-      const both = await f.callTool("ssh_put_sudo", {
-        host: "example-host-5",
-        local_path: "a",
-        remote_path: join(remote, "both"),
-        mode: "0600",
-        owner: "pwuser:daemon",
-      });
-      expect(textOf(both)).toMatch(/\nNew file: owner pwuser, group daemon, mode 0600\.$/);
-      expect(remoteFile(join(remote, "both"))).toEqual({ owner: "pwuser", group: "daemon", mode: "600", contents: "a\n" });
-
-      // chown with a user alone leaves the group as created: root's.
-      const userOnly = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "a", remote_path: join(remote, "user"), owner: "pwuser" });
-      expect(textOf(userOnly)).toMatch(/\nNew file: owner pwuser, group root, mode 0644\.$/);
-    });
-
     test("an owner that does not exist on the Host fails and removes the new file", async () => {
       const { f } = await connected();
       await writeFile(join(f.workDir, "a"), "a\n");
@@ -256,37 +238,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
           `Setting the owner of ${target} to nosuchuser failed; removed the new file.`,
       );
       expect(sshd.exec(`ls -A ${remote}`)).toBe("");
-    });
-
-    test.each([
-      [{ mode: "0644" }, "mode is"],
-      [{ owner: "root" }, "owner is"],
-      [{ mode: "0644", owner: "root" }, "mode and owner are"],
-    ])("%o for an existing file fails without writing, naming its owner, group and mode", async (extra, named) => {
-      const { f } = await connected();
-      const target = join(remote, "app.conf");
-      sshd.exec(`printf 'old\\n' > ${target} && chown pwuser:daemon ${target} && chmod 0604 ${target}`);
-      await writeFile(join(f.workDir, "app.conf"), "new\n");
-
-      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target, ...extra });
-
-      const args = named.replace(/ (is|are)$/, "");
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put_sudo to example-host-5:${target} failed: REFUSED: ${target} exists (owner pwuser, group daemon, mode 0604). ` +
-          `${named} only for a new file: an existing file keeps its owner, group and mode. Nothing was written; leave out ${args} to overwrite it.`,
-      );
-      expect(remoteFile(target).contents).toBe("old\n");
-      expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
-    });
-
-    test("an owner that is not user or user:group fails before anything reaches the Host", async () => {
-      const { f, pass } = await connected();
-      const readsAfterLogin = (await pass.runs()).length;
-      await writeFile(join(f.workDir, "a"), "a\n");
-      const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "a", remote_path: join(remote, "a"), owner: "-R root" });
-      expect(textOf(result)).toBe("owner must be 'user' or 'user:group', such as www-data:www-data; got '-R root'. Nothing was written.");
-      expect((await pass.runs()).length).toBe(readsAfterLogin);
     });
 
     test("a local file with a second hard link outside the working directory fails before anything reaches the Host", async () => {
@@ -552,96 +503,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         expect(uploadsLeft()).toBe("");
       });
     });
-
-    describe("when stat does not give the owner, group and mode", () => {
-      /**
-       * While /run/sst-stat-fails names a path, one per line, `stat -c` fails for it, giving a reason on stderr as GNU
-       * stat does. While /run/sst-stat-prints exists, `stat -c` exits 0 for the path on its first line, printing the rest
-       * of the file. Other forms run the real stat. Wrapped in place, as in "stopped half way".
-       */
-      const STAT_FAILS = "/run/sst-stat-fails";
-      const STAT_PRINTS = "/run/sst-stat-prints";
-      beforeAll(() => {
-        const wrapper = [
-          "#!/bin/sh",
-          "for a; do last=$a; done",
-          `if [ "$1" = -c ] && [ -f ${STAT_FAILS} ] && grep -qxF -- "$last" ${STAT_FAILS}; then`,
-          `  echo "stat: cannot stat '$last': Permission denied" >&2; exit 1`,
-          "fi",
-          `if [ "$1" = -c ] && [ -f ${STAT_PRINTS} ] && [ "$(head -n 1 ${STAT_PRINTS})" = "$last" ]; then`,
-          `  tail -n +2 ${STAT_PRINTS}; exit 0`,
-          "fi",
-          'exec /usr/bin/stat.real "$@"',
-        ];
-        sshd.exec(`mv /usr/bin/stat /usr/bin/stat.real && printf '%s\\n' ${wrapper.map(shQuote).join(" ")} > /usr/bin/stat && chmod 0755 /usr/bin/stat`);
-      });
-      afterAll(() => {
-        sshd.exec("mv /usr/bin/stat.real /usr/bin/stat");
-      });
-      afterEach(() => {
-        sshd.exec(`rm -f ${STAT_FAILS} ${STAT_PRINTS}`);
-      });
-
-      test("a new file whose owner, group and mode cannot be read is removed, and the call fails with the reason stat gave, naming none", async () => {
-        const { f } = await connected();
-        await writeFile(join(f.workDir, "app.conf"), "new\n");
-        const target = join(remote, "app.conf");
-        sshd.exec(`echo '${target}' > ${STAT_FAILS}`);
-
-        const result = await f.callTool("ssh_put_sudo", {
-          host: "example-host-5",
-          local_path: "app.conf",
-          remote_path: target,
-          owner: "pwuser:daemon",
-          mode: "0600",
-        });
-
-        expect(result.isError).toBe(true);
-        expect(textOf(result)).toBe(
-          `ssh_put_sudo to example-host-5:${target} failed: stat: cannot stat '${target}': Permission denied\n` +
-            `Cannot read the owner, group and mode of ${target}; removed the new file.`,
-        );
-        expect(sshd.exec(`ls -A ${remote}`)).toBe("");
-        expect(uploadsLeft()).toBe("");
-      });
-
-      const printed: ReadonlyArray<readonly [string, string]> = [
-        ["nothing", ""],
-        ["a mode that is not octal digits", "pwuser daemon rw-r--r--\n"],
-      ];
-
-      test.each(printed)("a new file is removed, and the call fails, when stat succeeds but prints %s", async (_, output) => {
-        const { f } = await connected();
-        await writeFile(join(f.workDir, "app.conf"), "new\n");
-        const target = join(remote, "app.conf");
-        sshd.exec(`printf '%s\\n%s' ${shQuote(target)} ${shQuote(output)} > ${STAT_PRINTS}`);
-
-        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
-
-        expect(result.isError).toBe(true);
-        expect(textOf(result)).toBe(
-          `ssh_put_sudo to example-host-5:${target} failed: Cannot read the owner, group and mode of ${target}; removed the new file.`,
-        );
-        expect(sshd.exec(`ls -A ${remote}`)).toBe("");
-        expect(uploadsLeft()).toBe("");
-      });
-
-      test.each(printed)("an existing file is not written, and the call fails, when stat succeeds but prints %s", async (_, output) => {
-        const { f } = await connected();
-        const target = join(remote, "app.conf");
-        sshd.exec(`printf 'old\\n' > ${target}`);
-        await writeFile(join(f.workDir, "app.conf"), "new\n");
-        sshd.exec(`printf '%s\\n%s' ${shQuote(target)} ${shQuote(output)} > ${STAT_PRINTS}`);
-
-        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
-
-        expect(result.isError).toBe(true);
-        expect(textOf(result)).toBe(`ssh_put_sudo to example-host-5:${target} failed: Cannot read the owner, group and mode of ${target}.`);
-        expect(remoteFile(target).contents).toBe("old\n");
-        expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
-        expect(uploadsLeft()).toBe("");
-      });
-    });
   });
 
   describe("ssh_get_sudo", () => {
@@ -656,27 +517,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
           `Size: 10 bytes. SHA-256: ${sha256("root only\n")}.`,
       );
       expect(await readFile(join(f.workDir, "copy"), "utf8")).toBe("root only\n");
-    });
-
-    test("refuses an existing local file without overwrite: true, and replaces it with it", async () => {
-      const { f } = await connected();
-      const source = join(remote, "a");
-      sshd.exec(`echo new > ${source}`);
-      await writeFile(join(f.workDir, "a"), "old\n");
-      const refused = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: source, local_path: "a" });
-      expect(textOf(refused)).toBe(`The local file ${join(f.workDir, "a")} exists. Set overwrite: true to replace it. Nothing was downloaded.`);
-      const replaced = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: source, local_path: "a", overwrite: true });
-      expect(textOf(replaced)).toMatch(/, replacing the local file\.\n/);
-      expect(await readFile(join(f.workDir, "a"), "utf8")).toBe("new\n");
-    });
-
-    test("refuses a remote symlink, naming the real path", async () => {
-      const { f } = await connected();
-      sshd.exec(`echo x > ${remote}/real && ln -s ${remote}/real ${remote}/link`);
-      const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: join(remote, "link"), local_path: "a" });
-      expect(textOf(result)).toBe(
-        `ssh_get_sudo from example-host-5:${remote}/link failed: REFUSED: ${remote}/link is a symlink to ${remote}/real. Give the real path. The local file was not changed.`,
-      );
     });
 
     test("a local path outside the working directory, without touching the Host", async () => {
@@ -1271,24 +1111,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
 
       expect(textOf(result)).toBe(`ssh_get_sudo from example-host-5:${remote}/app.log timed out after 1.5 s. The local file was not changed.`);
       expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("old\n");
-    });
-
-    test("without overwrite, ssh_get_sudo leaves a local file created during the download as it is", async () => {
-      const { f } = await connected();
-      sshd.exec(`echo new > ${remote}/app.log`);
-      slow("cat");
-
-      const call = f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: `${remote}/app.log`, local_path: "app.log" });
-      // The download has begun once the slowed cat reads this test's file on the Host; [/] keeps pgrep's own shell from matching.
-      await eventually(() => expect(sshd.exec(`pgrep -f '[/]usr/bin/cat -- ${remote}/app.log' || true`).trim()).not.toBe(""));
-      await writeFile(join(f.workDir, "app.log"), "made meanwhile\n");
-      const result = await call;
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `The local file ${join(f.workDir, "app.log")} was created during the download; it was not replaced. Set overwrite: true to replace it.`,
-      );
-      expect(await readFile(join(f.workDir, "app.log"), "utf8")).toBe("made meanwhile\n");
     });
   });
 });

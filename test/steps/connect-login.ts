@@ -43,7 +43,7 @@ import {
   startForEachTool,
   startSide,
 } from "./connect-hosts.ts";
-import { CREDENTIAL, type DocString, exists, listHosts, LOGIN_ENTRY, onlyOne, programsOf, temporaryFolder, unreadableStores } from "./example-hosts.ts";
+import { CREDENTIAL, type DocString, exists, listHosts, LOGIN_ENTRY, onlyOne, programsOf, readsSoFar, temporaryFolder, unreadableStores } from "./example-hosts.ts";
 import { freePort, listening } from "../sshd.ts";
 import { localSshd, type ScenarioWorld } from "./servers.ts";
 import { loginsSeen, watchPrograms } from "./tool-calls.ts";
@@ -96,8 +96,6 @@ const attemptsOf = async (docker: DockerSshd, user: string, before: number) => {
   await expect.poll(byHand, { timeout: 10_000 }).toBe(logins + 1);
   return [...docker.log().slice(before).matchAll(/^((?:Accepted|Failed) \S+) for (\S+) from /gm)].filter(([, , name]) => name === user).map(([, attempt]) => attempt);
 };
-
-const readsSoFar = async (world: World) => (await (await programsOf(world)).runs()).length;
 
 const startServers = async (world: World, hosts: ReadonlyArray<string>, sshConfig: (user: string) => string, options: Partial<FixtureOptions>) => {
   world.sides = await startForEachTool(world, hosts, sshConfig, options);

@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, FileSystem } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { shQuote } from "../src/shell.ts";
@@ -169,7 +170,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
     await fixture?.close();
     fixture = undefined;
     sshd.exec(
-      `/usr/bin/rm -rf ${FLAGS}/* ${HOME}/.ssh-secrets-mcp-backups /tmp/ssh-secrets-mcp-*${remote === "" ? "" : ` ${shQuote(remote)}`}`,
+      `/usr/bin/rm -rf ${FLAGS}/* ${HOME}/.ssh-secrets-mcp-backups /tmp/ssh-secrets-mcp-* /tmp/sst-meanwhile*${remote === "" ? "" : ` ${shQuote(remote)}`}`,
     );
     sshd.exec(`if [ -f ${HOME}/.bashrc.orig ]; then mv ${HOME}/.bashrc.orig ${HOME}/.bashrc; fi`);
     remote = "";
@@ -189,55 +190,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   };
 
   describe("ssh_put", () => {
-    test("uploads a new file with mode 0644, showing paths, size, SHA-256 and the owner, group and mode the Host reports, but not the contents", async () => {
-      const f = await connected();
-      await local.write(join(f.workDir, "app.conf"), "secret-looking contents\n");
-      const target = join(remote, "app.conf");
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBeFalsy();
-      expect(textOf(result)).toBe(
-        `Uploaded ${join(f.workDir, "app.conf")} to example-host-4:${target} as ${USER}.\n` +
-          `Size: 24 bytes. SHA-256: ${sha256("secret-looking contents\n")} (checked on the Host).\n` +
-          `New file: owner ${USER}, group ${USER}, mode 0644.`,
-      );
-      expect(host.read(target)).toBe("secret-looking contents\n");
-      expect(host.stat(target).mode).toBe(0o644);
-    });
-
-    test("a new file whose owner, group and mode cannot be read is removed, and the call fails with the reason stat gave, naming none", async () => {
-      const f = await connected();
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      const target = join(remote, "app.conf");
-      flag(STAT_FAILS_FLAG, `${target}\n`);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target, mode: "0600" });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: stat: cannot stat '${target}': Permission denied\n` +
-          `Cannot read the owner, group and mode of ${target}; removed the new file.`,
-      );
-      expect(host.list(remote)).toEqual([]);
-    });
-
-    test.each([
-      ["nothing", ""],
-      ["a mode that is not octal digits", "someone staff rw-r--r--\n"],
-    ])("a new file is removed, and the call fails, when stat on the Host succeeds but prints %s", async (_, printed) => {
-      const f = await connected();
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      const target = join(remote, "app.conf");
-      flag(STAT_PRINTS_FLAG, `${target}\n${printed}`);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} failed: Cannot read the owner, group and mode of ${target}; removed the new file.`);
-      expect(host.list(remote)).toEqual([]);
-    });
-
     test("names an owner that looks like a file pattern as it is, not as the paths it matches on the Host", async () => {
       const f = await connected();
       await local.write(join(f.workDir, "app.conf"), "new\n");
@@ -332,76 +284,9 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       expect(host.read(backup)).toBe("old\n");
       expect(host.stat(backup).mode).toBe(0o640);
     });
-
-    test("with mode fails without writing, naming the file's owner, group and mode", async () => {
-      const f = await connected();
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      host.chmod(target, "0600");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target, mode: "0644" });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: REFUSED: ${target} exists (owner ${USER}, group ${USER}, mode 0600). ` +
-          "mode is only for a new file: an existing file keeps its owner, group and mode. Nothing was written; leave out mode to overwrite it.",
-      );
-      expect(host.read(target)).toBe("old\n");
-      expect(host.exists(`${HOME}/.ssh-secrets-mcp-backups`)).toBe(false);
-    });
-
-    test("whose owner, group and mode cannot be read fails without writing, with the reason stat gave", async () => {
-      const f = await connected();
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      flag(STAT_FAILS_FLAG, `${target}\n`);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: stat: cannot stat '${target}': Permission denied\n` +
-          `Cannot read the owner, group and mode of ${target}.`,
-      );
-      expect(host.read(target)).toBe("old\n");
-      expect(host.exists(`${HOME}/.ssh-secrets-mcp-backups`)).toBe(false);
-    });
-
-    test.each([
-      ["nothing", ""],
-      ["a mode that is not octal digits", "someone staff rw-r--r--\n"],
-    ])("fails without writing when stat on the Host succeeds but prints %s", async (_, printed) => {
-      const f = await connected();
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      flag(STAT_PRINTS_FLAG, `${target}\n${printed}`);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(`ssh_put to example-host-4:${target} failed: Cannot read the owner, group and mode of ${target}.`);
-      expect(host.read(target)).toBe("old\n");
-      expect(host.exists(`${HOME}/.ssh-secrets-mcp-backups`)).toBe(false);
-    });
   });
 
   describe("ssh_put refuses on the Host", () => {
-    test("a remote symlink, naming the real path", async () => {
-      const f = await connected();
-      host.write(join(remote, "real.conf"), "old\n");
-      host.symlink(join(remote, "real.conf"), join(remote, "link.conf"));
-      await local.write(join(f.workDir, "a"), "new\n");
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "a", remote_path: join(remote, "link.conf") });
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${join(remote, "link.conf")} failed: REFUSED: ${join(remote, "link.conf")} is a symlink to ${join(remote, "real.conf")}. Give the real path.`,
-      );
-      expect(host.read(join(remote, "real.conf"))).toBe("old\n");
-    });
-
     test("a missing remote folder, which it does not create", async () => {
       const f = await connected();
       await local.write(join(f.workDir, "a"), "new\n");
@@ -411,44 +296,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
         `ssh_put to example-host-4:${target} failed: The remote folder ${join(remote, "missing")} does not exist; ssh_put does not create folders. Create it first (mkdir -p, with ssh_run or ssh_run_sudo).`,
       );
       expect(host.exists(join(remote, "missing"))).toBe(false);
-    });
-
-    test.each([
-      ["the file's folder", "private", "private/app.conf", "private"],
-      ["a folder further up", "private/sub", "private/sub/app.conf", "private"],
-      ["a folder with spaces, quotes and a pattern in its name", `a "b" 'c' * $d/sub`, `a "b" 'c' * $d/sub/app.conf`, `a "b" 'c' * $d`],
-    ])("a path in a folder that the Login user cannot open: %s", async (_, folder, path, closed) => {
-      const f = await connected();
-      await local.write(join(f.workDir, "a"), "new\n");
-      host.mkdir(join(remote, folder));
-      sshd.exec(`chown root ${shQuote(join(remote, closed))} && chmod 0700 ${shQuote(join(remote, closed))}`);
-      const target = join(remote, path);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "a", remote_path: target });
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: The Login user ${USER} cannot open the folder ${join(remote, closed)}, so it is not known if ${target} exists. ssh_put_sudo writes through sudo.`,
-      );
-      expect(sshd.exec(`ls -A ${shQuote(join(remote, folder))}`)).toBe("");
-    });
-
-    test.each([
-      ["an absolute symlink", (dir: string) => `${dir}/private/sub`],
-      ["a relative symlink", () => "other/../private/sub"],
-    ])("a path through %s into a folder that the Login user cannot open, naming that folder", async (_, linkTo) => {
-      const f = await connected();
-      await local.write(join(f.workDir, "a"), "new\n");
-      host.mkdir(join(remote, "private", "sub"));
-      host.mkdir(join(remote, "other"));
-      host.symlink(linkTo(remote), join(remote, "link"));
-      sshd.exec(`chown root ${remote}/private && chmod 0700 ${remote}/private`);
-      const target = join(remote, "link", "app.conf");
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "a", remote_path: target });
-
-      expect(textOf(result)).toContain(`failed: The Login user ${USER} cannot open the folder ${remote}`);
-      expect(textOf(result)).toContain(`/private, so it is not known if ${target} exists. ssh_put_sudo writes through sudo.`);
     });
 
     test("a folder that is a symlink to nothing, or to itself, as missing", async () => {
@@ -634,6 +481,74 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   };
 
   const temporaryFolder = `${FIRST_FOLDER}-temporary-[0-9a-f]{16}`;
+
+  /** Upload to `target`, and run `change` on the Host as root while the file is on its way. */
+  const putWhile = async (target: string, change: string) => {
+    const f = await connected();
+    await local.write(join(f.workDir, "app.conf"), "new\n");
+    slow("cat");
+    const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+    await eventually(() => expect(slowedPrograms()).not.toBe(""));
+    sshd.exec(change);
+    wakeSlowed();
+    return call;
+  };
+
+  /** The result without the line of the shell whose `sleep` `wakeSlowed` ended. */
+  const withoutWaking = (result: CallToolResult) => textOf(result).replace(" failed: Terminated\n", " failed: ");
+
+  describe("ssh_put and a remote file that changes during the upload", () => {
+    test("a file that got a mode which the write would lose is not written", async () => {
+      const target = "/tmp/sst-meanwhile";
+      sshd.exec(`printf old > ${target} && chown ${USER}:daemon ${target} && chmod 0755 ${target}`);
+      const result = await putWhile(target, `chmod 2755 ${target}`);
+      expect(withoutWaking(result)).toContain(` failed: ${target} (owner ${USER}, group daemon, mode 2755) would lose its mode when the Login user ${USER} writes it.`);
+      expect(host.read(target)).toBe("old");
+      expect(host.stat(target).mode).toBe(0o2755);
+    });
+
+    test("a file that lost setuid does not get it back", async () => {
+      const target = "/tmp/sst-meanwhile";
+      sshd.exec(`printf old > ${target} && chown ${USER}:${USER} ${target} && chmod 4755 ${target}`);
+      const result = await putWhile(target, `chmod 0755 ${target}`);
+      expect(textOf(result)).toMatch(/ The file kept its owner \S+, group \S+, mode 0755\.$/);
+      expect(host.read(target)).toBe("new\n");
+      expect(host.stat(target).mode).toBe(0o755);
+    });
+  });
+
+  describe("ssh_put restores a setuid and setgid file with its mode", () => {
+    const setuidFile = () => {
+      const target = join(remote, "tool");
+      host.write(target, "old\n");
+      host.chmod(target, "6755");
+      return target;
+    };
+
+    test("when writing it fails, from the backup and from a temporary backup", async () => {
+      const f = await connected();
+      const target = setuidFile();
+      for (const from of ["the backup", "the temporary backup"]) {
+        flag(FAIL_FLAG, `cat >${target}\n`);
+        const result = await put(f, target, "new\n");
+        expect(textOf(result)).toContain(`failed: Writing ${target} failed; restored the old file from ${from} `);
+        expect(host.read(target)).toBe("old\n");
+        expect(host.stat(target).mode).toBe(0o6755);
+      }
+    });
+
+    test("on timeout, from the backup and from a temporary backup", async () => {
+      const f = await connected({ transferTimeoutMs: 3000 });
+      const target = setuidFile();
+      for (const from of ["the backup", "the temporary backup"]) {
+        slow("sha256sum", target);
+        const result = await put(f, target, "new\n");
+        expect(textOf(result)).toContain(`timed out after 3 s. Restored ${target} from ${from} `);
+        expect(host.read(target)).toBe("old\n");
+        expect(host.stat(target).mode).toBe(0o6755);
+      }
+    });
+  });
 
   describe("ssh_put keeps one backup folder for each Connection", () => {
     test("two uploads of a file keep it as it was before the first, in the folder named after the time the Connection opened", async () => {

@@ -85,7 +85,8 @@ const expectUsable = async (world: World) => {
   expectResult(await run(world, "echo again", {}), "again\n[exit 0]", false, "the Connection is still open");
 };
 
-const isRemoteCommand = (args: ReadonlyArray<string>) => args.includes("-T");
+/** Whether these are the arguments of a local ssh client that runs a command on a Host. */
+export const isRemoteCommand = (args: ReadonlyArray<string>) => args.includes("-T");
 
 const commandIn = (args: ReadonlyArray<string>) => String(args.at(-1));
 

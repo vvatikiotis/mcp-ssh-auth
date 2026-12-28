@@ -14,4 +14,6 @@ import "./run.ts";
 import "./sudo.ts";
 import "./tools-control-socket.ts";
 import "./tools.ts";
+import "./transfer-files.ts";
+import "./transfer-get.ts";
 import "./withheld.ts";

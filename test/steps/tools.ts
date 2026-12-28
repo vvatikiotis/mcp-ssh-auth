@@ -50,6 +50,7 @@ import {
   TOOLS_ON_A_CONNECTION,
   watchPrograms,
 } from "./tool-calls.ts";
+import { type GetWorld, startGets } from "./transfer-get.ts";
 
 interface World extends ProgramsWorld {
   server: Server;
@@ -777,7 +778,14 @@ Then(
   },
 );
 
-Given("an `ssh_get` or `ssh_get_sudo` call", async ({ server: { f } }: World) => {
+const hasServer = (world: ProgramsWorld) => "server" in world;
+
+Given("an `ssh_get` or `ssh_get_sudo` call", async (world: World & GetWorld) => {
+  if (!hasServer(world)) {
+    await startGets(world, {});
+    return;
+  }
+  const { f } = world.server;
   await writeLocal(f, "app.conf", "old");
   await onLocal((fs) => Effect.andThen(fs.makeDirectory(join(f.workDir, "folder")), fs.symlink("app.conf", join(f.workDir, "symlink"))));
 });
