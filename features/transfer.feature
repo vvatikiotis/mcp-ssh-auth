@@ -8,14 +8,14 @@ Feature: Transferring files
 
   Out of scope: folder transfer.
 
-  @id-transfer-regular-files-only @approved
+  @id-transfer-regular-files-only
   Scenario: Single regular files only
     Given a file transfer
     Then it transfers a single regular file only
     And directories, symlinks, FIFOs and devices are refused
     And the error for a directory suggests `ssh_run` with `tar`
 
-  @id-transfer-hard-links @approved
+  @id-transfer-hard-links
   Scenario: A local file with more than one hard link
     Another name of the same file may be inside one of the places listed in `id-transfer-local-path-places`, and no check of the path can see that.
     For example, after `ln ~/.ssh/id_ed25519 ./notes.txt`, `ssh_put(local_path: "notes.txt", …)` is refused.
@@ -24,12 +24,12 @@ Feature: Transferring files
     Then the call fails without uploading
     And the error suggests copying it to a new file first
 
-  @id-transfer-remote-path-absolute @approved
+  @id-transfer-remote-path-absolute
   Scenario: Remote paths are absolute
     Given a file transfer
     Then its remote path must be absolute
 
-  @id-transfer-local-path-places @approved
+  @id-transfer-local-path-places
   Scenario: Where a local path may be
     The MCP server enforces all of this itself: it writes downloaded files from its own process, which the harness's protections (see `features/harness-setup.feature`) do not cover.
 
@@ -37,19 +37,19 @@ Feature: Transferring files
     Then its local path must resolve (symlinks followed) inside the working directory: the folder the harness started the MCP server in (MCP roots are not used)
     And never inside the `pass` store, `~/.ssh`, `~/.gnupg`, the control socket folder, `~/.config/ssh-secrets-mcp/`, `/opt/homebrew`, `/usr/local`, or the folders of `pass_path` and `gpg_path` if set
 
-  @id-transfer-local-path-harness-files @approved
+  @id-transfer-local-path-harness-files
   Scenario: A local path never reaches the harness's settings
     A downloaded file there could change the harness's approvals or add an MCP server.
 
     Given a file transfer
     Then its local path never contains a `.claude` or `.pi` folder, never names a file called `.mcp.json`, and is never `~/.claude.json`
 
-  @id-transfer-size-limit @approved
+  @id-transfer-size-limit
   Scenario: The size limit
     Given a file transfer, in either direction
     Then the size limit is 100 MB (104,857,600 bytes; a file of exactly that size is allowed)
 
-  @id-transfer-linux-host @approved
+  @id-transfer-linux-host
   Scenario: Transfers need a Linux Host
     Known limit: on any other Host, transfers are not supported.
 
@@ -60,14 +60,14 @@ Feature: Transferring files
       ssh_put to example-host-2:/srv/app.conf failed: Cannot read the owner, group and mode of files on the Host: its stat takes neither -c (GNU) nor -f (BSD). /srv/app.conf was not changed.
       """
 
-  @id-transfer-timeout @approved
+  @id-transfer-timeout
   Scenario: The timeout of a transfer
     Given a file transfer
     Then its timeout is 120 s
     And for `ssh_put_sudo` the 120 s are the total for the wait for another upload (see `id-transfer-wait-abort`) and both steps
     And the time spent reading the `pass` entry is not counted (see `id-credentials-read-time-not-counted`)
 
-  @id-transfer-upload-step-timeout @approved
+  @id-transfer-upload-step-timeout
   Scenario: The upload step of `ssh_put_sudo` uses all the time
     Given an `ssh_put_sudo` call
     When its 120 s run out before the upload step ends
@@ -77,20 +77,20 @@ Feature: Transferring files
       ssh_put_sudo to example-host-2:/srv/app.conf timed out after 120 s. /srv/app.conf was not changed.
       """
 
-  @id-transfer-put-timeout-undo @approved
+  @id-transfer-put-timeout-undo
   Scenario: An upload times out or is aborted
     Given an `ssh_put` or `ssh_put_sudo` call
     When it times out, or the tool call is aborted
     Then it restores the backup or removes a new file, as on a failed write
     And `id-transfer-not-undone` and `id-transfer-undo-fails` say what happens when it cannot
 
-  @id-transfer-get-timeout @approved
+  @id-transfer-get-timeout
   Scenario: A download times out or is aborted
     Given an `ssh_get` or `ssh_get_sudo` call
     When it times out, or the tool call is aborted
     Then the local file is left unchanged
 
-  @id-transfer-undo-after-temp-backup-deleted @approved
+  @id-transfer-undo-after-temp-backup-deleted
   Scenario: Undoing runs after the script deleted its temporary backup
     The script marks the temporary backup as gone before it deletes it, and undoing restores the file only from a backup that exists.
 
@@ -99,14 +99,14 @@ Feature: Transferring files
     Then the file is not restored from it, and stays as the script wrote and checked it
     And the error does not name the deleted backup
 
-  @id-transfer-undo-after-last-line @approved
+  @id-transfer-undo-after-last-line
   Scenario: Undoing runs after the script printed its last line
     Given a timeout or abort of `ssh_put` or `ssh_put_sudo`
     When undoing runs after the script printed its last line, and the script's work folder still exists
     Then it undoes nothing
     And after a timeout the error is "<tool> to <host>:<path> timed out after 120 s. The remote step had already ended, so there was nothing to undo; check <path>."
 
-  @id-transfer-undo-no-work-folder @approved
+  @id-transfer-undo-no-work-folder
   Scenario: Undoing finds no work folder
     The script creates its work folder first and removes it last, so undoing cannot tell a script that ended from one that did not start.
 
@@ -115,21 +115,21 @@ Feature: Transferring files
     Then it undoes nothing
     And after a timeout the error is "<tool> to <host>:<path> timed out after 120 s. The remote step had already ended, or had not started, so there was nothing to undo; check <path>."
 
-  @id-transfer-undo-backup-gone @approved
+  @id-transfer-undo-backup-gone
   Scenario: Undoing finds the recorded backup gone
     Given a timeout or abort of `ssh_put` or `ssh_put_sudo`
     When undoing finds the recorded backup gone, and the script had not printed its last line
     Then the file is not touched
     And after a timeout the error is "<tool> to <host>:<path> timed out after 120 s. Not restored: the backup <backup> is gone; check <path>."
 
-  @id-transfer-undo-before-write @approved
+  @id-transfer-undo-before-write
   Scenario: A timeout or abort before the write started
     Given a timeout or abort of `ssh_put` or `ssh_put_sudo` before the write of the file started
     Then undoing restores nothing
     And after a timeout the error is "<tool> to <host>:<path> timed out after 120 s. <path> was not changed.", or the error of `id-transfer-undo-no-work-folder` when the work folder does not exist
     And a finished first backup stays in the Connection's folder as its first backup
 
-  @id-transfer-undo-kills-group @approved
+  @id-transfer-undo-kills-group
   Scenario: Undoing first stops the Host's script
     The script records its process group when it starts.
 
@@ -139,7 +139,7 @@ Feature: Transferring files
     And undoing sends `SIGKILL` to that whole group, then waits up to 5 s for the group to end
     And through sudo, the group also holds sudo and the Login user's `/bin/sh` that started it, and they stop too
 
-  @id-transfer-undo-leader-start-time @approved
+  @id-transfer-undo-leader-start-time
   Scenario: Undoing kills a process group only while its leader runs
     The script also records the start time of the group's leader.
 
@@ -147,14 +147,14 @@ Feature: Transferring files
     When undoing runs
     Then it sends `SIGKILL` only when the leader still runs with that start time, so a process group number that the Host gave out again is never killed
 
-  @id-transfer-undo-leader-ended-empty @approved
+  @id-transfer-undo-leader-ended-empty
   Scenario: The leader has ended and the group is empty
     Given a timeout or abort of `ssh_put` or `ssh_put_sudo`
     And the leader of the script's process group has ended and the group is empty
     When undoing runs
     Then undoing undoes as usual
 
-  @id-transfer-script-first-step @approved
+  @id-transfer-script-first-step
   Scenario: The script's first step
     The upload step of `ssh_put_sudo` is not covered: it runs as the Login user, and its `cat` ends by itself when the ssh client ends.
 
@@ -166,12 +166,12 @@ Feature: Transferring files
     And the texts of those refusals do not change, and the script still removes its work folder after them
     And through sudo, the `SUDO_UID`/`SUDO_GID` and `/usr/sbin/chroot` errors still come after the checks of the remote path
 
-  @id-transfer-record-unwritable @approved
+  @id-transfer-record-unwritable
   Scenario: The script cannot write the record
     Given the Host's script of `ssh_put` or `ssh_put_sudo` cannot write the record into its work folder
     Then it fails before any write with "<tool> to <host>:<path> failed: Cannot write to the private temporary folder <work folder> on the Host; <path> was not changed."
 
-  @id-transfer-no-record @approved
+  @id-transfer-no-record
   Scenario: The work folder holds no record
     The script writes the whole record at once, so undoing never reads half of one.
 
@@ -180,7 +180,7 @@ Feature: Transferring files
     When undoing runs
     Then undoing signals no process, and undoes as usual
 
-  @id-transfer-not-undone @approved
+  @id-transfer-not-undone
   Scenario: Undoing does not undo
     Given a timeout or abort of `ssh_put` or `ssh_put_sudo`
     And the group still runs 5 s after the `SIGKILL`, or the recorded process group is not a number of 2 or more, or the leader has ended and the group is not empty
@@ -200,7 +200,7 @@ Feature: Transferring files
       | the leader has ended and the group is not empty        | Not undone: the process that started the write on the Host ended while other processes of the write still run, so they could still change <path>.     |
     And undoing tells the MCP server the case only on the last line of its output, so a line the Login user's shell files print cannot fake it
 
-  @id-transfer-undo-fails @approved
+  @id-transfer-undo-fails
   Scenario: The command that undoes the write fails
     Given a timeout of `ssh_put` or `ssh_put_sudo`
     When the command that undoes the write fails or times out itself
@@ -212,7 +212,7 @@ Feature: Transferring files
     And the MCP server builds every path in it, as in `id-transfer-vanished-during-write`, never from what the Host printed
     And the error ends with the copy that may be left on the Host (see `id-transfer-copy-left-put` and `id-transfer-copy-left-put-sudo`)
 
-  @id-transfer-aborted-not-undone @approved
+  @id-transfer-aborted-not-undone
   Scenario: The tool call was aborted, and undoing does not undo or fails
     Given the tool call of `ssh_put` or `ssh_put_sudo` was aborted, and undoing does not undo (see `id-transfer-not-undone`)
     Then the MCP server writes one line to stderr, as for a failed clean-up (see `id-process-clean-up-fails`):
@@ -227,7 +227,7 @@ Feature: Transferring files
     And the line does not name the copy that may be left on the Host
     And every other text of undoing after an abort is dropped, as the call returns no result
 
-  @id-transfer-proc-unreadable @approved
+  @id-transfer-proc-unreadable
   Scenario: The script cannot read its process group from `/proc`
     Given the Host's script of `ssh_put` or `ssh_put_sudo` cannot read its process group from `/proc`
     Then it fails before any write with "<tool> to <host>:<path> failed: Cannot read the process group of the script on the Host from /proc, which <tool> needs to stop the script after a timeout; <path> was not changed."

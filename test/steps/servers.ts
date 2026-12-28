@@ -12,6 +12,8 @@ import { startSshd } from "../sshd.ts";
 /** What every step gets first. QuickPickle's own type for it does not resolve under this repo's `nodenext`. */
 export interface ScenarioWorld {
   readonly context: TestContext;
+  /** What QuickPickle knows of the scenario; its tags start with `@`. */
+  readonly info: { readonly tags: ReadonlyArray<string> };
 }
 
 interface Server {

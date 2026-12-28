@@ -184,7 +184,8 @@ interface LongRun {
   readonly seconds: number;
 }
 
-const endsOnSigterm = (pidFile: string) => {
+/** A shell script in place of the local ssh client: it writes its process id to `pidFile`, and exits with 255 on SIGTERM, as ssh does. */
+export const endsOnSigterm = (pidFile: string) => {
   const file = shQuote(pidFile);
   return `trap 'exit 255' TERM; echo so far; echo $$ > ${file}.new; mv ${file}.new ${file}; while :; do sleep 1; done 2>/dev/null`;
 };

@@ -159,8 +159,8 @@ const PROC_STAT = `procstat() {
 `;
 
 /**
- * The last line `undoScript` prints when it did not undo, a process of the write may still run: this prefix, then
- * `killed` (the group still ran 5 s after `SIGKILL`), `record` (the record is not a group of 2 or more) or `leader`
+ * The last line `undoScript` prints on stdout when it did not undo, a process of the write may still run: this prefix,
+ * then `killed` (the group still ran 5 s after `SIGKILL`), `record` (the record is not a group of 2 or more) or `leader`
  * (the leader ended while the group runs).
  */
 const NOT_UNDONE = "ssh-secrets-mcp-not-undone-";
@@ -290,7 +290,7 @@ sum() { sha256sum < "$1" | cut -d' ' -f1; }
 ${UNDO}trap '[ -n "$finished" ] || [ -f "$w/done" ] || undo >&2; rm -rf -- "$w"' EXIT
 trap 'exit 2' HUP INT TERM
 ${PROC_STAT}g=$(procstat $$) && g=\${g%% *} && [ "$g" -ge 2 ] && leader=$(procstat "$g") || fail "Cannot read the process group of the script on the Host from /proc, which ${o.tool} needs to stop the script after a timeout; $t was not changed."
-{ printf '%s %s\\n' "$g" "\${leader#* }" > "$w/group.new" && mv -f -- "$w/group.new" "$w/group"; } || fail "Cannot write to the private temporary folder $w on the Host; $t was not changed."
+{ printf '%s %s\\n' "$g" "\${leader#* }" > "$w/group.new" && mv -f -- "$w/group.new" "$w/group"; } 2> /dev/null || fail "Cannot write to the private temporary folder $w on the Host; $t was not changed."
 if stat -c '%U %G %a' -- / > /dev/null 2>&1; then statf() { stat -c '%U %G %a' -- "$1"; }
 elif stat -f '%Su %Sg %Lp' -- / > /dev/null 2>&1; then statf() { stat -f '%Su %Sg %Lp' -- "$1"; }
 else fail "Cannot read the owner, group and mode of files on the Host: its stat takes neither -c (GNU) nor -f (BSD). $t was not changed."
@@ -418,7 +418,7 @@ const writeVanished = (o: {
  */
 const undoScript = (file: string, work: string) => `t=${shQuote(file)}; w=${work}
 if [ ! -d "$w" ] || [ -L "$w" ] || [ ! -O "$w" ]; then echo "The remote step had already ended, or had not started, so there was nothing to undo; check $t."; exit 0; fi
-not_undone() { rm -rf -- "$w"; echo ${NOT_UNDONE}$1; exit 0; }
+not_undone() { rm -rf -- "$w"; printf '\\n%s\\n' ${NOT_UNDONE}$1; exit 0; }
 ${PROC_STAT}if [ -f "$w/group" ]; then
   g=; start=
   read -r g start < "$w/group"
@@ -789,7 +789,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           };
         }
         const text = r.out.trim();
-        const notUndone = notUndoneText(text.split("\n").at(-1), o.remotePath);
+        const notUndone = notUndoneText(r.stdoutTail.trim().split("\n").at(-1), o.remotePath);
         if (notUndone === undefined) return { result: r, text, abortText: undefined };
         return { result: r, text: `${notUndone} ${outcome}`, abortText: `${notUndone} ${outcome}` };
       }),

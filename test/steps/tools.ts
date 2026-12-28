@@ -51,6 +51,8 @@ import {
   watchPrograms,
 } from "./tool-calls.ts";
 import { type GetWorld, startGets } from "./transfer-get.ts";
+import { givenGetCalls, givenPutCalls, type StoppedWorld } from "./transfer-limits.ts";
+import type { UndoWorld } from "./transfer-undo.ts";
 
 interface World extends ProgramsWorld {
   server: Server;
@@ -59,6 +61,7 @@ interface World extends ProgramsWorld {
   watch: ProgramWatch;
   readsSoFar: () => Promise<number>;
   invalid: ReadonlyArray<InvalidCall>;
+  withoutConnection?: true;
 }
 
 /** The table under a step; `rows` leaves out the header. */
@@ -600,6 +603,7 @@ Given("no open Connection to the Host a call needs", async (world: World) => {
   await connected(server, "example-host-5");
   await writeLocal(server.f, "upload", "uploaded");
   world.watch = watchPrograms(world);
+  world.withoutConnection = true;
 });
 
 const expectNotOpen = async (world: World) => {
@@ -710,7 +714,9 @@ const expectRefusedFirst = async ({ server: { f }, watch }: World, valid: Record
   expect(watch.count(), "programs started").toBe(before);
 };
 
-Given("an `ssh_put` or `ssh_put_sudo` call", async ({ server: { f } }: World) => {
+Given("an `ssh_put` or `ssh_put_sudo` call", async (world: World & StoppedWorld & UndoWorld) => {
+  if (world.withoutConnection === undefined) return givenPutCalls(world);
+  const { f } = world.server;
   await onLocal((fs) =>
     Effect.gen(function* () {
       const path = (name: string) => join(f.workDir, name);
@@ -778,10 +784,9 @@ Then(
   },
 );
 
-const hasServer = (world: ProgramsWorld) => "server" in world;
-
-Given("an `ssh_get` or `ssh_get_sudo` call", async (world: World & GetWorld) => {
-  if (!hasServer(world)) {
+Given("an `ssh_get` or `ssh_get_sudo` call", async (world: World & GetWorld & StoppedWorld) => {
+  if (world.info.tags.includes("@id-transfer-get-timeout")) return givenGetCalls(world);
+  if (world.withoutConnection === undefined) {
     await startGets(world, {});
     return;
   }

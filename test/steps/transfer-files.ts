@@ -11,7 +11,6 @@
  * at that time in SEEN. Root without the rights to open every folder, as on a network file system, is a sudo that drops
  * two capabilities. Where the Allowlist does not allow sudo, the errors name the sudo tool all the same.
  */
-import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { Given, Then, When } from "quickpickle";
 import { expect } from "vitest";
@@ -22,19 +21,11 @@ import { type ConnectWorld, HOST } from "./connect-hosts.ts";
 import { connected, type DocString, onlyOne, readsSoFar, type Server, type ServerOptions, startWithOwnPrograms, type Tried } from "./example-hosts.ts";
 import { addToShellFile, wrapPrograms } from "./sudo.ts";
 import { watchPrograms } from "./tool-calls.ts";
-
-/** The tools that upload. */
-export const PUT_TOOLS = ["ssh_put", "ssh_put_sudo"] as const;
-/** The tools that download. */
-export const GET_TOOLS = ["ssh_get", "ssh_get_sudo"] as const;
-/** One of the tools that upload. */
-export type PutTool = (typeof PUT_TOOLS)[number];
-/** One of the transfer tools. */
-export type TransferTool = PutTool | (typeof GET_TOOLS)[number];
+import { BACKUPS, expectRefused, isPut, PUT_TOOLS, type PutTool, sha256, type Tool, TOOLS } from "./transfer-calls.ts";
 
 /** A call of a transfer tool, and its result. */
 export interface Transfer extends Tried {
-  readonly tool: TransferTool;
+  readonly tool: Tool;
   /** The path on the Host. */
   readonly path: string;
 }
@@ -59,11 +50,7 @@ export const REMOTE = "/srv/sst-files";
 const FAKES = "/var/tmp/sst-transfer";
 const STAT = `${FAKES}/stat`;
 const SEEN = `${FAKES}/seen`;
-const BACKUPS = { ssh_put: "/home/example-user/.ssh-secrets-mcp-backups", ssh_put_sudo: "/var/backups/ssh-secrets-mcp" };
 const LOCAL = "uploaded";
-
-/** The SHA-256 of `text`, in hex. */
-export const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 const PLACES = "/srv /etc /tmp /home/example-user /var/backups /var/log";
 const NOT_OF_SUDO = "! -name .sudo_as_admin_successful";
@@ -108,7 +95,7 @@ export const prepareHost = (world: TransferWorld, paths: ReadonlyArray<string>, 
 };
 
 /** Call `tool` for the remote file `path`; `args` are its other arguments. */
-export const transfer = async (world: TransferWorld, tool: TransferTool, path: string, args: Record<string, unknown>): Promise<Transfer> => {
+export const transfer = async (world: TransferWorld, tool: Tool, path: string, args: Record<string, unknown>): Promise<Transfer> => {
   const result = await world.server.f.callTool(tool, { host: HOST, remote_path: path, ...args });
   return { name: `${tool} ${path} ${JSON.stringify(args)}`, tool, path, result };
 };
@@ -118,15 +105,14 @@ export const put = (world: TransferWorld, tool: PutTool, path: string, args: Rec
   transfer(world, tool, path, { local_path: "upload", ...args });
 
 /** The error of `tool` for `path`, for the reason `why`. */
-export const failedText = (tool: TransferTool, path: string, why: string) =>
-  tool === "ssh_put" || tool === "ssh_put_sudo"
+export const failedText = (tool: Tool, path: string, why: string) =>
+  isPut(tool)
     ? `${tool} to ${HOST}:${path} failed: ${why}`
     : `${tool} from ${HOST}:${path} failed: ${why} The local file was not changed.`;
 
 /** `tried` is the error `text`. */
 export const expectError = ({ name, result }: Tried, text: string) => {
-  expect(textOf(result), name).toBe(text);
-  expect(result.isError, name).toBe(true);
+  expectRefused(result, name, text);
 };
 
 const allEnded = async <Result>(lanes: ReadonlyArray<Promise<ReadonlyArray<Result>>>): Promise<ReadonlyArray<Result>> => {
@@ -175,8 +161,6 @@ const backupOf = (docker: DockerSshd, tool: PutTool, path: string) => {
 export const keptText = (docker: DockerSshd, tool: PutTool, path: string, words: string) =>
   `Backup of the old file: ${backupOf(docker, tool, path)}. The file kept its ${words}.`;
 
-const ALL_TOOLS = [...PUT_TOOLS, ...GET_TOOLS];
-
 const LINKS = [
   { name: "to-file", target: `${REMOTE}/real/file`, real: `${REMOTE}/real/file` },
   { name: "relative", target: "real/file", real: `${REMOTE}/real/file` },
@@ -197,18 +181,18 @@ Given("a file transfer, in either direction, to or from a remote symlink", async
     "install -d -m 0700 /srv/private && echo old > /srv/private/app.conf",
     ...LINKS.map(({ name, target }) => `ln -s ${target} ${REMOTE}/${name}`),
   ]);
-  world.tried = await forEachTool(ALL_TOOLS, LINKS, (tool, { name }) =>
+  world.tried = await forEachTool(TOOLS, LINKS, (tool, { name }) =>
     transfer(world, tool, `${REMOTE}/${name}`, { local_path: tool.startsWith("ssh_put") ? "upload" : `${tool}-${name}` }),
   );
 });
 
 Then("it is refused, naming the real path", async (world: World) => {
-  expect(world.tried).toHaveLength(ALL_TOOLS.length * LINKS.length);
+  expect(world.tried).toHaveLength(TOOLS.length * LINKS.length);
   expectHostUnchanged(world);
   expect(await onLocal((fs) => fs.readDirectory(world.server.f.workDir))).toEqual(["upload"]);
   for (const { name, real } of LINKS) {
     const ofLink = world.tried.filter(({ path }) => path === `${REMOTE}/${name}`);
-    expect(ofLink).toHaveLength(ALL_TOOLS.length);
+    expect(ofLink).toHaveLength(TOOLS.length);
     for (const one of ofLink) {
       expectError(one, failedText(one.tool, one.path, `REFUSED: ${one.path} is a symlink to ${real}. Give the real path.`));
     }
@@ -238,12 +222,11 @@ Then("it gets `mode` \\(default `0644`)", async (world: World) => {
   });
 });
 
-const isPutTool = (tool: TransferTool): tool is PutTool => tool === "ssh_put" || tool === "ssh_put_sudo";
 
 Then("the result names the owner, group and mode the file got", (world: World) => {
   expect(world.tried).toHaveLength(PUT_TOOLS.length * MODES.length);
   for (const one of world.tried) {
-    if (!isPutTool(one.tool)) throw new Error(one.name);
+    if (!isPut(one.tool)) throw new Error(one.name);
     expectUploaded(world, one.tool, one, `New file: ${onTheHost(world.docker, one.path)}.`);
   }
 });
