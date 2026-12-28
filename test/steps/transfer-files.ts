@@ -12,7 +12,7 @@
  * two capabilities. Where the Allowlist does not allow sudo, the errors name the sudo tool all the same.
  */
 import { createHash } from "node:crypto";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import { Given, Then, When } from "quickpickle";
 import { expect } from "vitest";
 import { shQuote } from "../../src/shell.ts";
@@ -185,7 +185,9 @@ const LINKS = [
   { name: "to-link", target: "relative", real: `${REMOTE}/real/file` },
   { name: "to-folder", target: `${REMOTE}/real`, real: `${REMOTE}/real` },
   { name: "to-nothing", target: `${REMOTE}/real/none`, real: `${REMOTE}/real/none` },
+  { name: "to-missing-folder", target: "real/../none/file", real: `${REMOTE}/none/file` },
   { name: "to-closed-folder", target: "/srv/private/app.conf", real: "/srv/private/app.conf" },
+  { name: "relative-to-closed-folder", target: "../private/app.conf", real: "/srv/private/app.conf" },
 ];
 
 Given("a file transfer, in either direction, to or from a remote symlink", async (world: World) => {
@@ -747,8 +749,7 @@ Then("when a symlink in the path leads into the closed folder, the error names t
     const refused = await world.tryPath(path);
     const text = textOf(refused.result);
     const named = /cannot open the folder (.+), so it is not known if /.exec(text)?.[1];
-    expect(named, text).toBeDefined();
-    expect(resolve(String(named)), text).toBe("/srv/private");
+    expect(named, text).toBe("/srv/private");
     expect(text).toContain(`${path} failed: The Login user example-user cannot open the folder ${named}, so it is not known if ${path} exists. `);
     expect(refused.result.isError, path).toBe(true);
   }

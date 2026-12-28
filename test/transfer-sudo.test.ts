@@ -227,24 +227,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
       expect(sshd.exec("ls -A /var/backups/ssh-secrets-mcp")).toBe("");
     });
 
-    test("a new file belongs to owner, given as user:group or user", async () => {
-      const { f } = await connected();
-      await writeFile(join(f.workDir, "a"), "a\n");
-      const both = await f.callTool("ssh_put_sudo", {
-        host: "example-host-5",
-        local_path: "a",
-        remote_path: join(remote, "both"),
-        mode: "0600",
-        owner: "pwuser:daemon",
-      });
-      expect(textOf(both)).toMatch(/\nNew file: owner pwuser, group daemon, mode 0600\.$/);
-      expect(remoteFile(join(remote, "both"))).toEqual({ owner: "pwuser", group: "daemon", mode: "600", contents: "a\n" });
-
-      // chown with a user alone leaves the group as created: root's.
-      const userOnly = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "a", remote_path: join(remote, "user"), owner: "pwuser" });
-      expect(textOf(userOnly)).toMatch(/\nNew file: owner pwuser, group root, mode 0644\.$/);
-    });
-
     test("an owner that does not exist on the Host fails and removes the new file", async () => {
       const { f } = await connected();
       await writeFile(join(f.workDir, "a"), "a\n");
@@ -535,15 +517,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
           `Size: 10 bytes. SHA-256: ${sha256("root only\n")}.`,
       );
       expect(await readFile(join(f.workDir, "copy"), "utf8")).toBe("root only\n");
-    });
-
-    test("refuses a remote symlink, naming the real path", async () => {
-      const { f } = await connected();
-      sshd.exec(`echo x > ${remote}/real && ln -s ${remote}/real ${remote}/link`);
-      const result = await f.callTool("ssh_get_sudo", { host: "example-host-5", remote_path: join(remote, "link"), local_path: "a" });
-      expect(textOf(result)).toBe(
-        `ssh_get_sudo from example-host-5:${remote}/link failed: REFUSED: ${remote}/link is a symlink to ${remote}/real. Give the real path. The local file was not changed.`,
-      );
     });
 
     test("a local path outside the working directory, without touching the Host", async () => {

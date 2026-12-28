@@ -638,7 +638,7 @@ Feature: Transferring files
     Then its uploads back up into a new folder, named after the time it opened
     And the folders of earlier Connections stay as they are
 
-  @id-transfer-remote-symlink @approved
+  @id-transfer-remote-symlink
   Scenario: A remote symlink
     Given a file transfer, in either direction, to or from a remote symlink
     Then it is refused, naming the real path
@@ -668,7 +668,7 @@ Feature: Transferring files
       owner must be 'user' or 'user:group', such as www-data:www-data; got 'www-data:'. Nothing was written.
       """
 
-  @id-transfer-new-file-owner-put @approved
+  @id-transfer-new-file-owner-put
   Scenario: The owner of a new file written with `ssh_put`
     Given `ssh_put` writes a new file
     Then it belongs to the Login user and their default group
@@ -677,7 +677,7 @@ Feature: Transferring files
       New file: owner example-user, group example-user, mode 0644.
       """
 
-  @id-transfer-new-file-owner-put-sudo @approved
+  @id-transfer-new-file-owner-put-sudo
   Scenario: The owner of a new file written with `ssh_put_sudo`
     Given `ssh_put_sudo` writes a new file
     Then it belongs to `owner`, given as `user` or `user:group`, by name or number (default `root:root`; `user` alone leaves the group `root`)
@@ -692,7 +692,7 @@ Feature: Transferring files
     When the owner, group and mode of that file cannot be read on the Host
     Then the new file is removed and the call fails: "<tool> to <host>:<path> failed: Cannot read the owner, group and mode of <path>; removed the new file.", with the reason that `stat` gave, if any, before it (see `id-transfer-stat-reason`)
 
-  @id-transfer-result-only-read-values @approved
+  @id-transfer-result-only-read-values
   Scenario: The result names only values read from the file
     Given `ssh_put` or `ssh_put_sudo` writes a file
     Then the result never names an owner, group or mode that was not read from the file: no default, and no value taken from the call's arguments
@@ -715,7 +715,7 @@ Feature: Transferring files
     And an existing file is not written, and the call fails with "<tool> to <host>:<path> failed: Cannot read the owner, group and mode of <path>."
     And a new file is removed, and the call fails with "<tool> to <host>:<path> failed: Cannot read the owner, group and mode of <path>; removed the new file."
 
-  @id-transfer-existing-file-keeps @approved
+  @id-transfer-existing-file-keeps
   Scenario: An existing file keeps its owner, group and mode
     Given `ssh_put` or `ssh_put_sudo` writes an existing file
     Then it keeps its owner, group and mode
@@ -743,7 +743,7 @@ Feature: Transferring files
       ssh_put to example-host-2:/etc/new.conf failed: The Login user example-user cannot create files in /etc. ssh_put_sudo writes through sudo.
       """
 
-  @id-transfer-put-folder-closed @approved
+  @id-transfer-put-folder-closed
   Scenario: `ssh_put` to a path in a folder that the Login user cannot open
     Given an `ssh_put` call to a path in a folder that the Login user cannot open
     Then the call fails without writing, and it never says that the file or the folder does not exist
@@ -763,7 +763,7 @@ Feature: Transferring files
       ssh_get from example-host-2:/etc/app/secret.conf failed: /etc/app/secret.conf is not readable by the Login user example-user. ssh_get_sudo reads through sudo. The local file was not changed.
       """
 
-  @id-transfer-get-folder-closed @approved
+  @id-transfer-get-folder-closed
   Scenario: `ssh_get` of a path in a folder that the Login user cannot open
     Given an `ssh_get` call for a path in a folder that the Login user cannot open
     Then the call fails, and it never says that the file does not exist
