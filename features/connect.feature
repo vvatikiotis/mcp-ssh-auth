@@ -190,7 +190,7 @@ Feature: Connecting
     Then at most one opens a Connection, also when one waits on the check of an earlier Connection's control socket
     And the other fails with the error of `id-connect-already-open` or of `id-connect-being-opened`
 
-  @id-connect-login-fails @approved
+  @id-connect-login-fails
   Scenario: The login fails
     Given the login fails
     Then the error says why (timed out, key-only and key refused, no entry so no password offered), without any Credential
@@ -207,7 +207,7 @@ Feature: Connecting
       Login to 'example-host-2' as 'example-user' failed: the local ssh client did not start: spawn /usr/bin/ssh EAGAIN. Nothing was opened.
       """
 
-  @id-connect-login-signal @approved
+  @id-connect-login-signal
   Scenario: A signal stops the local ssh client during the login
     Given `ssh_connect` logs in to a Host
     When a signal that the MCP server did not send stops the local ssh client during the login
@@ -217,7 +217,7 @@ Feature: Connecting
       Login to 'example-host-2' as 'example-user' failed: the local ssh client was stopped by a signal.
       """
 
-  @id-connect-key-refused @approved
+  @id-connect-key-refused
   Scenario: A key-only Host refuses the key
     Given a key-only Host
     When the login fails because the Host refused the key
@@ -228,7 +228,7 @@ Feature: Connecting
       'example-host-2' is key-only (its Host block in ~/.ssh/conf.d/example-host-2.conf sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for 'example-user'.
       """
 
-  @id-connect-key-refused-several-files @approved
+  @id-connect-key-refused-several-files
   Scenario: A key-only Host whose own blocks in several files set `IdentityFile` refuses the key
     Given a key-only Host whose own blocks in several files set `IdentityFile`
     When the login fails because the Host refused the key
@@ -247,7 +247,7 @@ Feature: Connecting
     Then no text that can come from the Host reaches the agent
     And the login runs with ssh's `LogLevel=ERROR`, so ssh does not print what the Host sends at lower levels: login banners, keyboard-interactive instructions, and the Host's reasons for disconnecting
 
-  @id-connect-known-errors @approved
+  @id-connect-known-errors
   Scenario: Only ssh's known error messages are returned
     Given `ssh_connect` logs in to a Host
     And ssh prints error output
@@ -281,7 +281,7 @@ Feature: Connecting
     Then its variable parts are checked against what is known, not only their shape: a user name must be the Login user; a host must be the alias, the `HostName` that `ssh -G` reports, or a jump host from `via` (or ssh's literal `UNKNOWN`, which it prints for a proxied connection); a port must be a number from 0 to 65535; a local path must exist
     And a path that cannot be checked counts as not known, so its line is not shown and is counted with the other lines
 
-  @id-connect-other-lines @approved
+  @id-connect-other-lines
   Scenario: ssh printed other lines
     For example, a line in an allowed shape but naming an unknown host.
 
@@ -289,12 +289,12 @@ Feature: Connecting
     And ssh printed other lines
     Then the error says how many, that they are not shown because they can come from the Host, and that the Operator sees them by running `ssh <alias>` by hand
 
-  @id-connect-id-u-output @approved
+  @id-connect-id-u-output
   Scenario: The output of `id -u` is never returned
     Given `ssh_connect` logs in to a Host
     Then the output of `id -u` is never returned
 
-  @id-connect-id-u-fails @approved
+  @id-connect-id-u-fails
   Scenario: `id -u` fails or prints no number
     Given `ssh_connect` logs in to a Host
     And `id -u` fails or prints no number
@@ -313,7 +313,7 @@ Feature: Connecting
     Then ssh's `ConnectTimeout` is 10 s (reaching the Host, the handshake and the key exchange)
     And the whole `ssh_connect` call is capped at 11 s, not counting the time spent reading the entry (see `id-credentials-read-time-not-counted`)
 
-  @id-connect-host-never-answers @approved
+  @id-connect-host-never-answers
   Scenario: A Host that never answers
     Given an `ssh_connect` call
     And a Host that never answers
@@ -324,7 +324,7 @@ Feature: Connecting
       Connection timed out during banner exchange
       """
 
-  @id-connect-cap-runs-out @approved
+  @id-connect-cap-runs-out
   Scenario: The cap of the call runs out during the login
     When ssh printed lines, they follow the error, by the rules of `id-connect-known-errors` and `id-connect-other-lines`.
 
@@ -346,7 +346,7 @@ Feature: Connecting
       ssh -G cannot resolve 'example-host-2': ssh -G timed out after 10 s ('ssh -G example-host-2' shows the same error; Operator-Guide.md, "Error messages").
       """
 
-  @id-connect-cap-before-login @approved
+  @id-connect-cap-before-login
   Scenario: The cap of the call runs out before the login starts
     Given an `ssh_connect` call
     And the 11 s cap of `id-connect-timeouts` runs out before the login starts (in `ssh -G`, or while the MCP server looks up the Host's `pass` entry)
@@ -356,14 +356,14 @@ Feature: Connecting
       Connecting to 'example-host-2' timed out after 11 s, before the login started (in ssh -G, or looking up its pass entry). The Operator checks that 'ssh -G example-host-2' answers at once.
       """
 
-  @id-connect-idle-close @approved
+  @id-connect-idle-close
   Scenario: A Connection closes after 30 minutes idle
     A Connection also closes when the MCP server exits (see `id-process-exit-closes`).
 
     Given a Connection has been idle for 30 minutes
     Then it closes
 
-  @id-connect-ssh-close @approved
+  @id-connect-ssh-close
   Scenario: A Connection closes on `ssh_close`
     Given an open Connection
     When `ssh_close` is called for its Host

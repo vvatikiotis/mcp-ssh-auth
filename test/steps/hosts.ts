@@ -144,7 +144,8 @@ const without = (entry: Entry, ...fields: ReadonlyArray<string>): Entry =>
 
 const sourceOf = (f: Fixture, hosts: ReadonlyArray<string>): Source => ({ hosts, store: f.passStore, list: () => listHosts(f) });
 
-const startOnAccount = async (world: World, { allowlist, sshConfig, files = {}, passEntries = [] }: Setup): Promise<AccountServer> => {
+/** Start `src/main.ts` as a harness does, on an account of its own with this Allowlist and `~/.ssh/config`. */
+export const startOnAccount = async (world: ProgramsWorld, { allowlist, sshConfig, files = {}, passEntries = [] }: Setup): Promise<AccountServer> => {
   const account = await accountOf(world);
   const home = account.machine.accountHome;
   const store = join(home, ".password-store");
@@ -486,7 +487,17 @@ const READS_CONFIG = "debug1: Reading configuration data /etc/ssh/ssh_config";
 const DEBUG = [READS_CONFIG, "debug2: resolve_canonicalize: hostname 192.0.2.10 is address", "debug3: kex names ok: [curve25519-sha256]"];
 const NOTICE = "Pseudo-terminal will not be allocated because stdin is not a terminal.";
 
-const print = (lines: ReadonlyArray<string>) => (lines.length === 0 ? "" : `printf '%s\\r\\n' ${lines.map(shQuote).join(" ")} >&2\n`);
+/** Error outputs of `ssh -G` that give no reason: each holds only lines that `id-hosts-unresolved-problem` leaves out. */
+export const LEFT_OUT: ReadonlyArray<ReadonlyArray<string>> = [
+  [],
+  [VERSION],
+  [DEBIAN_VERSION],
+  [VERSION, ...DEBUG.filter((line) => line.startsWith("debug1:"))],
+  [VERSION, ...DEBUG, NOTICE],
+];
+
+/** A shell command that prints these lines as ssh prints them: on stderr, each ending with a carriage return. */
+export const print = (lines: ReadonlyArray<string>) => (lines.length === 0 ? "" : `printf '%s\\r\\n' ${lines.map(shQuote).join(" ")} >&2\n`);
 
 const MIB = 1024 * 1024;
 const DEBUG_LINE = "debug3:\n";
@@ -564,7 +575,7 @@ Then("it holds no debug line and no `Command failed: …` text", (world: World) 
 });
 
 Given("ssh's error output holds only the lines that `id-hosts-unresolved-problem` leaves out of the reason", (world: World) => {
-  world.leftOut = [[], [VERSION], [DEBIAN_VERSION], [VERSION, ...DEBUG.filter((line) => line.startsWith("debug1:"))], [VERSION, ...DEBUG, NOTICE]];
+  world.leftOut = LEFT_OUT;
 });
 
 const listUnresolved = async (world: World, outcomes: Readonly<Record<string, string>>): Promise<ReadonlyArray<Unresolved>> => {

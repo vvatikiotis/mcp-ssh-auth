@@ -26,15 +26,33 @@ export interface ProgramWatch {
   readonly count: () => number;
   /** From now on, a program for whose arguments `instead` gives a shell script is that script. */
   readonly replace: (instead: (args: ReadonlyArray<string>) => string | undefined) => void;
+  /** From now on, the OS refuses to start a program for whose arguments `code` gives one of its error codes. */
+  readonly refuse: (code: (args: ReadonlyArray<string>) => RefusalCode | undefined) => void;
 }
+
+/** Why the OS starts no program: no room for another process, an environment that is too long, or too many open files. */
+export type RefusalCode = "EAGAIN" | "E2BIG" | "EMFILE";
 
 /** Watch the programs that the MCP server starts, until the scenario ends. */
 export const watchPrograms = (world: ScenarioWorld): ProgramWatch => {
   const started: Started[] = [];
   let scriptFor: (args: ReadonlyArray<string>) => string | undefined = () => undefined;
+  let refusalOf: (args: ReadonlyArray<string>) => RefusalCode | undefined = () => undefined;
   const { spawn } = childProcess;
   const execFiles = vi.spyOn(childProcess, "execFile");
   const spawns = vi.spyOn(childProcess, "spawn").mockImplementation((program, args, options) => {
+    const refusal = refusalOf(args);
+    if (refusal === "E2BIG") return spawn(program, args, { ...options, env: { ...options.env, SST_TOO_LONG: "x".repeat(3_000_000) } });
+    if (refusal === "EAGAIN") {
+      const missing = spawn("/nonexistent/program", args, options);
+      return missing.on("error", (error) => Object.assign(error, { code: refusal, message: `spawn ${program} ${refusal}` }));
+    }
+    if (refusal === "EMFILE") {
+      const withoutStreams = new childProcess.ChildProcess();
+      const error = Object.assign(new Error(`spawn ${program} ${refusal}`), { code: refusal, syscall: `spawn ${program}`, path: program });
+      process.nextTick(() => withoutStreams.emit("error", error));
+      return withoutStreams;
+    }
     const script = scriptFor(args);
     const child = script === undefined ? spawn(program, args, options) : spawn("/bin/sh", ["-c", script], options);
     let stderr = "";
@@ -53,6 +71,9 @@ export const watchPrograms = (world: ScenarioWorld): ProgramWatch => {
     count: () => started.length + execFiles.mock.calls.length,
     replace: (instead) => {
       scriptFor = instead;
+    },
+    refuse: (code) => {
+      refusalOf = code;
     },
   };
 };

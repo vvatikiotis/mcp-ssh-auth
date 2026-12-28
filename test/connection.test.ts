@@ -2,8 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { type AddressInfo, createServer, type Socket } from "node:net";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { Layer } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
@@ -83,31 +82,6 @@ describe("ssh_connect_root refuses without connecting", () => {
 const connect = (f: Fixture, host = "example-host-4") => f.callTool("ssh_connect", { host, address: sshd.address });
 
 describe("login rules", () => {
-  test("a key-only Host whose key is refused says so", async () => {
-    const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { identityFile: sshd.otherKey }) });
-    const result = await connect(f);
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        `'example-host-4' is key-only (its Host block in ${join(f.dir, "ssh_config")} sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
-    );
-    await expectNoConnection(f);
-  });
-
-  test("a Host with keys refused and no pass entry says no password was offered", async () => {
-    const f = await start({
-      sshConfig:
-        sshd.hostBlock("example-host-4", { identityFile: false }) + `Host *\n  IdentityFile ${sshd.otherKey}\n  IdentitiesOnly yes\n`,
-    });
-    const result = await connect(f);
-    expect(textOf(result)).toBe(
-      `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        `The keys were refused, and no pass entry <…>/example-host-4/${sshd.user} exists, so no password was offered. ` +
-        `For password login, the Operator adds it: PASSWORD_STORE_DIR=${f.passStore} pass insert example-host-4/${sshd.user}.`,
-    );
-    await expectNoConnection(f);
-  });
-
   test("a User set only in a file that the Host block includes is explicit: ssh_connect connects", async () => {
     const included = join(sshd.dir, "include-user.conf");
     await writeFile(included, `User ${sshd.user}\n`);
@@ -126,21 +100,6 @@ describe("login rules", () => {
     expect(textOf(await connect(f))).toBe(
       `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
         `'example-host-4' is key-only (its Host block in ${included} sets IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
-    );
-    await expectNoConnection(f);
-  });
-
-  test("a key-only Host whose key is refused names every file whose block for it sets IdentityFile", async () => {
-    const first = join(sshd.dir, "include-key-1.conf");
-    const second = join(sshd.dir, "include-key-2.conf");
-    await writeFile(first, `IdentityFile ${sshd.otherKey}\n`);
-    await writeFile(second, `IdentityFile ${sshd.otherKey}\n`);
-    const f = await start({
-      sshConfig: sshd.hostBlock("example-host-4", { identityFile: sshd.otherKey, extra: `  Include ${first}\n  Include ${second}` }),
-    });
-    expect(textOf(await connect(f))).toBe(
-      `Login to 'example-host-4' as '${sshd.user}' failed: ${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-        `'example-host-4' is key-only (its Host blocks in ${join(f.dir, "ssh_config")}, ${first} and ${second} set IdentityFile): password login is off, and the key was refused. The Operator checks that the Host accepts that key for '${sshd.user}'.`,
     );
     await expectNoConnection(f);
   });
@@ -177,53 +136,6 @@ describe("login rules", () => {
     }
   });
 
-  test("ssh_connect times out after 10 s on a Host that never answers, showing ssh's own line: the 11 s cap has not run out", async () => {
-    // A TCP server that accepts and never sends the SSH banner.
-    const silent = createServer(() => {});
-    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
-    const port = (silent.address() as AddressInfo).port;
-    try {
-      const f = await start({
-        sshConfig: `Host example-host-4\n  HostName 127.0.0.1\n  Port ${port}\n  User ${sshd.user}\n  IdentityFile ${sshd.clientKey}\n  UserKnownHostsFile ${sshd.knownHosts}\n`,
-      });
-      const started = Date.now();
-      const result = await f.callTool("ssh_connect", { host: "example-host-4", address: `127.0.0.1:${port}` });
-      const elapsed = Date.now() - started;
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(`Login to 'example-host-4' as '${sshd.user}' failed: timed out after 10 s.\nConnection timed out during banner exchange`);
-      expect(elapsed).toBeGreaterThan(9_000);
-      expect(elapsed).toBeLessThan(11_000);
-      await expectNoConnection(f);
-    } finally {
-      silent.close();
-    }
-  });
-});
-
-describe("ssh_connect time cap", () => {
-  test("counts from the start of the call: time spent before the login counts too", async () => {
-    // `Match exec` runs on every ssh call that reads the config: the first two (ssh -G, then the master login) each
-    // take 6 s. Each step alone fits in the 11 s cap; together they do not.
-    const slowDir = await mkdtemp("/tmp/sst-slow.");
-    const slow = join(slowDir, "slow.sh");
-    await writeFile(
-      slow,
-      `#!/bin/sh\nn=$(cat ${slowDir}/count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > ${slowDir}/count\n[ $n -le 2 ] && sleep 6\nexit 1\n`,
-      { mode: 0o755 },
-    );
-    try {
-      const f = await start({ sshConfig: `Match exec ${slow}\n  ServerAliveInterval 0\n${sshd.hostBlock("example-host-4")}` });
-      const started = Date.now();
-      const result = await connect(f);
-      const elapsed = Date.now() - started;
-      expect(textOf(result)).toMatch(new RegExp(`^Login to 'example-host-4' as '${sshd.user}' failed: timed out after 11 s\\.`));
-      expect(elapsed).toBeGreaterThan(10_000);
-      expect(elapsed).toBeLessThan(12_500);
-      await expectNoConnection(f);
-    } finally {
-      await rm(slowDir, { recursive: true, force: true });
-    }
-  });
 });
 
 const hostsEntry = async (f: Fixture, host = "example-host-4") => {
@@ -242,54 +154,7 @@ const controlSocket = async (f: Fixture) => {
 const masterAnswers = (socket: string) =>
   spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${socket}`, "x"]).status === 0;
 
-/** No ssh process of this MCP server runs: none names its control socket folder. */
-const noMasterRuns = (f: Fixture) => expect(spawnSync("pgrep", ["-f", f.controlDir], { encoding: "utf8" }).stdout).toBe("");
-
 describe("Connection lifetime", () => {
-  test("ssh_close ends the master", async () => {
-    const f = await start();
-    await connect(f);
-    const socket = await controlSocket(f);
-    expect(masterAnswers(socket)).toBe(true);
-    await f.callTool("ssh_close", { host: "example-host-4" });
-    expect(masterAnswers(socket)).toBe(false);
-    expect(await f.sockets()).toEqual([]);
-  });
-
-  test("a Connection closes after the idle time; ssh_hosts does not keep it alive", async () => {
-    const f = await start({ idleTimeout: "3s" });
-    await connect(f);
-    const socket = await controlSocket(f);
-    // Ask ssh_hosts every 500 ms: if asking touched the master, its idle timer would restart each time.
-    for (let i = 0; i < 9; i++) {
-      await hostsEntry(f);
-      await new Promise((r) => setTimeout(r, 500));
-    }
-    await new Promise((r) => setTimeout(r, 500));
-    expect(masterAnswers(socket)).toBe(false);
-    expect(await hostsEntry(f)).toMatchObject({ connection_open: false });
-    const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "true" });
-    expect(textOf(ran)).toBe(
-      "No Connection to 'example-host-4' is open. Call ssh_connect (or ssh_connect_root for a root Login user) first.",
-    );
-    expect(textOf(await connect(f))).toMatch(/^Connected to 'example-host-4'/);
-  });
-
-  test("using a Connection restarts its idle time", async () => {
-    // ssh counts ControlPersist in whole seconds of a monotonic clock, so a 4 s idle time can end after just over 3 s.
-    // Uses 1 s apart keep it from running out, with 2 s to spare per gap for a slow, loaded machine.
-    const idleS = 4;
-    const f = await start({ idleTimeout: `${idleS}s` });
-    await connect(f);
-    const started = Date.now();
-    for (let i = 0; i < 6; i++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "true" }))).toBe("[exit 0]");
-    }
-    // The Connection outlived its idle time, so the uses restarted it.
-    expect(Date.now() - started).toBeGreaterThan(idleS * 1000);
-  });
-
   test.each([
     ["during the master login", 2],
     ["during the root check, with the master up", 3],
@@ -663,23 +528,6 @@ describe("ssh_connect returns no text that can come from the Host", () => {
     }
   });
 
-  test("ssh's 'Connection to <host> port <port> timed out' is shown for a known host, and says the login timed out", async () => {
-    const printing = await printingConfig([`Connection to ${HOST_SECRET} port 22 timed out`, "Connection to example-host-4 port 22 timed out"]);
-    try {
-      const f = await start({ sshConfig: printing.config + sshd.hostBlock("example-host-4", { identityFile: sshd.otherKey }) });
-      const result = await connect(f);
-      expect(textOf(result)).toBe(
-        `Login to 'example-host-4' as '${sshd.user}' failed: timed out after 10 s.\n` +
-          "Connection to example-host-4 port 22 timed out\n" +
-          `${sshd.user}@127.0.0.1: Permission denied (publickey).\n` +
-          "(ssh printed 1 other line, not shown: they can come from the Host. The Operator sees them with 'ssh example-host-4' by hand.)",
-      );
-      await expectNoConnection(f);
-    } finally {
-      await rm(printing.dir, { recursive: true, force: true });
-    }
-  });
-
   test("a jump host named in the ProxyJump counts as known", async () => {
     const printing = await printingConfig([
       "ssh: connect to host jump.invalid port 2222: Connection refused",
@@ -699,45 +547,6 @@ describe("ssh_connect returns no text that can come from the Host", () => {
     }
   });
 
-  test("a Host that resets the connection: ssh's error line is shown", async () => {
-    const reset = createServer((socket) => socket.resetAndDestroy());
-    await new Promise<void>((resolve) => reset.listen(0, "127.0.0.1", resolve));
-    const port = (reset.address() as AddressInfo).port;
-    try {
-      const f = await start({
-        sshConfig: `Host example-host-4\n  HostName 127.0.0.1\n  Port ${port}\n  User ${sshd.user}\n  IdentityFile ${sshd.clientKey}\n  UserKnownHostsFile ${sshd.knownHosts}\n`,
-      });
-      const result = await f.callTool("ssh_connect", { host: "example-host-4", address: `127.0.0.1:${port}` });
-      expect(result.isError).toBe(true);
-      // Which line ssh prints depends on when the reset arrives: during the TCP connection (macOS's ssh, and Linux's
-      // under load) or after it (Linux's ssh, usually).
-      const duringConnect = `ssh: connect to host 127.0.0.1 port ${port}: Connection reset by peer`;
-      const lines =
-        process.platform === "darwin" ? [duringConnect] : ["kex_exchange_identification: read: Connection reset by peer", duringConnect];
-      expect(lines.map((line) => `Login to 'example-host-4' as '${sshd.user}' failed: ${line}`)).toContain(textOf(result));
-      await expectNoConnection(f);
-    } finally {
-      reset.close();
-    }
-  });
-});
-
-test("an 'id -u' whose local ssh client does not start fails ssh_connect, saying so and naming no signal", async () => {
-  // An environment too long for the OS from the check of the new control socket on, until the clean-up checks it again.
-  let checks = 0;
-  const f = await start({
-    fileSystem: failingFileSystem((method, p) => {
-      if (method === "access" && basename(p).startsWith("ctl-")) vi.stubEnv("SST_TOO_LONG", ++checks === 1 ? "x".repeat(3_000_000) : undefined);
-      return undefined;
-    }),
-  });
-  const result = await connect(f).finally(() => vi.unstubAllEnvs());
-  expect(result.isError).toBe(true);
-  expect(textOf(result)).toBe(
-    `Could not check whether the Login user '${sshd.user}' of 'example-host-4' is root: 'id -u' failed: the local ssh client did not start: spawn E2BIG. Closed the new Connection.`,
-  );
-  noMasterRuns(f);
-  await expectNoConnection(f);
 });
 
 test("a login whose local ssh client does not start fails, saying so and that nothing was opened", async () => {
@@ -759,59 +568,4 @@ test("a login whose local ssh client does not start fails, saying so and that no
     `Login to 'example-host-4' as '${sshd.user}' failed: the local ssh client did not start: spawn E2BIG. Nothing was opened.`,
   );
   await expectNoConnection(f);
-});
-
-test("a signal that stops the local ssh client during the login fails ssh_connect, saying so", async () => {
-  // A Host that accepts the TCP connection and never answers.
-  const sockets: Socket[] = [];
-  const silent = createServer((socket) => sockets.push(socket));
-  await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
-  const address = silent.address();
-  const port = typeof address === "object" ? address?.port : undefined;
-  try {
-    const f = await start({ sshConfig: `Host example-host-4\n  HostName 127.0.0.1\n  Port ${port}\n  User ${sshd.user}\n  IdentityFile ${sshd.clientKey}\n` });
-    const connecting = f.callTool("ssh_connect", { host: "example-host-4", address: `127.0.0.1:${port}` });
-    await expect.poll(() => sockets.length, { timeout: 5_000 }).toBe(1);
-    expect(spawnSync("/usr/bin/pkill", ["-TERM", "-f", "--", f.controlDir]).status).toBe(0);
-    const result = await connecting;
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(`Login to 'example-host-4' as '${sshd.user}' failed: the local ssh client was stopped by a signal.`);
-    await expectNoConnection(f);
-  } finally {
-    for (const socket of sockets) socket.destroy();
-    silent.close();
-  }
-});
-
-describe("ssh_connect never returns what 'id -u' printed", () => {
-  // The Host's `id` comes first on the session's PATH: one that prints text of its own, as a Host could.
-  let fakeId: string;
-  let idSshd: TestSshd;
-  beforeAll(async () => {
-    const bin = await mkdtemp("/tmp/sst-fakeid.");
-    fakeId = join(bin, "id");
-    idSshd = await startSshd({ setEnv: { PATH: `${bin}:/usr/bin:/bin` } });
-  });
-  afterAll(async () => {
-    await idSshd.stop();
-    await rm(dirname(fakeId), { recursive: true, force: true });
-  });
-
-  test.each([
-    ["fails", `echo "${HOST_SECRET}"; echo "${HOST_SECRET}" >&2; exit 3`, "it exited with 3"],
-    ["prints no user id", `/usr/bin/id "$@"; echo "${HOST_SECRET}"`, "it exited with 0 but printed no user id"],
-  ])("%s: the error gives only its exit status", async (_case, script, status) => {
-    await writeFile(fakeId, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-    for (const tool of ["ssh_connect", "ssh_connect_root"]) {
-      const f = await start({ sshConfig: idSshd.hostBlock("example-host-4") });
-      const result = await f.callTool(tool, { host: "example-host-4", address: idSshd.address });
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(
-        `Could not check whether the Login user '${idSshd.user}' of 'example-host-4' is root: 'id -u' failed: ${status} (its output is never shown: it comes from the Host). Closed the new Connection.`,
-      );
-      await expectNoConnection(f);
-      await f.close();
-      fixture = undefined;
-    }
-  });
 });

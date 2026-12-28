@@ -60,7 +60,8 @@ interface World extends ProgramsWorld {
   invalid: ReadonlyArray<InvalidCall>;
 }
 
-type DataTable = { rows: () => ReadonlyArray<ReadonlyArray<string>> };
+/** The table under a step; `rows` leaves out the header. */
+export type DataTable = { rows: () => ReadonlyArray<ReadonlyArray<string>> };
 
 const HOST = "example-host-2";
 const TAR_HINT = "File transfers copy single files only: pack a folder into an archive with ssh_run and tar.";
