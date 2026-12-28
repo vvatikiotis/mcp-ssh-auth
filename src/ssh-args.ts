@@ -28,7 +28,7 @@ const NO_EXTRAS = options(
   "RemoteCommand=none",
 );
 
-/** ssh's `ConnectTimeout`, in seconds: reaching the Host, the handshake and the key exchange. */
+/** ssh's `ConnectTimeout`, in seconds: reaching the Host and the handshake, not the key exchange. */
 export const CONNECT_TIMEOUT_S = 10;
 
 /**
