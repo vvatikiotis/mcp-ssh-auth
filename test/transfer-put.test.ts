@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, FileSystem } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { shQuote } from "../src/shell.ts";
@@ -169,7 +170,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
     await fixture?.close();
     fixture = undefined;
     sshd.exec(
-      `/usr/bin/rm -rf ${FLAGS}/* ${HOME}/.ssh-secrets-mcp-backups /tmp/ssh-secrets-mcp-*${remote === "" ? "" : ` ${shQuote(remote)}`}`,
+      `/usr/bin/rm -rf ${FLAGS}/* ${HOME}/.ssh-secrets-mcp-backups /tmp/ssh-secrets-mcp-* /tmp/sst-meanwhile*${remote === "" ? "" : ` ${shQuote(remote)}`}`,
     );
     sshd.exec(`if [ -f ${HOME}/.bashrc.orig ]; then mv ${HOME}/.bashrc.orig ${HOME}/.bashrc; fi`);
     remote = "";
@@ -500,6 +501,54 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
 
   const temporaryFolder = `${FIRST_FOLDER}-temporary-[0-9a-f]{16}`;
 
+  /** Upload to `target`, and run `change` on the Host as root while the file is on its way. */
+  const putWhile = async (target: string, args: Record<string, unknown>, change: string) => {
+    const f = await connected();
+    await local.write(join(f.workDir, "app.conf"), "new\n");
+    slow("cat");
+    const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target, ...args });
+    await eventually(() => expect(slowedPrograms()).not.toBe(""));
+    sshd.exec(change);
+    wakeSlowed();
+    return call;
+  };
+
+  /** The result without the line of the shell whose `sleep` `wakeSlowed` ended. */
+  const withoutWaking = (result: CallToolResult) => textOf(result).replace(" failed: Terminated\n", " failed: ");
+
+  describe("ssh_put and a remote file that changes during the upload", () => {
+    test.each([
+      ["a file", {}, (target: string) => `printf old > ${target} && chown ${USER} ${target}`],
+      ["a file, with mode", { mode: "0600" }, (target: string) => `printf old > ${target} && chown ${USER} ${target}`],
+      ["a symlink to another file", {}, (target: string) => `printf old > ${target}.other && chown ${USER} ${target}.other && ln -s ${target}.other ${target}`],
+    ])("%s created meanwhile is not written", async (_, args, create) => {
+      const target = `/tmp/sst-meanwhile`;
+      const result = await putWhile(target, args, create(target));
+      expect(withoutWaking(result)).toBe(`ssh_put to example-host-4:${target} failed: ${target} was created during the upload; it was not changed.`);
+      expect(result.isError).toBe(true);
+      expect(host.read(target)).toBe("old");
+      expect(host.exists(backupRoot)).toBe(false);
+    });
+
+    test("a file that got a mode which the write would lose is not written", async () => {
+      const target = "/tmp/sst-meanwhile";
+      sshd.exec(`printf old > ${target} && chown ${USER}:daemon ${target} && chmod 0755 ${target}`);
+      const result = await putWhile(target, {}, `chmod 2755 ${target}`);
+      expect(withoutWaking(result)).toContain(` failed: ${target} (owner ${USER}, group daemon, mode 2755) would lose its mode when the Login user ${USER} writes it.`);
+      expect(host.read(target)).toBe("old");
+      expect(host.stat(target).mode).toBe(0o2755);
+    });
+
+    test("a file that lost setuid does not get it back", async () => {
+      const target = "/tmp/sst-meanwhile";
+      sshd.exec(`printf old > ${target} && chown ${USER}:${USER} ${target} && chmod 4755 ${target}`);
+      const result = await putWhile(target, {}, `chmod 0755 ${target}`);
+      expect(textOf(result)).toMatch(/ The file kept its owner \S+, group \S+, mode 0755\.$/);
+      expect(host.read(target)).toBe("new\n");
+      expect(host.stat(target).mode).toBe(0o755);
+    });
+  });
+
   describe("ssh_put restores a setuid and setgid file with its mode", () => {
     const setuidFile = () => {
       const target = join(remote, "tool");
@@ -530,19 +579,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
         expect(host.read(target)).toBe("old\n");
         expect(host.stat(target).mode).toBe(0o6755);
       }
-    });
-
-    test("but not when the mode was changed during the upload", async () => {
-      const f = await connected();
-      const target = setuidFile();
-      slow("cat");
-      const call = put(f, target, "new\n");
-      await eventually(() => expect(slowedPrograms()).not.toBe(""));
-      host.chmod(target, "0755");
-      wakeSlowed();
-      expect(textOf(await call)).toMatch(/ The file kept its owner \S+, group \S+, mode 0755\.$/);
-      expect(host.read(target)).toBe("new\n");
-      expect(host.stat(target).mode).toBe(0o755);
     });
   });
 

@@ -215,10 +215,13 @@ const REFUSE_LOST_MODE = `  if clears_mode "\${info##* }"; then
   fi
 `;
 
-/** The commands of `putScript` that read the owner, group and mode again after the upload, and record a mode for `keep_mode`. */
+/**
+ * The commands of `putScript` that read the owner, group and mode of an existing file again after the upload, refuse it as
+ * `REFUSE_LOST_MODE` does, and record a mode for `keep_mode`.
+ */
 const RECORD_MODE = `  info=$(stats "$t") || fail "Cannot read the owner, group and mode of $t."
   own=$(describe "$info")
-  if clears_mode "\${info##* }"; then
+${REFUSE_LOST_MODE}  if clears_mode "\${info##* }"; then
     printf '%s\\n' "\${info##* }" > "$w/mode" || fail "Cannot write to the private temporary folder $w on the Host; $t was not changed."
   fi
 `;
@@ -280,7 +283,7 @@ const putScript = (o: {
   const are = o.newFileArgs.includes(" and ") ? "are" : "is";
   return `set -u
 trap '' PIPE
-t=${shQuote(o.file)}; want=${o.sha256}; mode=${o.mode ?? DEFAULT_MODE}; w=${o.work}; temporary=; finished=
+t=${shQuote(o.file)}; want=${o.sha256}; mode=${o.mode ?? DEFAULT_MODE}; w=${o.work}; temporary=; finished=; own=
 fail() { finished=1; printf '%s\\n' "$*" >&2; exit 2; }
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
 (umask 077; mkdir -- "$w") || fail "Cannot create the private temporary folder $w on the Host."
@@ -335,6 +338,7 @@ rollback() {
   fail "$1; could not remove the new file $t."
 }
 if [ -e "$t" ]; then
+  [ -n "$own" ] || fail "$t was created during the upload; it was not changed."
 ${o.sudo ? "" : RECORD_MODE}${o.recorded ? "  backup_to_temporary\n" : keptBackup}  printf '%s\\n' "$b" > "$w/backup"
   echo "existing-file $own" || exit 2
   : > "$w/writing"
