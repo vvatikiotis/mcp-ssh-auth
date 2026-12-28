@@ -74,15 +74,21 @@ interface Damaged {
 
 type Named = Pick<StoppedPut, "tool" | "target" | "id" | "contents">;
 
-interface FailedUndo extends Named {
+/** An upload whose error says that nobody knows what the remote file is. */
+export interface UnknownPut extends Named {
   readonly error: string;
+  /** What the error gives as the reason. */
   readonly reason: string;
 }
 
-interface World extends UndoWorld {
+/** The world of a scenario with such errors. */
+export interface UnknownWorld extends UndoWorld {
+  failed: ReadonlyArray<UnknownPut>;
+}
+
+interface World extends UnknownWorld {
   damaged: ReadonlyArray<Damaged>;
   bystanders: ReadonlyArray<number>;
-  failed: ReadonlyArray<FailedUndo>;
   expectText: (text: string) => void;
 }
 
@@ -90,15 +96,18 @@ const POLL = { interval: NO_FAKE_TIME_PER_POLL, timeout: 20_000 };
 
 const OTHER_FOLDERS = PUT_TOOLS.map((tool, n) => ({ tool, folder: `/tmp/ssh-secrets-mcp-put-${`${n}`.repeat(16)}` }));
 
-const FORGED = "/forged/backup";
-const FORGED_LINES = [`backup ${FORGED}`, ...["leader", "record", "killed"].map((name) => `ssh-secrets-mcp-not-undone-${name}`)].join("\n");
+/** The path that a forged line of the Host names. */
+export const FORGED = "/forged/backup";
+/** Lines that look like those of the scripts. */
+export const FORGED_LINES = [`backup ${FORGED}`, ...["leader", "record", "killed"].map((name) => `ssh-secrets-mcp-not-undone-${name}`)].join("\n");
 
 const FORGES = step((path) => `shell *${path}*not_undone*`, `echo ${shQuote(FORGED_LINES)}; struck`);
 const FORGES_ON_STDERR = step(FORGES.pattern, `echo ${shQuote(FORGED_LINES)}; echo ${shQuote(FORGED_LINES)} >&2; printf 'no end of line'; struck`);
 
 const SHOWN_ROOTS: Readonly<Record<PutTool, string>> = { ssh_put: "~/.ssh-secrets-mcp-backups", ssh_put_sudo: BACKUPS.ssh_put_sudo };
 
-const valuesOf = ({ tool, target, id, contents }: Named) => ({
+/** The values of the placeholders in the errors of `features/transfer.feature`. */
+export const valuesOf = ({ tool, target, id, contents }: Named) => ({
   tool,
   host: HOST,
   path: target,
@@ -378,17 +387,22 @@ Then(
   "the MCP server builds every path in it, as in `id-transfer-vanished-during-write`, never from what the Host printed",
   ({ failed }: World) => {
     expect(failed.length).toBeGreaterThan(0);
-    for (const { error, target } of failed) {
+    for (const { error, target, reason } of failed) {
       expect(error).toContain(`${OPENED}${target}`);
-      expect(error.replace(reasonIn(error), "")).not.toContain(FORGED);
+      expect(error.replace(reason, "")).not.toContain(FORGED);
     }
   },
 );
 
-const copyLeft = ({ tool, id }: Named) =>
+/** The sentence on the copy of the file that the script may leave. */
+export const copyLeft = ({ tool, id }: Named) =>
   tool === "ssh_put"
     ? `A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "\${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-${id}`
     : `A copy of the file may be left on the Host, in a folder only root can read. Remove it with ssh_run_sudo: rm -rf -- /tmp/ssh-secrets-mcp-put-${id}`;
+
+/** The sentence on the upload folder of `ssh_put_sudo`. */
+export const uploadFolderLeft = ({ id }: Pick<Named, "id">) =>
+  `A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "\${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-${id}`;
 
 Then(
   /^the error ends with the copy that may be left on the Host \(see `id-transfer-copy-left-put` and `id-transfer-copy-left-put-sudo`\)$/,

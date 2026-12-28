@@ -7,7 +7,7 @@
  * shows that moment, so a step waits WAITS_AFTER_PASS_MS before it moves the clocks.
  */
 import { join } from "node:path";
-import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { type CallToolResult, CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Option } from "effect";
 import { Given, Then, When } from "quickpickle";
 import { expect, vi } from "vitest";
@@ -18,11 +18,13 @@ import { connected, CREDENTIAL, type DocString, exists, startWithOwnPrograms } f
 import { NO_FAKE_TIME_PER_POLL, useFakeTimeouts } from "./fake-time.ts";
 import { endsOnSigterm } from "./run.ts";
 import {
+  APP_CONF,
   expectEachWorks,
   expectNothingLeft,
   expectRefused,
   folderOf,
   GET_TOOLS,
+  type GetTool,
   HOLD,
   HOLD_AFTER,
   hook,
@@ -30,6 +32,7 @@ import {
   isPut,
   isWriteOf,
   LIMIT_S,
+  NEVER_ABORTED,
   preparePut,
   put,
   PUT_TOOLS,
@@ -50,7 +53,7 @@ import {
   writeLocal,
 } from "./transfer-calls.ts";
 import { enterJail, leaveJail, PROC_ERROR } from "./transfer-record.ts";
-import { stopWrittenPuts, type UndoWorld } from "./transfer-undo.ts";
+import { LIMIT, stopWrittenPuts, type UndoWorld } from "./transfer-undo.ts";
 
 /** The world of a scenario whose calls time out or are aborted. */
 export interface StoppedWorld extends TransferWorld {
@@ -106,7 +109,7 @@ Then(/^the size limit is 100 MB \(104,857,600 bytes; a file of exactly that size
 
 const expectUploadFails = async (world: World, tool: PutTool, text: string) => {
   const { target, contents, before } = await preparePut(world, { tool, kind: "existing" });
-  const result = await put(world, tool, target, contents, new AbortController().signal);
+  const result = await put(world, tool, target, contents, NEVER_ABORTED);
   expectRefused(result, tool, `${tool} to ${HOST}:${target} failed: ${text}${target} was not changed.`);
   expect(before).toBeDefined();
   expect(remoteFile(world.docker, target), tool).toEqual(before);
@@ -133,11 +136,11 @@ Then(
     await expectEachWorks(world, (tool) => `works-${tool}`);
     await without(world, "/usr/bin/sha256sum", async () => {
       const { target, contents, before } = await preparePut(world, { tool: "ssh_put", kind: "existing" });
-      const result = await put(world, "ssh_put", target, contents, new AbortController().signal);
+      const result = await put(world, "ssh_put", target, contents, NEVER_ABORTED);
       expect(textOf(result)).toMatch(/sha256sum: not found\nThe upload arrived incomplete or changed \(SHA-256 mismatch\); \S+ was not changed\.$/);
       expect(remoteFile(docker, target)).toEqual(before);
       const throughSudo = await preparePut(world, { tool: "ssh_put_sudo", kind: "existing" });
-      const failed = await put(world, "ssh_put_sudo", throughSudo.target, contents, new AbortController().signal);
+      const failed = await put(world, "ssh_put_sudo", throughSudo.target, contents, NEVER_ABORTED);
       expect(textOf(failed)).toMatch(/sha256sum: not found\nThe upload to \S+ arrived incomplete or changed \(SHA-256 mismatch\)\. \S+ was not changed\.$/);
       expect(remoteFile(docker, throughSudo.target)).toEqual(throughSudo.before);
     });
@@ -171,7 +174,7 @@ Then(
     docker.exec("echo old > /srv/app.conf && chown example-user /srv/app.conf");
     const before = remoteFile(docker, "/srv/app.conf");
     replaceStat(world, 'case $1 in -c|-f) echo "stat: unknown option" >&2; exit 1;; esac');
-    expectRefused(await put(world, "ssh_put", "/srv/app.conf", "new\n", new AbortController().signal), "ssh_put", String(text));
+    expectRefused(await put(world, "ssh_put", "/srv/app.conf", "new\n", NEVER_ABORTED), "ssh_put", String(text));
     expect(before?.contents).toBe("old\n");
     expect(remoteFile(docker, "/srv/app.conf")).toEqual(before);
 
@@ -192,7 +195,8 @@ const callForLong = async ({ server: { f } }: World, tool: Tool, args: Record<st
 
 const isTransferStep = (args: ReadonlyArray<string>) => args.includes("ControlMaster=no") && !args.includes("-O");
 const commandOf = (args: ReadonlyArray<string>) => String(args.at(-1));
-const isUploadStep = (args: ReadonlyArray<string>) => isTransferStep(args) && commandOf(args).includes("mkdir -- \"$u\"");
+/** Whether these are the arguments of the local ssh client of an upload step of `ssh_put_sudo`. */
+export const isUploadStep = (args: ReadonlyArray<string>) => isTransferStep(args) && commandOf(args).includes("mkdir -- \"$u\"");
 
 const expectEndsAfter = async ({ server: { f } }: World, pids: ReadonlyArray<number>, seconds: number, advanceTo: (ms: number) => void) => {
   advanceTo(seconds * 1000 - 1);
@@ -238,7 +242,7 @@ const expectTotal = async (world: World, uploadS: number | undefined, leftS: num
   const pass = (seconds: number) => Effect.runPromise(clock.adjust(seconds * 1000));
   const { target } = await preparePut(world, { tool: "ssh_put_sudo", kind: "existing" });
   const first = hook(docker, STEPS.written, target);
-  const firstUpload = put(world, "ssh_put_sudo", target, "first\n", new AbortController().signal);
+  const firstUpload = put(world, "ssh_put_sudo", target, "first\n", NEVER_ABORTED);
   firstUpload.catch(() => undefined);
   await first.struck();
 
@@ -305,8 +309,6 @@ Given("an `ssh_put_sudo` call", async (world: World) => {
   docker.exec("echo old > /srv/app.conf");
 });
 
-const APP_CONF = "/srv/app.conf";
-
 const outlastUploadStep = async (world: World) => {
   const { f } = world.server;
   const uploading = join(f.dir, "uploading");
@@ -326,7 +328,7 @@ const outlastUploadStep = async (world: World) => {
 const endUploadStepLate = async (world: World) => {
   const { clock, docker } = world;
   const checking = hook(docker, UPLOAD_STEP, APP_CONF);
-  const call = put(world, "ssh_put_sudo", APP_CONF, "new\n", new AbortController().signal);
+  const call = put(world, "ssh_put_sudo", APP_CONF, "new\n", NEVER_ABORTED);
   call.catch(() => undefined);
   await checking.struck();
   await Effect.runPromise(clock.adjust(120_000));
@@ -358,9 +360,9 @@ Then(/^for example-host-2:\/srv\/app\.conf the error is:$/, ({ appConfErrors }: 
   for (const error of appConfErrors) expect(error).toBe(String(text));
 });
 
-/** Uploads on an open Connection. */
+/** Uploads on an open Connection, with a short time limit in the scenario that waits for it. */
 export const givenPutCalls = async (world: StoppedWorld & UndoWorld) => {
-  await startTransfers(world, { transferTimeoutMs: LIMIT_S * 1000 });
+  await startTransfers(world, world.info.tags.includes("@id-transfer-put-timeout-undo") ? LIMIT : {});
   world.timeOutOrAbort = () => stopWrittenPuts(world);
 };
 
@@ -370,7 +372,8 @@ interface StoppedDownload {
   readonly before: string | undefined;
 }
 
-const localState = async (path: string) => {
+/** The mode, inode and contents of a local file, or `undefined` when nothing is there. */
+export const localState = async (path: string) => {
   if (!(await exists(path))) return undefined;
   const { mode, ino } = await onLocal((fs) => fs.lstat(path));
   return `${mode} ${Option.getOrThrow(ino)} ${await readLocal(path)}`;
@@ -381,17 +384,23 @@ const GET_STEPS = [
   { at: "once the whole file is sent", action: HOLD_AFTER },
 ];
 
-const stopDownloads = async (world: StoppedWorld, how: How): Promise<ReadonlyArray<StoppedDownload>> => {
-  const { docker, server, watch } = world;
-  const { f } = server;
+interface HeldDownload extends StoppedDownload {
+  readonly tool: GetTool;
+  readonly remote: string;
+  readonly controller: AbortController;
+  readonly call: Promise<CallToolResult>;
+}
+
+/** Download with each tool, to a new file and over one, and hold it before the file is read and once it is all sent. */
+export const holdDownloads = async ({ docker, server: { f } }: TransferWorld, batch: string): Promise<ReadonlyArray<HeldDownload>> => {
   const cases = GET_TOOLS.flatMap((tool) => GET_STEPS.flatMap(({ at, action }) => [true, false].map((there) => ({ tool, at, action, there }))));
   const prepared = [];
   for (const [n, { tool, at, action, there }] of cases.entries()) {
-    const [remote, local] = [`${folderOf(tool)}/get-${how}-${n}`, join(f.workDir, `got-${how}-${n}`)];
+    const [remote, local] = [`${folderOf(tool)}/get-${batch}-${n}`, join(f.workDir, `got-${batch}-${n}`)];
     docker.exec(`echo 'from the Host' > ${remote}`);
     if (there) await writeLocal(local, "old\n");
     const hooked = hook(docker, step((path) => `cat -- ${path} *`, action), remote);
-    const name = `${tool}, ${how}, ${at}, ${there ? "over a file" : "a new file"}`;
+    const name = `${tool}, ${batch}, ${at}, ${there ? "over a file" : "a new file"}`;
     prepared.push({ name, tool, remote, local, there, hooked, before: await localState(local) });
   }
   const calls = prepared.map((one) => {
@@ -402,6 +411,12 @@ const stopDownloads = async (world: StoppedWorld, how: How): Promise<ReadonlyArr
     return { ...one, controller, call };
   });
   for (const { hooked } of calls) await hooked.struck();
+  return calls;
+};
+
+const stopDownloads = async (world: StoppedWorld, how: How): Promise<ReadonlyArray<StoppedDownload>> => {
+  const { watch } = world;
+  const calls = await holdDownloads(world, how);
   if (how === "abort") for (const { controller } of calls) controller.abort();
   for (const { name, tool, remote, call } of calls) {
     if (how === "abort") await expect(call, name).rejects.toThrow();
@@ -410,7 +425,7 @@ const stopDownloads = async (world: StoppedWorld, how: How): Promise<ReadonlyArr
     await expect.poll(() => clients().map(({ ended }) => ended()).every(Boolean), { timeout: 10_000 }).toBe(true);
     expect(clients().length, name).toBeGreaterThan(0);
   }
-  return prepared.map(({ name, local, before }) => ({ name, local, before }));
+  return calls;
 };
 
 /** Downloads on an open Connection. */

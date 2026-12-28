@@ -4,7 +4,6 @@
  * Login user's PATH; files in /opt/sst switch them to slow or failing mode. Tests read and write the Host's files as
  * `keyuser` with `docker exec`, outside any Connection.
  */
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -13,7 +12,7 @@ import { Effect, FileSystem } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { shQuote } from "../src/shell.ts";
 import { type DockerSshd, dockerImageAvailable, startDockerSshd } from "./docker-sshd.ts";
-import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, testClock, textOf } from "./fixture.ts";
+import { type Fixture, type FixtureOptions, startFixture, testClock, textOf } from "./fixture.ts";
 
 const USER = "keyuser";
 const HOME = "/home/keyuser";
@@ -33,9 +32,6 @@ const FAIL_FLAG = `${FLAGS}/fail`;
 
 /** While this file exists, the fake `rm` fails for every path that starts with the file's first line. */
 const RM_FAILS_FLAG = `${FLAGS}/rm-fails`;
-
-/** While this file exists, the fake `stat` fails for each path it names, one per line. */
-const STAT_FAILS_FLAG = `${FLAGS}/stat-fails`;
 
 /** While this file exists, the fake `stat` exits 0 for the path on its first line, printing the rest of the file. */
 const STAT_PRINTS_FLAG = `${FLAGS}/stat-prints`;
@@ -59,35 +55,21 @@ const slowOrFailing = (name: string) =>
     "",
   ].join("\n");
 
-/**
- * `rm` fails for the paths the flag names, with a reason on stderr as a real rm gives. While the slow flag names
- * `rm temporary`, rm sleeps after it deleted a temporary backup.
- */
+/** `rm` fails for the paths the flag names, with a reason on stderr as a real rm gives. */
 const FAKE_RM = [
   "#!/bin/sh",
   `if [ -f ${RM_FAILS_FLAG} ]; then`,
   `  IFS= read -r prefix < ${RM_FAILS_FLAG}`,
   `  for a; do case $a in "$prefix"*) echo "rm: cannot remove '$a': Permission denied" >&2; exit 1;; esac; done`,
   "fi",
-  `if [ -f ${SLOW_FLAG} ] && grep -qxF "rm temporary" ${SLOW_FLAG}; then`,
-  '  case "$*" in *-temporary-*) /usr/bin/rm "$@"; s=$?; sleep 10; exit $s;; esac',
-  "fi",
   'exec /usr/bin/rm "$@"',
   "",
 ].join("\n");
 
-/**
- * `stat` fails for a path the flag names, with a reason on stderr as a real stat gives, or prints what the flag holds.
- * Only in the GNU form (-c): the BSD form runs the real stat, as it would on a real Host. While the slow flag names
- * `stat`, every stat sleeps first.
- */
+/** `stat` prints what the flag holds. Only in the GNU form (-c): the BSD form runs the real stat, as it would on a real Host. */
 const FAKE_STAT = [
   "#!/bin/sh",
-  `if [ -f ${SLOW_FLAG} ] && grep -qxF stat ${SLOW_FLAG}; then sleep 10; fi`,
   "for a; do last=$a; done",
-  `if [ "$1" = -c ] && [ -f ${STAT_FAILS_FLAG} ] && grep -qxF -- "$last" ${STAT_FAILS_FLAG}; then`,
-  `  echo "stat: cannot stat '$last': Permission denied" >&2; exit 1`,
-  "fi",
   `if [ "$1" = -c ] && [ -f ${STAT_PRINTS_FLAG} ] && [ "$(head -n 1 ${STAT_PRINTS_FLAG})" = "$last" ]; then`,
   `  tail -n +2 ${STAT_PRINTS_FLAG}; exit 0`,
   "fi",
@@ -112,12 +94,11 @@ const onLocal = <A, E>(use: (fs: FileSystem.FileSystem) => Effect.Effect<A, E>) 
     }).pipe(Effect.provide(NodeFileSystem.layer)),
   );
 
-/** The local machine's files: the working directory's, and the control socket's mode. */
+/** The local machine's files: the working directory's. */
 const local = {
   write: (path: string, data: string) => onLocal((fs) => fs.writeFileString(path, data)),
   mkdir: (path: string) => onLocal((fs) => fs.makeDirectory(path)),
   symlink: (target: string, path: string) => onLocal((fs) => fs.symlink(target, path)),
-  chmod: (path: string, mode: number) => onLocal((fs) => fs.chmod(path, mode)),
 };
 
 describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)", () => {
@@ -138,7 +119,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   const host = {
     write: (path: string, contents: string) => asUser(`printf %s ${shQuote(contents)} > ${shQuote(path)}`),
     read: (path: string) => asUser(`/usr/bin/cat -- ${shQuote(path)}`),
-    exists: (path: string) => asUser(`{ [ -e ${shQuote(path)} ] || [ -L ${shQuote(path)} ]; } && echo yes || true`).trim() === "yes",
     list: (dir: string) => asUser(`ls -A -- ${shQuote(dir)}`).split("\n").filter((name) => name !== ""),
     chmod: (path: string, mode: string) => asUser(`chmod ${mode} -- ${shQuote(path)}`),
     mkdir: (path: string) => asUser(`mkdir -p -- ${shQuote(path)}`),
@@ -153,10 +133,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
   /** Write a flag file on the Host. */
   const flag = (path: string, contents: string) => sshd.exec(`printf %s ${shQuote(contents)} > ${path} && chmod 0666 ${path}`);
 
-  /** Run `line` at the start of the Login user's ~/.bashrc, which bash reads before every command the MCP server sends. */
-  const shellFilesRun = (line: string) =>
-    sshd.exec(`cp -p ${HOME}/.bashrc ${HOME}/.bashrc.orig && { printf '%s\\n' ${shQuote(line)}; /usr/bin/cat ${HOME}/.bashrc.orig; } > ${HOME}/.bashrc`);
-
   /** The private folders that ssh_put left in the Host's /tmp. */
   const workFolders = () => host.list("/tmp").filter((name) => name.startsWith("ssh-secrets-mcp-"));
 
@@ -168,7 +144,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
     sshd.exec(
       `/usr/bin/rm -rf ${FLAGS}/* ${HOME}/.ssh-secrets-mcp-backups /tmp/ssh-secrets-mcp-* /tmp/sst-meanwhile*${remote === "" ? "" : ` ${shQuote(remote)}`}`,
     );
-    sshd.exec(`if [ -f ${HOME}/.bashrc.orig ]; then mv ${HOME}/.bashrc.orig ${HOME}/.bashrc; fi`);
     remote = "";
   });
 
@@ -198,55 +173,7 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
     });
   });
 
-  /** The only backup folder the Host has: `~/.ssh-secrets-mcp-backups/<the time the Connection opened>/`, and that time. */
-  const onlyBackup = () => {
-    const root = `${HOME}/.ssh-secrets-mcp-backups`;
-    const stamps = host.list(root);
-    expect(stamps).toHaveLength(1);
-    return { stamp: stamps[0] ?? "", dir: join(root, stamps[0] ?? "") };
-  };
-
-  describe("ssh_put over an existing file", () => {
-    test("backs it up, overwrites it in place keeping inode and mode, and checks the SHA-256", async () => {
-      const f = await connected();
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      host.chmod(target, "0640");
-      const before = host.stat(target);
-      await local.write(join(f.workDir, "app.conf"), "new contents\n");
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      expect(result.isError).toBeFalsy();
-      const { stamp, dir } = onlyBackup();
-      expect(stamp).toMatch(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z$/);
-      const backup = join(dir, target);
-      expect(textOf(result)).toBe(
-        `Uploaded ${join(f.workDir, "app.conf")} to example-host-4:${target} as ${USER}.\n` +
-          `Size: 13 bytes. SHA-256: ${sha256("new contents\n")} (checked on the Host).\n` +
-          `Backup of the old file: ${backup}. The file kept its owner ${USER}, group ${USER}, mode 0640.`,
-      );
-      const after = host.stat(target);
-      expect(host.read(target)).toBe("new contents\n");
-      expect(after.ino).toBe(before.ino);
-      expect(after.mode).toBe(0o640);
-      expect(host.read(backup)).toBe("old\n");
-      expect(host.stat(backup).mode).toBe(0o640);
-    });
-  });
-
   describe("ssh_put refuses on the Host", () => {
-    test("a missing remote folder, which it does not create", async () => {
-      const f = await connected();
-      await local.write(join(f.workDir, "a"), "new\n");
-      const target = join(remote, "missing", "a");
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "a", remote_path: target });
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: The remote folder ${join(remote, "missing")} does not exist; ssh_put does not create folders. Create it first (mkdir -p, with ssh_run or ssh_run_sudo).`,
-      );
-      expect(host.exists(join(remote, "missing"))).toBe(false);
-    });
-
     test("a folder that is a symlink to nothing, or to itself, as missing", async () => {
       const f = await connected();
       await local.write(join(f.workDir, "a"), "new\n");
@@ -280,21 +207,8 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
 
   const fast = { transferTimeoutMs: 1500 };
 
-  /** Kill the master of the MCP server's only Connection, from outside the MCP server: its socket file stays behind. */
-  const killMaster = async (f: Fixture) => {
-    const [socket] = await f.sockets();
-    const check = spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${join(f.socketDir, socket ?? "")}`, "x"], { encoding: "utf8" });
-    process.kill(Number(/pid=(\d+)/.exec(check.stderr)?.[1]), "SIGKILL");
-  };
-
-  /** Stop the MCP server's running ssh client, not its master, with a signal that the MCP server did not send. */
-  const killClient = (f: Fixture, signal: "KILL" | "TERM") => spawnSync("pkill", [`-${signal}`, "-f", `ControlMaster=no.*ControlPath=${f.socketDir}/`]);
-
   /** The fake programs running on the Host, one per line. */
   const slowedPrograms = () => sshd.exec("pgrep -a -f '^/bin/sh /usr/local/bin/' || true").trim();
-
-  /** No stopped ssh_put script is still running on the Host: the slowed fake program would still be waiting. */
-  const noScriptLeft = () => expect(slowedPrograms()).toBe("");
 
   /** Stop slowing the fake programs, and end the waits that have started. */
   const wakeSlowed = () =>
@@ -400,160 +314,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
       expect(host.read(target)).toBe("second\n");
       expect(host.list(backupRoot)).toEqual([FIRST_FOLDER]);
       expect(host.read(backup)).toBe("old\n");
-    });
-
-    test("a later upload whose write fails restores the file as it was before that upload, and leaves the first backup unchanged", async () => {
-      const f = await connected({ clock: testClock() });
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      expect((await put(f, target, "first\n")).isError).toBeFalsy();
-      flag(FAIL_FLAG, `cat >${target}\n`);
-
-      const result = await put(f, target, "second\n");
-
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toMatch(
-        new RegExp(
-          `^ssh_put to example-host-4:${target} failed: Writing ${target} failed; restored the old file from the temporary backup ` +
-            `${join(backupRoot, FIRST_FOLDER)}-temporary-[0-9a-f]{16}${target}, then deleted it\\.$`,
-        ),
-      );
-      expect(host.read(target)).toBe("first\n");
-      expect(host.list(backupRoot)).toEqual([FIRST_FOLDER]);
-      expect(host.read(join(backupRoot, FIRST_FOLDER, target))).toBe("old\n");
-    });
-
-    test("a later upload whose Connection vanishes during the write: the Host's script restores the file, and deletes the temporary backup and its work folder", async () => {
-      const f = await connected({ clock: testClock() });
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      expect((await put(f, target, "first\n")).isError).toBeFalsy();
-      await local.write(join(f.workDir, "app.conf"), "second\n");
-      // The SHA-256 check of the written file hangs: the file has been overwritten by then.
-      slow("sha256sum", target);
-
-      const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-      await eventually(() => expect(host.read(target)).toBe("second\n"));
-      await killMaster(f);
-      expect((await call).isError).toBe(true);
-
-      // The slowed sha256sum wakes after 10 s; the script then cannot print its last line.
-      await eventuallyWithin(20_000, () => {
-        expect(host.read(target)).toBe("first\n");
-        expect(workFolders()).toEqual([]);
-        expect(host.list(backupRoot)).toEqual([FIRST_FOLDER]);
-      });
-      noScriptLeft();
-    }, 40_000);
-
-    /** The private work folder of the only ssh_put on the Host, and the random part of its name. */
-    const workFolder = () => {
-      const [work] = workFolders();
-      return { work: join("/tmp", work ?? ""), id: work?.replace(/^ssh-secrets-mcp-put-/, "") ?? "" };
-    };
-
-    /** What the error of an ssh_put of "new\n" to `target` says the file may be, and where its old content is. */
-    const writeOutcome = (target: string, id: string) =>
-      `${target} may be unchanged, fully written (SHA-256 ${sha256("new\n")}), or partly written. ` +
-      `If it existed before, its old content is in the backup ~/.ssh-secrets-mcp-backups/${FIRST_FOLDER}${target} ` +
-      `or ~/.ssh-secrets-mcp-backups/${FIRST_FOLDER}-temporary-${id}${target}.`;
-
-    /** The sentence on the copy that ssh_put `id` may leave on the Host. */
-    const copyLeft = (id: string) =>
-      `A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "\${TMPDIR:-/tmp}"/ssh-secrets-mcp-put-${id}`;
-
-    test("when the Connection vanishes during the write, the error says what the file may be, names both backups, and names the copy on its own line", async () => {
-      const f = await connected({ clock: testClock() });
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      slow("sha256sum", target);
-
-      const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-      await eventually(() => expect(host.read(target)).toBe("new\n"));
-      const { id } = workFolder();
-      await killMaster(f);
-      const result = await call;
-      wakeSlowed();
-      await eventually(() => noScriptLeft());
-
-      expect(textOf(result)).toBe(
-        `The Connection to 'example-host-4' vanished while ${target} was being written, and ssh did not log in again. ${writeOutcome(target, id)} ` +
-          `Call ssh_connect to open a new Connection.\n${copyLeft(id)}`,
-      );
-    });
-
-    // ssh catches SIGTERM and exits with 255.
-    test.each([
-      ["KILL", "the local ssh client was stopped by a signal"],
-      ["TERM", "exit 255"],
-    ] as const)("when SIG%s stops the local ssh client during the write, the error says what the file may be, and names the copy on its own line", async (signal, reason) => {
-      const f = await connected({ clock: testClock() });
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      slow("sha256sum", target);
-
-      const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-      await eventually(() => expect(host.read(target)).toBe("new\n"));
-      const { id } = workFolder();
-      killClient(f, signal);
-      const result = await call;
-      wakeSlowed();
-      await eventually(() => noScriptLeft());
-
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} failed: ${reason}. ${writeOutcome(target, id)}\n${copyLeft(id)}`,
-      );
-    });
-
-    test.each([
-      ["prints an error", "", (work: string) => `rm: cannot remove '${work}': Permission denied`],
-      ["prints none", "exec 2>/dev/null; ", () => "exit 1"],
-    ])("on timeout, when the command that undoes the write fails and %s, the error gives the reason, says what the file may be, and names the copy", async (_, silence, reason) => {
-      const f = await connected({ ...fast, clock: testClock() });
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      slow("sha256sum", target);
-      // Undoing removes the script's work folder last.
-      flag(RM_FAILS_FLAG, "/tmp/ssh-secrets-mcp-put-\n");
-      shellFilesRun(`case $BASH_EXECUTION_STRING in *not_undone*) ${silence}:;; esac`);
-
-      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-
-      const { work, id } = workFolder();
-      expect(textOf(result)).toBe(
-        `ssh_put to example-host-4:${target} timed out after 1.5 s. Undoing the write failed (${reason(work)}). ${writeOutcome(target, id)}\n${copyLeft(id)}`,
-      );
-    });
-
-    // The test changes the mode of the control socket, which root ignores.
-    test.skipIf(runsAsRoot)("when the MCP server cannot tell whether the Connection vanished during the write, the error says what the file may be", async () => {
-      const f = await connected({ clock: testClock() });
-      const target = join(remote, "app.conf");
-      host.write(target, "old\n");
-      await local.write(join(f.workDir, "app.conf"), "new\n");
-      slow("sha256sum", target);
-      const socket = join(f.socketDir, (await f.sockets())[0] ?? "");
-
-      const call = f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
-      await eventually(() => expect(host.read(target)).toBe("new\n"));
-      const { work, id } = workFolder();
-      // ssh -O check is refused the socket, and the write's ssh exits with 255 when its process group on the Host is killed.
-      await local.chmod(socket, 0o000);
-      let result;
-      try {
-        sshd.exec(`kill -KILL -${Number(host.read(join(work, "group")).split(" ")[0])}`);
-        result = await call;
-      } finally {
-        await local.chmod(socket, 0o600);
-      }
-
-      expect(textOf(result)).toBe(
-        `Cannot tell whether the Connection to 'example-host-4' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: ` +
-          `Control socket connect(${socket}): Permission denied. ${writeOutcome(target, id)}\n${copyLeft(id)}`,
-      );
     });
 
     test("a second upload of a file the Connection created keeps no backup", async () => {

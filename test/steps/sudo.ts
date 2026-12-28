@@ -41,6 +41,7 @@ import {
 } from "./example-hosts.ts";
 import { NO_FAKE_TIME_PER_POLL, useFakeTimeouts } from "./fake-time.ts";
 import type { ScenarioWorld } from "./servers.ts";
+import { givenWriteStep, type ReadWorld } from "./transfer-read.ts";
 
 interface Leak extends Tried {
   readonly nextSshRun: string;
@@ -434,7 +435,8 @@ const untilWritten = (docker: DockerSshd) =>
 
 const byTheWriteStep = (removal: string) => removal.includes("s=$?");
 
-Given("the write step of `ssh_put_sudo`", async (world: World) => {
+Given("the write step of `ssh_put_sudo`", async (world: World & ReadWorld) => {
+  if (world.info.tags.includes("@area-transfer")) return givenWriteStep(world);
   const { docker } = await start(world, { transferTimeoutMs: 8_000 });
   recordCommands(world, docker);
   slowAndRecord(world, docker);

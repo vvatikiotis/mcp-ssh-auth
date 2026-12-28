@@ -27,7 +27,7 @@ import type { DockerSshd } from "../docker-sshd.ts";
 import { type Fixture, onLocal, testClock, textOf } from "../fixture.ts";
 import { type ConnectWorld, HOST, recordCommands, takeCommands } from "./connect-hosts.ts";
 import { reloadSshd, SSHD_CONFIG } from "./connect-login.ts";
-import { connected, onlyOne, type Server, type ServerOptions, startWithOwnPrograms, type Tried } from "./example-hosts.ts";
+import { connected, type Server, type ServerOptions, startWithOwnPrograms, type Tried } from "./example-hosts.ts";
 import { addToShellFile, wrapPrograms } from "./sudo.ts";
 import { type Started, watchPrograms } from "./tool-calls.ts";
 
@@ -57,7 +57,7 @@ export const OPENED = "1970-01-01T00-00-00-000Z";
 
 const REMOTE = "/srv/sst-transfer";
 const HOOKS = "/var/tmp/sst-hooks";
-const HOOKED_PROGRAMS = ["cat", "cp", "mkdir", "mv", "rm", "sha256sum", "stat"];
+const HOOKED_PROGRAMS = ["cat", "cp", "dd", "mkdir", "mv", "rm", "sha256sum", "stat"];
 
 /** Where each tool keeps its backups on the Host. */
 export const BACKUPS: Readonly<Record<PutTool, string>> = {
@@ -111,6 +111,11 @@ const prepareHost = async (world: TransferWorld, docker: DockerSshd) => {
   addToShellFile(world, docker, SHELL_LINE);
 };
 
+/** From now on, every command of the Login user on example-host-2 has this TMPDIR, a new folder. */
+export const setTmpdir = (docker: DockerSshd, folder: string) => {
+  docker.exec(`install -d -m 1777 ${folder} && echo 'export TMPDIR=${folder}' >> ${HOOKS}/hook`);
+};
+
 /** An MCP server with an open Connection to example-host-2, whose programs can be hooked. Once in a scenario. */
 export const startTransfers = async (world: TransferWorld, options: ServerOptions): Promise<Server> => {
   world.clock = testClock();
@@ -124,6 +129,9 @@ export const startTransfers = async (world: TransferWorld, options: ServerOption
   takeCommands(server.docker);
   return server;
 };
+
+/** The file of the examples in `features/transfer.feature`. */
+export const APP_CONF = "/srv/app.conf";
 
 /** Where a hook strikes, and what it does then, in sh. */
 export interface Step {
@@ -153,17 +161,23 @@ export const STEPS = {
   uploading: step((path) => `cat * >/tmp/ssh-secrets-mcp-put-*/data by *${path}*`, HOLD),
   uploadChecked: step((path) => `sha256sum *</tmp/ssh-secrets-mcp-put-*/data * by *${path}*`, HOLD),
   backupCopied: step((path) => `cp -p -- ${path} *`, HOLD_AFTER),
+  /** The shell emptied the file; nothing is written yet. */
+  writing: step((path) => `cat -- /tmp/ssh-secrets-mcp-put-*/data * >${path} by *`, HOLD),
   written: step((path) => `sha256sum *<${path} *`, HOLD),
   temporaryBackupDeleted: step((path) => `rm -rf -- *${OPENED}-temporary-* by *${path}*`, HOLD_AFTER),
-  lastLinePrinted: step((path) => `rm -rf -- /tmp/ssh-secrets-mcp-put-* by *${path}*`, HOLD),
+  lastLinePrinted: step((path) => `rm -rf -- */ssh-secrets-mcp-put-* by *${path}*`, HOLD),
   workFolderRemoved: step((path) => `rm -rf -- /tmp/ssh-secrets-mcp-put-* by *${path}*`, HOLD_AFTER),
 } as const satisfies Readonly<Record<string, Step>>;
 
 /** The upload step of `ssh_put_sudo`, for any remote path: the Host has the whole file, and checks it. */
 export const UPLOAD_STEP = step(() => "sha256sum *</tmp/ssh-secrets-mcp-up-*/data *", HOLD);
 
+/** The MCP server's removal of an upload folder fails. */
+export const REMOVAL_FAILS = step(() => `rm -rf -- */ssh-secrets-mcp-up-${"?".repeat(16)} <*`, "struck; exit 1");
+
 interface Hook {
   readonly struck: () => Promise<string>;
+  readonly hasStruck: () => boolean;
   readonly release: () => void;
 }
 
@@ -183,6 +197,7 @@ export const hook = (docker: DockerSshd, { pattern, action }: Step, remotePath: 
       await expect.poll(() => (matched = read()), { timeout: 20_000, message: `the step ${line}` }).toMatch(/ \.\n$/);
       return matched;
     },
+    hasStruck: () => read() !== "",
     release: () => {
       docker.exec(`touch ${rule}/released`);
     },
@@ -208,6 +223,9 @@ export const remoteFile = (docker: DockerSshd, path: string): RemoteFile | undef
   const [type = "", owner = "", mode = "", inode = ""] = about.split("|");
   return { type, owner, mode, inode, contents: contents.join("\n") };
 };
+
+/** When the file of the Host at `path` was last written and last changed in any way. */
+export const timesOf = (docker: DockerSshd, path: string) => docker.exec(`if [ -e ${path} ]; then stat.real -c '%y %z' ${path}; fi`);
 
 /** The backups on the Host of the file at `remotePath`, without the backup folder of the tool. */
 export const backupsOf = (docker: DockerSshd, tool: PutTool, remotePath: string) =>
@@ -237,7 +255,8 @@ export interface Put {
   readonly kind: Kind;
 }
 
-interface PreparedPut extends Put {
+/** An upload whose remote file is made. */
+export interface PreparedPut extends Put {
   readonly target: string;
   readonly before: RemoteFile | undefined;
   readonly contents: string;
@@ -252,7 +271,8 @@ export const put = async ({ server: { f } }: TransferWorld, tool: PutTool, targe
   return f.callTool(tool, { host: HOST, local_path: local, remote_path: target }, signal);
 };
 
-const NEVER_ABORTED = new AbortController().signal;
+/** The signal of a call that is never aborted. */
+export const NEVER_ABORTED = new AbortController().signal;
 
 /** An upload that must work. */
 export const putWorks = async (world: TransferWorld, tool: PutTool, target: string, contents: string) => {
@@ -276,17 +296,21 @@ export const preparePut = async (world: TransferWorld, { tool, kind }: Put): Pro
 /** How an upload is stopped. */
 export type How = "timeout" | "abort";
 
-/** An upload to stop. */
-export interface Stop extends Put {
-  readonly how: How;
-  /** The step at which the script is held until the call is stopped. */
+/** An upload to hold. */
+export interface Hold extends Put {
+  /** The step at which the script is held. */
   readonly at: Step;
-  /** Other steps to hook for the call; each must strike before undoing ends. */
+  /** Other steps to hook for the call. */
   readonly faults: ReadonlyArray<Step>;
 }
 
+/** An upload to stop while it is held. Each of its `faults` must strike before undoing ends. */
+export interface Stop extends Hold {
+  readonly how: How;
+}
+
 /** An upload whose script is held on the Host. */
-export interface HeldPut extends PreparedPut, Stop {
+export interface HeldPut extends PreparedPut, Hold {
   /** The random part of the names that the call uses on the Host. */
   readonly id: string;
   /** The process id of the held program on the Host. */
@@ -294,8 +318,18 @@ export interface HeldPut extends PreparedPut, Stop {
   readonly hook: Hook;
 }
 
+/** An upload that runs while its script is held. */
+export interface HeldCall extends HeldPut {
+  readonly call: Promise<CallToolResult>;
+  readonly controller: AbortController;
+  readonly faulted: ReadonlyArray<Hook>;
+}
+
+/** What to do while an upload is held, before it is stopped. */
+export type WhileHeld = (put: HeldPut & Stop) => Promise<void> | void;
+
 /** An upload that timed out or was aborted while its script was held. */
-export interface StoppedPut extends HeldPut {
+export interface StoppedPut extends HeldPut, Stop {
   readonly name: string;
   readonly after: RemoteFile | undefined;
   /** The text of the error after a timeout; an aborted call has none. */
@@ -319,7 +353,8 @@ export const isUndoOf = (target: string) => (args: ReadonlyArray<string>) => {
 
 const startedNothing = ({ stderr }: Started) => stderr().includes("mux_client_request_session: send fds failed");
 
-const randomPartIn = (text: string) => {
+/** The random part of the names of a call, from a text that names its work folder. */
+export const randomPartIn = (text: string) => {
   const found = /ssh-secrets-mcp-put-([0-9a-f]{16})/.exec(text)?.[1];
   if (found === undefined) throw new Error(`no work folder is named in: ${text}`);
   return found;
@@ -355,41 +390,51 @@ const errorAfter = async (world: TransferWorld, { how, target }: PreparedPut & S
   return textOf(result);
 };
 
+/** Start each of these uploads, whose remote files are made, and wait until its script is held at its step. */
+export const holdPrepared = async <H extends Hold & PreparedPut>(
+  world: TransferWorld,
+  prepared: ReadonlyArray<H>,
+): Promise<ReadonlyArray<H & HeldCall>> => {
+  const { docker } = world;
+  const hooked = prepared.map((one) => ({
+    one,
+    faulted: one.faults.map((fault) => hook(docker, fault, one.target)),
+    holding: hook(docker, one.at, one.target),
+  }));
+  const calls = hooked.map(({ one, faulted, holding }) => {
+    const controller = new AbortController();
+    const call = put(world, one.tool, one.target, one.contents, controller.signal);
+    call.catch(() => undefined);
+    return { one, holding, running: { faulted, call, controller } };
+  });
+  const held: (H & HeldCall)[] = [];
+  for (const { one, holding, running } of calls) {
+    const line = await holding.struck();
+    held.push({ ...one, ...running, id: randomPartIn(line), pid: Number.parseInt(line, 10), hook: holding });
+  }
+  return held;
+};
+
+/** Make the remote file of each of these uploads, start it, and wait until its script is held at its step. */
+export const holdPuts = async <H extends Hold>(world: TransferWorld, holds: ReadonlyArray<H>) => {
+  const prepared: (H & PreparedPut)[] = [];
+  for (const hold of holds) prepared.push({ ...hold, ...(await preparePut(world, hold)) });
+  return holdPrepared(world, prepared);
+};
+
 /**
  * Hold the script of each upload at its step, run `whileHeld` for it, then stop it: abort it, or wait for its time limit.
  * Each script is held until the scenario ends, unless undoing kills it, or its hook is released.
  */
-export const stopPuts = async (
-  world: TransferWorld,
-  stops: ReadonlyArray<Stop>,
-  whileHeld: (put: HeldPut) => Promise<void> | void,
-): Promise<ReadonlyArray<StoppedPut>> => {
-  const { docker } = world;
-  const prepared: (PreparedPut & Stop)[] = [];
-  for (const stop of stops) prepared.push({ ...stop, ...(await preparePut(world, stop)) });
-  const hooks = prepared.map((one) => {
-    const faults = one.faults.map((fault) => hook(docker, fault, one.target));
-    return { one, faults, hooked: hook(docker, one.at, one.target) };
-  });
-  const calls = hooks.map(({ one, faults, hooked }) => {
-    const controller = new AbortController();
-    const call = put(world, one.tool, one.target, one.contents, controller.signal);
-    call.catch(() => undefined);
-    return { one, faults, hooked, call, controller };
-  });
-  const held: HeldPut[] = [];
-  for (const { one, hooked } of calls) {
-    const line = await hooked.struck();
-    held.push({ ...one, id: randomPartIn(line), pid: Number.parseInt(line, 10), hook: hooked });
-  }
+export const stopPuts = async (world: TransferWorld, stops: ReadonlyArray<Stop>, whileHeld: WhileHeld): Promise<ReadonlyArray<StoppedPut>> => {
+  const held = await holdPuts(world, stops);
   for (const one of held) await whileHeld(one);
-  for (const { one, controller } of calls) if (one.how === "abort") controller.abort();
+  for (const { how, controller } of held) if (how === "abort") controller.abort();
   return Promise.all(
-    calls.map(async ({ one, faults, call }) => {
-      const error = await errorAfter(world, one, call);
-      for (const fault of faults) await fault.struck();
-      const wasHeld = onlyOne(held.filter(({ target }) => target === one.target), one.target);
-      return { ...wasHeld, name: `${one.tool}, ${one.kind}, ${one.how}`, error, after: remoteFile(docker, one.target) };
+    held.map(async (one) => {
+      const error = await errorAfter(world, one, one.call);
+      for (const fault of one.faulted) await fault.struck();
+      return { ...one, name: `${one.tool}, ${one.kind}, ${one.how}`, error, after: remoteFile(world.docker, one.target) };
     }),
   );
 };

@@ -50,6 +50,7 @@ import {
   TOOLS_ON_A_CONNECTION,
   watchPrograms,
 } from "./tool-calls.ts";
+import { type ClientsWorld, givenHeldDownloads } from "./transfer-clients.ts";
 import { type GetWorld, startGets } from "./transfer-get.ts";
 import { givenGetCalls, givenPutCalls, type StoppedWorld } from "./transfer-limits.ts";
 import type { UndoWorld } from "./transfer-undo.ts";
@@ -784,8 +785,9 @@ Then(
   },
 );
 
-Given("an `ssh_get` or `ssh_get_sudo` call", async (world: World & GetWorld & StoppedWorld) => {
+Given("an `ssh_get` or `ssh_get_sudo` call", async (world: World & GetWorld & StoppedWorld & ClientsWorld) => {
   if (world.info.tags.includes("@id-transfer-get-timeout")) return givenGetCalls(world);
+  if (world.info.tags.includes("@id-transfer-signal-get")) return givenHeldDownloads(world);
   if (world.withoutConnection === undefined) {
     await startGets(world, {});
     return;
