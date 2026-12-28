@@ -1,14 +1,14 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { Layer } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { failingFileSystem } from "./failing-file-system.ts";
-import { type Fixture, type FixtureOptions, runsAsRoot, startFixture, textOf } from "./fixture.ts";
+import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 /** The last line of a command's result when ssh exits with 255 and the Connection is open. */
@@ -68,76 +68,6 @@ const expectNoConnection = async (f: Fixture) => {
   expect(hosts.every((h) => !h.connection_open)).toBe(true);
 };
 
-// ssh_connect_root applies every rule of ssh_connect; the local test sshd's user is not root, which it checks only after login.
-describe.each(["ssh_connect", "ssh_connect_root"])("%s refuses without connecting", (tool) => {
-  test("a Host not in the Allowlist", async () => {
-    const f = await start({ sshConfig: sshd.hostBlock("example-host-4") + sshd.hostBlock("other") });
-    const result = await f.callTool(tool, { host: "other", address: sshd.address });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `'other' is not in the Allowlist. ssh_hosts lists the Hosts in it; only the Operator adds one, under hosts: in ${f.configFile}.`,
-    );
-    await expectNoConnection(f);
-  });
-
-  test("an alias with no User: never the local username", async () => {
-    const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { user: null }) });
-    const result = await f.callTool(tool, { host: "example-host-4", address: sshd.address });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `~/.ssh/config sets no User for 'example-host-4' in the Host's own block or in a 'Host *' block, and ssh would log in as the local username '${sshd.user}'. Not connecting. The Operator adds 'User <name>' to the Host's own block.`,
-    );
-    await expectNoConnection(f);
-  });
-
-  test("an address that differs from ssh -G, naming both values", async () => {
-    const f = await start();
-    const result = await f.callTool(tool, { host: "example-host-4", address: "127.0.0.2:22" });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `REFUSED: address '127.0.0.2:22' differs from ~/.ssh/config, where ssh -G gives '${sshd.address}' for 'example-host-4'. Not connecting. State the address that ssh_hosts reports.`,
-    );
-    await expectNoConnection(f);
-  });
-
-  test("a via given when ~/.ssh/config has none", async () => {
-    const f = await start();
-    const result = await f.callTool(tool, { host: "example-host-4", address: sshd.address, via: "bastion" });
-    expect(textOf(result)).toBe(
-      "REFUSED: via 'bastion' differs from ~/.ssh/config, where ssh -G gives absent (ProxyJump or ProxyCommand) for 'example-host-4'. Not connecting. State the via that ssh_hosts reports, or leave it out when it reports none.",
-    );
-    await expectNoConnection(f);
-  });
-
-  test("a via left out when ~/.ssh/config sets a ProxyJump", async () => {
-    const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { extra: "  ProxyJump bastion" }) });
-    const result = await f.callTool(tool, { host: "example-host-4", address: sshd.address });
-    expect(textOf(result)).toBe(
-      "REFUSED: via absent differs from ~/.ssh/config, where ssh -G gives 'bastion' (ProxyJump or ProxyCommand) for 'example-host-4'. Not connecting. State the via that ssh_hosts reports, or leave it out when it reports none.",
-    );
-    await expectNoConnection(f);
-  });
-
-  test("a via that differs from the ProxyCommand", async () => {
-    const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { extra: "  ProxyCommand nc %h %p" }) });
-    const result = await f.callTool(tool, { host: "example-host-4", address: sshd.address, via: "nc other 22" });
-    expect(textOf(result)).toBe(
-      "REFUSED: via 'nc other 22' differs from ~/.ssh/config, where ssh -G gives 'nc %h %p' (ProxyJump or ProxyCommand) for 'example-host-4'. Not connecting. State the via that ssh_hosts reports, or leave it out when it reports none.",
-    );
-    await expectNoConnection(f);
-  });
-});
-
-describe("ssh_connect refuses without connecting", () => {
-  test("a Login user named root, pointing to ssh_connect_root", async () => {
-    const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { user: "root" }) });
-    const result = await f.callTool("ssh_connect", { host: "example-host-4", address: sshd.address });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("'example-host-4' logs in as root. Not connecting: use ssh_connect_root for a root Login user.");
-    await expectNoConnection(f);
-  });
-});
-
 describe("ssh_connect_root refuses without connecting", () => {
   test("a Login user named root still needs the Route that ssh -G gives", async () => {
     const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { user: "root" }) });
@@ -153,36 +83,6 @@ describe("ssh_connect_root refuses without connecting", () => {
 const connect = (f: Fixture, host = "example-host-4") => f.callTool("ssh_connect", { host, address: sshd.address });
 
 describe("login rules", () => {
-  test("an unknown host key fails ssh_connect", async () => {
-    const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { knownHosts: sshd.emptyKnownHosts }) });
-    const result = await connect(f);
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `Login to 'example-host-4' as '${sshd.user}' failed: No ED25519 host key is known for [127.0.0.1]:${sshd.port} and you have requested strict checking.\n` +
-        "Host key verification failed.",
-    );
-    await expectNoConnection(f);
-  });
-
-  test("a changed host key fails ssh_connect", async () => {
-    const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { knownHosts: sshd.wrongKnownHosts }) });
-    const result = await connect(f);
-    expect(result.isError).toBe(true);
-    // ssh's warning shows the fingerprint the Host sent: it is counted, not shown.
-    expect(textOf(result)).toMatch(
-      /^Login to 'example-host-4' as '.+' failed: Host key verification failed\.\n\(ssh printed \d+ other lines, not shown: they can come from the Host\. The Operator sees them with 'ssh example-host-4' by hand\.\)$/,
-    );
-    await expectNoConnection(f);
-  });
-
-  test("StrictHostKeyChecking no in ~/.ssh/config does not accept an unknown host key", async () => {
-    const f = await start({
-      sshConfig: sshd.hostBlock("example-host-4", { knownHosts: sshd.emptyKnownHosts, extra: "  StrictHostKeyChecking no" }),
-    });
-    expect((await connect(f)).isError).toBe(true);
-    await expectNoConnection(f);
-  });
-
   test("a key-only Host whose key is refused says so", async () => {
     const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { identityFile: sshd.otherKey }) });
     const result = await connect(f);
@@ -206,37 +106,6 @@ describe("login rules", () => {
         `For password login, the Operator adds it: PASSWORD_STORE_DIR=${f.passStore} pass insert example-host-4/${sshd.user}.`,
     );
     await expectNoConnection(f);
-  });
-
-  test.skipIf(runsAsRoot)("a pass store that cannot be read fails ssh_connect rather than logging in with keys only", async () => {
-    const f = await start({ sshConfig: sshd.hostBlock("example-host-4", { identityFile: false }) });
-    await chmod(f.passStore, 0o000);
-    const result = await connect(f);
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `The pass store '${f.passStore}' cannot be read (EACCES), so the pass entry of 'example-host-4' as '${sshd.user}' cannot be looked up. The Operator makes it, and every folder in it, readable by this OS user. Not connecting.`,
-    );
-    await expectNoConnection(f);
-  });
-
-  test("a temporary folder the askpass helper cannot be written to fails ssh_connect before the login", async () => {
-    const f = await start({
-      sshConfig: sshd.hostBlock("example-host-4", { identityFile: false }),
-      passEntries: [`example-host-4/${sshd.user}`],
-    });
-    vi.stubEnv("TMPDIR", join(f.dir, "missing"));
-    const result = await connect(f).finally(() => vi.unstubAllEnvs());
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("Could not write the askpass helper to a temporary folder: ENOENT. Nothing was opened.");
-    await expectNoConnection(f);
-  });
-
-  test("a Host whose own block sets no IdentityFile logs in with keys", async () => {
-    const f = await start({
-      sshConfig:
-        sshd.hostBlock("example-host-4", { identityFile: false }) + `Host *\n  IdentityFile ${sshd.clientKey}\n  IdentitiesOnly yes\n`,
-    });
-    expect(textOf(await connect(f))).toMatch(/^Connected to 'example-host-4'/);
   });
 
   test("a User set only in a file that the Host block includes is explicit: ssh_connect connects", async () => {
@@ -377,53 +246,6 @@ const masterAnswers = (socket: string) =>
 const noMasterRuns = (f: Fixture) => expect(spawnSync("pgrep", ["-f", f.controlDir], { encoding: "utf8" }).stdout).toBe("");
 
 describe("Connection lifetime", () => {
-  test("a second ssh_connect is refused, opens nothing, and the open Connection stays usable", async () => {
-    const f = await start();
-    await connect(f);
-    const socket = await controlSocket(f);
-    const again = await connect(f);
-    expect(again.isError).toBe(true);
-    expect(textOf(again)).toBe(
-      `REFUSED: a Connection to 'example-host-4' is already open (Login user ${sshd.user}, address ${sshd.address}). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened.`,
-    );
-    expect(await f.sockets()).toEqual([basename(socket)]);
-    expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "true" }))).toBe("[exit 0]");
-  });
-
-  test("ssh_connect_root is refused while a Connection that is not root is open", async () => {
-    const f = await start();
-    await connect(f);
-    const socket = await controlSocket(f);
-    const root = await f.callTool("ssh_connect_root", { host: "example-host-4", address: sshd.address });
-    expect(root.isError).toBe(true);
-    expect(textOf(root)).toBe(
-      `REFUSED: a Connection to 'example-host-4' is already open (Login user ${sshd.user}, address ${sshd.address}). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened.`,
-    );
-    expect(await f.sockets()).toEqual([basename(socket)]);
-  });
-
-  test("a second ssh_connect with another address is refused for the open Connection, not checked against the Route", async () => {
-    const f = await start();
-    await connect(f);
-    const socket = await controlSocket(f);
-    const other = await f.callTool("ssh_connect", { host: "example-host-4", address: "127.0.0.2:22" });
-    expect(other.isError).toBe(true);
-    expect(textOf(other)).toBe(
-      `REFUSED: a Connection to 'example-host-4' is already open (Login user ${sshd.user}, address ${sshd.address}). Only one Connection per Host: use it, or close it with ssh_close first. Nothing was opened.`,
-    );
-    expect(await f.sockets()).toEqual([basename(socket)]);
-  });
-
-  test("a concurrent ssh_connect while one is being opened is refused", async () => {
-    const f = await start();
-    const [first, second] = await Promise.all([connect(f), connect(f)]);
-    expect(textOf(first)).toMatch(/^Connected to 'example-host-4'/);
-    expect(second.isError).toBe(true);
-    expect(textOf(second)).toBe(
-      "REFUSED: a Connection to 'example-host-4' is being opened by another call. Only one Connection per Host; retry after it completes.",
-    );
-  });
-
   test("ssh_close ends the master", async () => {
     const f = await start();
     await connect(f);
@@ -553,24 +375,6 @@ describe("a control socket that exists but cannot be checked", () => {
 
       failing = "";
       expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
-    } finally {
-      spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
-    }
-  });
-
-  test("a new master whose socket cannot be checked is not recorded, is sent ssh -O exit, and the clean-up writes one line", async () => {
-    const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "access" && basename(p).startsWith("ctl-") ? "EACCES" : undefined)) });
-    try {
-      const connected = await connect(f);
-      expect(connected.isError).toBe(true);
-      const socket = /control socket (\S+) of the new Connection/.exec(textOf(connected))?.[1] ?? "";
-      expect(dirname(socket)).toBe(f.socketDir);
-      expect(textOf(connected)).toBe(
-        `Login to 'example-host-4' as '${sshd.user}' succeeded, but the control socket ${socket} of the new Connection cannot be checked: EACCES. Not connected: the MCP server sent the new master ssh -O exit. ${fix(f)}`,
-      );
-      expect(f.warnings).toEqual([`ssh-secrets-mcp: could not check ${socket}: EACCES`]);
-      noMasterRuns(f);
-      await expectNoConnection(f);
     } finally {
       spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
     }

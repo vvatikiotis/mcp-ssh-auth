@@ -42,7 +42,8 @@ export interface HostBlockOptions {
   readonly extra?: string;
 }
 
-const freePort = () =>
+/** A TCP port of 127.0.0.1 that nothing listens on. */
+export const freePort = () =>
   new Promise<number>((resolve, reject) => {
     const server = createServer();
     server.listen(0, "127.0.0.1", () => {
@@ -51,7 +52,8 @@ const freePort = () =>
     });
   });
 
-const listening = (port: number) =>
+/** Whether a program listens on `port` of 127.0.0.1. */
+export const listening = (port: number) =>
   new Promise<boolean>((resolve) => {
     const socket = tcpConnect(port, "127.0.0.1");
     socket.on("connect", () => {

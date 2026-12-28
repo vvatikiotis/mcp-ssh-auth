@@ -98,14 +98,16 @@ const connectLine = (socket: string, reason: string) => `Control socket connect(
 const vanishedText = (host: string) =>
   `The Connection to '${host}' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.`;
 
-const killMasters = async (f: Fixture) => {
+/** Kill the masters of the MCP server, and wait until they are gone. */
+export const killMasters = async (f: Fixture) => {
   const pids = mastersIn(f);
   expect(pids.length, "masters to kill").toBeGreaterThan(0);
   for (const pid of pids) process.kill(Number(pid), "SIGKILL");
   await expect.poll(() => mastersIn(f), { timeout: 10_000 }).toEqual([]);
 };
 
-const controlSocketOf = async (f: Fixture) =>
+/** The path of the MCP server's only control socket. */
+export const controlSocketOf = async (f: Fixture) =>
   join(f.socketDir, onlyOne((await f.sockets()).filter((name) => name.startsWith("ctl-")), "control sockets"));
 
 const optionAfter = (args: ReadonlyArray<string>, name: string) => args[args.indexOf(name) + 1];
@@ -115,7 +117,8 @@ const linesOf = ({ stderr }: Started) => stderr().split(/\r?\n/).filter(Boolean)
 const isControl = (args: ReadonlyArray<string>, command?: string) =>
   args.includes("-O") && (command === undefined || optionAfter(args, "-O") === command);
 
-const socketIn = (args: ReadonlyArray<string>) =>
+/** The control socket that the arguments of an ssh name. */
+export const socketIn = (args: ReadonlyArray<string>) =>
   onlyOne(args.filter((arg) => arg.startsWith("ControlPath=")), "ControlPath options").replace("ControlPath=", "");
 
 const runOnBlock = async (world: World, { f, local, line }: OnBlock) => {
@@ -183,7 +186,8 @@ const withoutOption = (args: ReadonlyArray<string>, name: string) => {
 
 const asLogin = (args: ReadonlyArray<string>) => withoutOption(withoutOption(args, "-O"), "-L");
 
-const effectiveOptions = (args: ReadonlyArray<string>) => {
+/** What `ssh -G` says of the options that the arguments of an ssh give. */
+export const effectiveOptions = (args: ReadonlyArray<string>) => {
   const { status, stdout } = spawnSync(SSH, ["-G", ...asLogin(args)], { encoding: "utf8" });
   expect(status).toBe(0);
   return stdout.split("\n");
