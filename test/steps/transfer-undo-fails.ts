@@ -49,6 +49,7 @@ import {
   workFolderOf,
 } from "./transfer-calls.ts";
 import {
+  backupOf,
   damageRecord,
   exitsInUndo,
   groupOf,
@@ -57,6 +58,7 @@ import {
   LIMIT,
   oldContents,
   outlivesItsKill,
+  RESTORING_FAILS,
   SLEEPS,
   startBystander,
   startOf,
@@ -99,7 +101,11 @@ const OTHER_FOLDERS = PUT_TOOLS.map((tool, n) => ({ tool, folder: `/tmp/ssh-secr
 /** The path that a forged line of the Host names. */
 export const FORGED = "/forged/backup";
 /** Lines that look like those of the scripts. */
-export const FORGED_LINES = [`backup ${FORGED}`, ...["leader", "record", "killed"].map((name) => `ssh-secrets-mcp-not-undone-${name}`)].join("\n");
+export const FORGED_LINES = [
+  ...["backup", "earlier-backup", "temporary-backup-left"].map((name) => `${name} ${FORGED}`),
+  "ssh-secrets-mcp-restoring-failed",
+  ...["leader", "record", "killed"].map((name) => `ssh-secrets-mcp-not-undone-${name}`),
+].join("\n");
 
 const FORGES = step((path) => `shell *${path}*not_undone*`, `echo ${shQuote(FORGED_LINES)}; struck`);
 const FORGES_ON_STDERR = step(FORGES.pattern, `echo ${shQuote(FORGED_LINES)}; echo ${shQuote(FORGED_LINES)} >&2; printf 'no end of line'; struck`);
@@ -494,7 +500,7 @@ Then("the line does not name the copy that may be left on the Host", ({ server: 
   for (const line of f.warnings) expect(line).not.toMatch(/copy|ssh-secrets-mcp-put-/);
 });
 
-Then("every other text of undoing after an abort is dropped, as the call returns no result", async (world: World) => {
+Then("every other text of undoing after an abort is dropped, as the call returns no result, except for `id-transfer-aborted-restore-fails`", async (world: World) => {
   const before = [...world.server.f.warnings];
   const undone = await stopPuts(world, eachStop("abort", ["existing", "changed before", "new"], STEPS.written, []), () => undefined);
   const notStarted = await stopPuts(world, eachStop("abort", ["existing"], STEPS.beforeScript, []), () => undefined);
@@ -502,4 +508,25 @@ Then("every other text of undoing after an abort is dropped, as the call returns
   for (const one of [...undone, ...notStarted]) expect(one.after, one.name).toEqual(one.before);
   for (const one of ended) expect(one.after, one.name).toEqual(written(one));
   expect(world.server.f.warnings).toEqual(before);
+});
+
+Given("the tool call of `ssh_put` or `ssh_put_sudo` was aborted, and restoring the file from its backup fails", async (world: World) => {
+  await startTransfers(world, {});
+  const saysTheCredential = step(RESTORING_FAILS.pattern, `echo ${CREDENTIAL} >&2; ${RESTORING_FAILS.action}`);
+  world.stopped = await stopPuts(world, eachStop("abort", ["existing", "changed before"], STEPS.written, [saysTheCredential]), () => undefined);
+  for (const { name, after } of world.stopped) expect(after?.contents, name).toBe("part");
+});
+
+Then("the MCP server writes one line to stderr:", async (world: World, text: DocString) => {
+  expect(world.stopped).toHaveLength(2 * PUT_TOOLS.length);
+  for (const one of world.stopped) {
+    const line = filledIn(String(text), valuesOf(one));
+    await expect.poll(() => warningsOf(world, one.target), { timeout: 10_000, message: one.name }).toEqual([line]);
+    expect(remoteFile(world.docker, backupOf(one))?.contents, one.name).toBe(one.before?.contents);
+  }
+});
+
+Then("the line never holds text that the Host printed", ({ server: { f }, stopped }: World) => {
+  expect(f.warnings).toHaveLength(stopped.length);
+  for (const line of f.warnings) expect(line).not.toContain(CREDENTIAL);
 });

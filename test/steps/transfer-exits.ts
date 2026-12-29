@@ -385,7 +385,7 @@ export const holdAppConf = async (world: TransferWorld, tool: PutTool, at: Step)
   await Effect.runPromise(clock.setTime(AT_09_30_05_123));
   await connected(server, HOST);
   docker.exec(`echo old > ${APP_CONF} && chown example-user ${APP_CONF}`);
-  const app = { tool, kind: "existing", target: APP_CONF, before: remoteFile(docker, APP_CONF), contents: "new\n", at, faults: [] } as const;
+  const app = { tool, kind: "existing", target: APP_CONF, before: remoteFile(docker, APP_CONF), firstBackup: [], contents: "new\n", at, faults: [] } as const;
   return onlyOne(await holdPrepared(world, [app]), "uploads");
 };
 

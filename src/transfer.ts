@@ -118,7 +118,8 @@ can_keep_mode() {
 /**
  * The shell function `undo` of `putScript` and `undoScript`: from what the work folder `$w` records, restore the file
  * `$t` from its backup (one that exists, once the write started) or remove a new file, as on a failed write, and
- * delete a temporary backup unless restoring failed, and a backup it had not finished. Prints what it did.
+ * delete a temporary backup unless restoring failed, and a backup it had not finished. Prints what it did, and sets
+ * `damaged` when restoring failed.
  */
 const UNDO = `${KEEP_MODE}undo() {
   temporary=
@@ -126,7 +127,7 @@ const UNDO = `${KEEP_MODE}undo() {
   if [ -f "$w/writing" ] && [ -f "$w/backup" ]; then
     IFS= read -r b < "$w/backup"
     if [ ! -f "$b" ]; then echo "Not restored: the backup $b is gone; check $t."
-    elif ! restore; then echo "RESTORING FAILED: $t may be damaged. The old file is in $b."
+    elif ! restore; then damaged=1; echo "RESTORING FAILED: $t may be damaged. The old file is in $b."
     elif [ -z "$temporary" ]; then echo "Restored $t from the backup $b."
     else
       : > "$w/done"
@@ -164,6 +165,9 @@ const PROC_STAT = `procstat() {
  * (the leader ended while the group runs).
  */
 const NOT_UNDONE = "ssh-secrets-mcp-not-undone-";
+
+/** The last line `undoScript` prints when restoring the file failed. */
+const RESTORING_FAILED = "ssh-secrets-mcp-restoring-failed";
 
 /**
  * The shell function `closed_folder <path>` of `putScript` and `getScript`: true if the user it runs as cannot open a
@@ -388,8 +392,8 @@ const copyLeft = (folder: string, owner: "login-user" | "root") =>
 
 /**
  * What `ssh_put`, and the write step of `ssh_put_sudo`, say when the Connection vanished, or may have, during the
- * write: `outcome`, what the file may be and where its old content is; `vanished`, the whole error; `copy`, the
- * sentence on the work folder. Every path is built here, never taken from the Host's output.
+ * write: `outcome`, what the file may be and where its old content is; `damaged`, the same when restoring it failed;
+ * `vanished`, the whole error; `copy`, the sentence on the work folder. Every path is built here, never taken from the Host's output.
  */
 const writeVanished = (o: {
   readonly host: string;
@@ -401,11 +405,13 @@ const writeVanished = (o: {
   readonly work: string;
   readonly throughSudo: boolean;
 }) => {
+  const backups = `${o.root}/${o.stamp}${o.path} or ${o.root}/${o.stamp}-temporary-${o.id}${o.path}`;
   const outcome =
     `${o.path} may be unchanged, fully written (SHA-256 ${o.hash}), or partly written. ` +
-    `If it existed before, its old content is in the backup ${o.root}/${o.stamp}${o.path} or ${o.root}/${o.stamp}-temporary-${o.id}${o.path}.`;
+    `If it existed before, its old content is in the backup ${backups}.`;
   return {
     outcome,
+    damaged: `Restoring the old file failed: ${o.path} may be damaged. Its old content is in the backup ${backups}.`,
     vanished: `The Connection to '${o.host}' vanished while ${o.path} was being written, and ssh did not log in again. ${outcome} Call ssh_connect to open a new Connection.`,
     copy: copyLeft(o.work, o.throughSudo ? "root" : "login-user"),
   };
@@ -413,8 +419,9 @@ const writeVanished = (o: {
 
 /**
  * After a timeout or abort: stop every process of the `ssh_put` script's process group, if its leader still runs with
- * the recorded start time, then `undo` unless it was done. Prints what it did, or, after removing the work folder, a
- * `NOT_UNDONE` line naming why it did not undo.
+ * the recorded start time, then `undo` unless it was done. Prints what it did, and then the line
+ * `RESTORING_FAILED` when restoring the file failed; or, after removing the work folder, a `NOT_UNDONE` line naming why it
+ * did not undo.
  */
 const undoScript = (file: string, work: string) => `t=${shQuote(file)}; w=${work}
 if [ ! -d "$w" ] || [ -L "$w" ] || [ ! -O "$w" ]; then echo "The remote step had already ended, or had not started, so there was nothing to undo; check $t."; exit 0; fi
@@ -435,7 +442,7 @@ ${PROC_STAT}if [ -f "$w/group" ]; then
   elif kill -0 -"$g" 2>/dev/null; then not_undone leader
   fi
 fi
-${UNDO}if [ -f "$w/done" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; else undo; fi
+${UNDO}if [ -f "$w/done" ]; then echo "The remote step had already ended, so there was nothing to undo; check $t."; else damaged=; undo; [ -z "$damaged" ] || printf '\\n%s\\n' ${RESTORING_FAILED}; fi
 rm -rf -- "$w"
 `;
 
@@ -577,21 +584,26 @@ interface PutOutput {
   readonly checked: string | undefined;
 }
 
-const parsePutOutput = (all: string, id: string): PutOutput => {
-  const [, out = ""] = all.split(`\n${scriptStarted(id)}\n`);
+/** What `putScript` printed. A path at which the call makes no backup is not from the script, so it is passed over. */
+const parsePutOutput = (all: string, o: { id: string; stamp: string; remotePath: string; throughSudo: boolean }): PutOutput => {
+  const [, out = ""] = all.split(`\n${scriptStarted(o.id)}\n`);
   const lines = out.split("\n");
-  const after = (start: string, shape = /^.+$/s) =>
+  const after = (start: string, accepts: (value: string) => boolean) =>
     lines
       .filter((line) => line.startsWith(start))
       .map((line) => line.slice(start.length))
-      .find((value) => shape.test(value));
+      .find(accepts);
+  const isNotEmpty = (value: string) => value !== "";
+  const isInBackups = (path: string) => (value: string) =>
+    o.throughSudo ? value === `${SUDO_BACKUPS.shown}/${path}` : value.endsWith(`${USER_BACKUPS.shown.replace("~", "")}/${path}`);
+  const isFirstBackup = isInBackups(`${o.stamp}${o.remotePath}`);
   return {
-    backup: after("backup "),
-    earlierBackup: after("earlier-backup "),
-    existingFile: after("existing-file "),
-    newFile: after("new-file "),
-    temporaryBackupLeft: after("temporary-backup-left "),
-    checked: after("sha256 ", /^[0-9a-f]{64}$/),
+    backup: after("backup ", isFirstBackup),
+    earlierBackup: after("earlier-backup ", isFirstBackup),
+    existingFile: after("existing-file ", isNotEmpty),
+    newFile: after("new-file ", isNotEmpty),
+    temporaryBackupLeft: after("temporary-backup-left ", isInBackups(`${o.stamp}-temporary-${o.id}`)),
+    checked: after("sha256 ", (value) => /^[0-9a-f]{64}$/.test(value)),
   };
 };
 
@@ -790,7 +802,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
   }) =>
     runScript(o.handle, undoScript(o.remotePath, o.work), { password: o.password, timeoutMs: UNDO_TIMEOUT_MS }).pipe(
       Effect.map((r): Undone => {
-        const { outcome, copy } = o.vanish;
+        const { outcome, damaged, copy } = o.vanish;
         if (r.code !== 0 || r.timedOut) {
           const failure = failureWithoutOutput(r);
           const reason = r.timedOut ? failure : sshReason(r.stderr) || failure;
@@ -800,8 +812,10 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
             abortText: `Undoing the write failed (${failure}). ${outcome}`,
           };
         }
+        const lastLine = r.stdoutTail.trim().split("\n").at(-1);
+        if (lastLine === RESTORING_FAILED) return { result: r, text: r.out.replace(`\n${RESTORING_FAILED}\n`, "").trim(), abortText: damaged };
         const text = r.out.trim();
-        const notUndone = notUndoneText(r.stdoutTail.trim().split("\n").at(-1), o.remotePath);
+        const notUndone = notUndoneText(lastLine, o.remotePath);
         if (notUndone === undefined) return { result: r, text, abortText: undefined };
         return { result: r, text: `${notUndone} ${outcome}`, abortText: `${notUndone} ${outcome}` };
       }),
@@ -960,17 +974,17 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
           return { _tag: "Written", result, undone } satisfies Written;
         });
 
-      /** Turn what the write printed into the call's result, and record the file's first backup. */
+      /**
+       * Turn what the write printed into the call's result, and record the file's first backup. A call that failed records
+       * none: a program of the Login user may have printed the line. The next upload's script finds a real one on the Host.
+       */
       const finish = ({ result, undone }: Written, { recorded, record }: Upload) =>
         Effect.gen(function* () {
-          const printed = parsePutOutput(result.stdoutTail, id);
+          const printed = parsePutOutput(result.stdoutTail, { id, stamp, remotePath, throughSudo: sudo !== undefined });
           const note = backupNote(printed, recorded);
-          const first = note === undefined ? undefined : firstBackupOf(note);
           const report = yield* checkWriteSucceeded({ tool, host, where, remotePath, handle, password, result, undone, vanish }).pipe(
             Effect.andThen(checkPutReport({ tool, where, hash, printed, note })),
-            Effect.onExit((exit) =>
-              first === undefined || (first._tag === "Created" && exit._tag === "Failure") ? Effect.void : record(first),
-            ),
+            Effect.tap((written) => record(firstBackupOf(written.note))),
           );
           return {
             text: putSuccessText({ local, where, loginUser: handle.loginUser, throughSudo: password !== undefined, size: data.length, hash, report }),

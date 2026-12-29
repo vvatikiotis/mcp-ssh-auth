@@ -243,7 +243,18 @@ Feature: Transferring files
       """
     And there `<reason>` is only `timed out`, `exit <n>`, `the local ssh client did not start` or `the local ssh client was stopped by a signal`: the line never holds text that the Host printed, so no sudo password can reach the harness's log
     And the line does not name the copy that may be left on the Host
-    And every other text of undoing after an abort is dropped, as the call returns no result
+    And every other text of undoing after an abort is dropped, as the call returns no result, except for `id-transfer-aborted-restore-fails`
+
+  @id-transfer-aborted-restore-fails
+  Scenario: The tool call was aborted, and restoring the old file fails
+    Known limit: if the script on the Host ends before undoing starts, for example because the Login user's shell files are slow, it has already tried to restore the file itself. No line is written then, also if that failed.
+
+    Given the tool call of `ssh_put` or `ssh_put_sudo` was aborted, and restoring the file from its backup fails
+    Then the MCP server writes one line to stderr:
+      """
+      ssh-secrets-mcp: <tool> to <host>:<path> was aborted. Restoring the old file failed: <path> may be damaged. Its old content is in the backup <root>/<stamp><path> or <root>/<stamp>-temporary-<id><path>.
+      """
+    And the line never holds text that the Host printed
 
   @id-transfer-proc-unreadable
   Scenario: The script cannot read its process group from `/proc`
@@ -484,17 +495,17 @@ Feature: Transferring files
     Then the error is "ssh_put_sudo to <host>:<path> failed: The upload to /tmp/ssh-secrets-mcp-put-<id> failed; <path> was not changed.", with the copy's own error output, if any, on the lines between `failed: ` and `The upload`
     And that error comes only in this case
 
-  @id-transfer-sudo-uid-unset @approved
+  @id-transfer-sudo-uid-unset
   Scenario: sudo sets no numeric `SUDO_UID` and `SUDO_GID`
     Given sudo sets no numeric `SUDO_UID` and `SUDO_GID`
     Then the write step of `ssh_put_sudo` fails without reading, after the checks of the remote path, with "ssh_put_sudo to <host>:<path> failed: Cannot tell which user ran sudo on the Host (SUDO_UID or SUDO_GID is not set), and ssh_put_sudo reads the upload as that user; <path> was not changed."
 
-  @id-transfer-no-chroot @approved
+  @id-transfer-no-chroot
   Scenario: The Host has no `/usr/sbin/chroot`
     Given the Host has no `/usr/sbin/chroot`
     Then the write step of `ssh_put_sudo` fails without reading, after the checks of the remote path, with "ssh_put_sudo to <host>:<path> failed: The Host has no /usr/sbin/chroot (GNU coreutils), which ssh_put_sudo needs to read the upload as the Login user; <path> was not changed."
 
-  @id-transfer-vanished-during-upload @approved
+  @id-transfer-vanished-during-upload
   Scenario: The Connection vanishes during the upload step
     A Connection that vanishes during the write step fails the call with the error of `id-transfer-vanished-during-write`.
 
@@ -505,7 +516,7 @@ Feature: Transferring files
       The Connection to 'example-host-2' vanished during the upload to a temporary folder, before /srv/app.conf was written: /srv/app.conf was not changed, and ssh did not log in again. Call ssh_connect to open a new Connection.
       """
 
-  @id-transfer-upload-cannot-tell @approved
+  @id-transfer-upload-cannot-tell
   Scenario: ssh exits with 255 after the upload step, and the MCP server cannot tell whether the Connection vanished
     Given ssh exits with 255 after the upload step of `ssh_put_sudo`, and the MCP server cannot tell whether the Connection vanished (see `id-tools-exit-255-socket-unchecked` and `id-tools-check-other-answer`)
     Then the error's sentence "The command may or may not have run." becomes "The upload to a temporary folder may or may not have run; <path> was not changed.", placed before the sentence on what the Operator checks when the error has one
@@ -514,7 +525,7 @@ Feature: Transferring files
       Cannot tell whether the Connection to 'example-host-2' vanished: ssh exited with 255, and ssh -O check on its control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 failed: timed out after 10 s. The upload to a temporary folder may or may not have run; /srv/app.conf was not changed.
       """
 
-  @id-transfer-upload-folder-not-removed @approved
+  @id-transfer-upload-folder-not-removed
   Scenario: Removing the folder of the upload step did not work
     Given removing the folder of the upload step of `ssh_put_sudo` did not work (the Connection vanished, `rm` failed, or `rm` timed out)
     Then the result or the error adds, naming the folder of that call:
@@ -522,20 +533,20 @@ Feature: Transferring files
       A copy of the file may be left on the Host, in a folder only the Login user and root can read. Remove it with ssh_run: rm -rf -- "${TMPDIR:-/tmp}"/ssh-secrets-mcp-up-<id>
       """
 
-  @id-transfer-upload-folder-not-removed-also @approved
+  @id-transfer-upload-folder-not-removed-also
   Scenario: The sentence on the upload folder after a successful write, a vanished Connection, or a sudo leak
     Given removing the folder of the upload step of `ssh_put_sudo` did not work
     And the write succeeded, or the Connection vanished during the upload step or the write step, or the call failed with the "SUDO PASSWORD EXPOSED" error (see `id-sudo-password-exposed` and `id-sudo-password-exposed-upload`)
     Then the result or the error still adds the sentence of `id-transfer-upload-folder-not-removed`
 
-  @id-transfer-copy-left-sentences-last @approved
+  @id-transfer-copy-left-sentences-last
   Scenario: The sentences on copies left on the Host come last
     Each ends with a command, so text after it on its line would read as part of the command.
 
     Given a result or an error that holds sentences on copies left on the Host
     Then they come last, each on its own line, the sentence of `id-transfer-upload-folder-not-removed` last of all: after "Call ssh_connect to open a new Connection.", after the sentence on what the Operator checks, and as the last lines of a successful result
 
-  @id-transfer-upload-ends-early @approved
+  @id-transfer-upload-ends-early
   Scenario: The upload step ends before it names its folder, or the upload is changed
     The MCP server cannot see that removal, nor the one by the Login user's `/bin/sh` after the write step.
 
@@ -547,7 +558,7 @@ Feature: Transferring files
     Then the Host's script removes the folder itself, when sshd ends the session
     And the sentence of `id-transfer-upload-folder-not-removed` stays
 
-  @id-transfer-upload-sha-mismatch @approved
+  @id-transfer-upload-sha-mismatch
   Scenario: The upload arrived incomplete or changed
     Given the uploaded file's SHA-256 differs from the local file's, and the Connection is still open
     Then the call fails with "ssh_put_sudo to <host>:<path> failed: The upload to <folder> arrived incomplete or changed (SHA-256 mismatch). <path> was not changed."
@@ -556,53 +567,58 @@ Feature: Transferring files
       ssh_put_sudo to example-host-2:/srv/app.conf failed: The upload to /tmp/ssh-secrets-mcp-up-<id> arrived incomplete or changed (SHA-256 mismatch). /srv/app.conf was not changed.
       """
 
-  @id-transfer-backup-root @approved
+  @id-transfer-backup-root
   Scenario: The backup folder of each upload tool
     Given an upload
     Then `<root>` is `~/.ssh-secrets-mcp-backups` for `ssh_put` and `/var/backups/ssh-secrets-mcp` for `ssh_put_sudo`
 
-  @id-transfer-backup-folder @approved
+  @id-transfer-backup-folder
   Scenario: The backup folder of a Connection
     For example, a Connection to example-host-2 opened at 09:30:05.123 UTC on some day `<YYYY>-<MM>-<DD>`. Eleven minutes later, `ssh_put` to `/srv/app.conf` backs the file up to `~/.ssh-secrets-mcp-backups/<YYYY>-<MM>-<DD>T09-30-05-123Z/srv/app.conf`.
 
     Given `ssh_connect` opens a Connection
     Then it reads the time once, when the Connection opens, and keeps it with the Connection
-    And every `ssh_put` and `ssh_put_sudo` on that Connection backs up into `<root>/<the time the Connection opened>/<remote path>`, owner, group and mode kept
+    And every `ssh_put` and `ssh_put_sudo` on that Connection backs up into `<root>/<the time the Connection opened>/<remote path>`
+    And a backup of `ssh_put_sudo` keeps the owner, group and mode of the file, and one of `ssh_put` keeps them as far as the Login user can set them
+    And the folders that a backup makes have mode 0700
     And the time is in UTC, to the millisecond, with `-` in place of `:` and `.`
 
-  @id-transfer-backup-first-change @approved
+  @id-transfer-backup-first-change
   Scenario: The first change of an existing file on a Connection
     Given an open Connection
     When `ssh_put` or `ssh_put_sudo` first changes an existing file on it
     Then the file is backed up into the Connection's folder, the backup is kept, and the result reads "Backup of the old file: <path>. The file kept its owner <user>, group <group>, mode <mode>."
 
-  @id-transfer-backup-first-upload-ended @approved
+  @id-transfer-backup-first-upload-ended
   Scenario: A first upload that ended before it backed the file up
     Given a first upload of a file on a Connection that ended before it backed the file up (it was refused, or timed out during the upload)
     Then the file counts as not changed: the next upload of it makes the first backup
 
-  @id-transfer-backup-created-then-failed @approved
+  @id-transfer-backup-created-then-failed
   Scenario: An upload created a file and then failed
     Given an upload created a file and then failed, removing the new file
     Then the file counts as not created by this Connection: when it exists at the next upload, that upload makes the first backup
 
-  @id-transfer-backup-only-first-kept @approved
+  @id-transfer-backup-only-first-kept
   Scenario: Only the first backup is kept
     For example, two uploads of `/srv/app.conf` on one Connection. The Connection's folder holds `/srv/app.conf` as it was before the first upload, and nothing else.
 
+    Known limit: if a failed call did not restore the file, the backup that the other tool then makes holds what the failed call left, and later results name that backup. The true first backup stays, and the error of the failed call names it (after an abort, the line on stderr does).
+
     Given `ssh_put` or `ssh_put_sudo` already made the first backup of a file on this Connection, also in a call that then failed and restored the file from it, or created the file in a call that succeeded
     When either tool uploads it again
-    Then only the first backup is kept: it shows the file as it was before this Connection first changed it, and it stays where that upload put it, also when the other tool made it
+    Then only the first backup is kept: it shows the file as it was before this Connection first changed it, and it stays where that upload put it, also when the other tool made it in a call that succeeded
     And the upload makes a temporary backup instead, at `<root>/<the time the Connection opened>-temporary-<random>/<remote path>`, used only to restore the file, and deletes it when the call succeeds
     And the result names the first backup: "The backup from before this Connection first changed the file stays in <path>. The file kept its owner <user>, group <group>, mode <mode>."
+    And when the other tool made the first backup in a call that failed, the upload makes a backup of its own instead: the MCP server records no backup path from a call that failed
 
-  @id-transfer-backup-created-by-connection @approved
+  @id-transfer-backup-created-by-connection
   Scenario: A file that this Connection created
     Given this Connection created the file
     When either tool uploads it again
     Then it has no first backup, and the result reads "No backup: this Connection created the file. The file kept its owner <user>, group <group>, mode <mode>."
 
-  @id-transfer-backup-never-replaced @approved
+  @id-transfer-backup-never-replaced
   Scenario: A backup in the Connection's folder is never replaced
     Known limit: the MCP server does not record an aborted upload. When an aborted upload of `ssh_put` or `ssh_put_sudo` kept a backup of the file, and the other tool then uploads the file on that Connection, it looks for the first backup only in its own `<root>`, and keeps a second backup there.
 
@@ -610,36 +626,36 @@ Feature: Transferring files
     Then it counts as the first backup
     And it is never replaced
 
-  @id-transfer-backup-path-not-regular @approved
+  @id-transfer-backup-path-not-regular
   Scenario: Something other than a regular file is at the path of the first backup
     Given something other than a regular file is at the path of the first backup (a folder, or a symlink, also one that points nowhere)
     Then the call fails without writing: "<tool> to <host>:<path> failed: The backup to <backup> failed: it exists and is not a regular file; <path> was not changed."
 
-  @id-transfer-same-path-waits @approved
+  @id-transfer-same-path-waits
   Scenario: Two uploads of the same remote path on one Connection
     Given an upload of a remote path runs on a Connection
     When `ssh_put` or `ssh_put_sudo` uploads the same remote path, as given, on that Connection
     Then the second upload starts on the Host only after the first has ended, so the two never both make the first backup
 
-  @id-transfer-other-paths-no-wait @approved
+  @id-transfer-other-paths-no-wait
   Scenario: Uploads of other paths, or on other Connections
     Given an upload of a remote path runs on a Connection
     When an upload of another path, or an upload on another Connection, starts
     Then it does not wait
 
-  @id-transfer-wait-abort @approved
+  @id-transfer-wait-abort
   Scenario: A call that waits
     Given an upload waits for another upload of the same remote path, as in `id-transfer-same-path-waits`
     Then it can be aborted
     And its 120 s count from the start of the call, the wait included (see `id-transfer-timeout`)
 
-  @id-transfer-wait-timeout @approved
+  @id-transfer-wait-timeout
   Scenario: The 120 s run out while an upload waits
     Given an upload waits for another upload of the same remote path, as in `id-transfer-same-path-waits`
     And the 120 s run out while it waits
     Then it fails without starting: "ssh_put to <host>:<remote path> timed out after 120 s waiting for another upload of <remote path> on this Connection. <remote path> was not changed."
 
-  @id-transfer-later-upload-fails @approved
+  @id-transfer-later-upload-fails
   Scenario: A later upload of a file fails
     Given a later upload of a file on the same Connection
     When the write fails, the checksum does not match, the call times out or it is aborted
@@ -649,20 +665,21 @@ Feature: Transferring files
       ssh_put to example-host-2:/srv/app.conf timed out after 120 s. Restored /srv/app.conf from the temporary backup /home/example-user/.ssh-secrets-mcp-backups/<YYYY>-<MM>-<DD>T09-30-05-123Z-temporary-<random>/srv/app.conf, then deleted it.
       """
 
-  @id-transfer-later-upload-restore-fails @approved
+  @id-transfer-later-upload-restore-fails
   Scenario: Restoring from the temporary backup fails
     Given a later upload of a file on the same Connection
     When the write fails, the checksum does not match, the call times out or it is aborted
     And restoring fails
     Then the temporary backup is kept, and the error names it, as it names a kept backup
+    And after an abort, which returns no error, the line of `id-transfer-aborted-restore-fails` names it
 
-  @id-transfer-temp-backup-not-deleted @approved
+  @id-transfer-temp-backup-not-deleted
   Scenario: The temporary backup cannot be deleted
     Given a later upload of a file on the same Connection
     And the temporary backup cannot be deleted
     Then the result or the error says so, naming it
 
-  @id-transfer-new-connection-new-folder @approved
+  @id-transfer-new-connection-new-folder
   Scenario: A new Connection backs up into a new folder
     Given a new Connection to the Host (after `ssh_close`, after the Connection closed when idle or vanished, or through `ssh_connect_root`)
     Then its uploads back up into a new folder, named after the time it opened

@@ -187,7 +187,7 @@ Then("the folder is not created", async (world: World) => {
     const owner = tool === "ssh_put" ? "example-user" : "root";
     docker.exec(`install -d -o ${owner} ${folder}`);
     const target = `${folder}/app.conf`;
-    return { tool, kind: "new", target, before: undefined, contents: "new\n", at: STEPS.uploadChecked, faults: [], folder } as const;
+    return { tool, kind: "new", target, before: undefined, firstBackup: [], contents: "new\n", at: STEPS.uploadChecked, faults: [], folder } as const;
   });
   for (const one of await holdPrepared(world, prepared)) {
     docker.exec(`rmdir ${one.folder}`);
