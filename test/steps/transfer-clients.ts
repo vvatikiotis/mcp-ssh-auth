@@ -25,6 +25,7 @@ import { localClientsOf } from "./sudo.ts";
 import type { RefusalCode } from "./tool-calls.ts";
 import { controlSocketOf, expectStillOpen, isControl, realSsh } from "./tools-control-socket.ts";
 import {
+  BACKUPS,
   backupsOf,
   expectNothingLeft,
   expectRefused,
@@ -231,13 +232,12 @@ const onTheHost = (path: string) => path.replace(/^~/, "/home/example-user");
 Then(
   /^`<root>` is the call's backup folder \(see `id-transfer-backup-root`\), `<stamp>` the time the Connection opened, and `<id>` the call's own random part, the `<random>` of its temporary backup$/,
   ({ docker, failed }: World) => {
-    const roots = { ssh_put: "/home/example-user/.ssh-secrets-mcp-backups", ssh_put_sudo: "/var/backups/ssh-secrets-mcp" };
     const backedUp = failed.filter(({ target }) => backupsOf(docker, "ssh_put", target).length + backupsOf(docker, "ssh_put_sudo", target).length > 0);
     expect(backedUp.length).toBeGreaterThan(PUT_TOOLS.length);
     for (const one of failed) {
       const { first, temporary } = namedBackups(one.error);
-      expect(onTheHost(first)).toBe(`${roots[one.tool]}/${OPENED}${one.target}`);
-      expect(onTheHost(temporary)).toBe(`${roots[one.tool]}/${temporaryName(one)}${one.target}`);
+      expect(onTheHost(first)).toBe(`${BACKUPS[one.tool]}/${OPENED}${one.target}`);
+      expect(onTheHost(temporary)).toBe(`${BACKUPS[one.tool]}/${temporaryName(one)}${one.target}`);
     }
     for (const one of backedUp) expect(remoteFile(docker, onTheHost(namedBackups(one.error).first))?.contents).toBe(oldContents(one));
   },
@@ -271,8 +271,7 @@ const MAY_HAVE_RUN = "The command may or may not have run.";
 interface CannotTell {
   readonly reason: string;
   readonly put: (tool: PutTool) => Promise<UnknownPut>;
-  /** The error of `ssh_run` in the same state. */
-  readonly ofRun: string;
+  readonly errorOfSshRun: string;
 }
 
 /** The ways in which the MCP server cannot tell whether the Connection vanished. */
@@ -290,7 +289,7 @@ export const cannotTellCases = async (world: UncheckableWorld): Promise<Readonly
   return [
     {
       reason: "the control socket cannot be checked",
-      ofRun:
+      errorOfSshRun:
         `${cannotTell} its control socket ${socket} cannot be checked: EACCES. ${MAY_HAVE_RUN} ` +
         `The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${f.controlDir} ${f.socketDir}' (Operator-Guide.md, "A control socket cannot be checked").`,
       put: async (tool) => {
@@ -302,7 +301,7 @@ export const cannotTellCases = async (world: UncheckableWorld): Promise<Readonly
     },
     {
       reason: "ssh -O check gives another answer",
-      ofRun: `${cannotTell} ssh -O check on its control socket ${socket} failed: A line of ssh. ${MAY_HAVE_RUN}`,
+      errorOfSshRun: `${cannotTell} ssh -O check on its control socket ${socket} failed: A line of ssh. ${MAY_HAVE_RUN}`,
       put: (tool) => failWith255(tool, (args) => (isControl(args, "check") ? "echo 'A line of ssh.' >&2; exit 255" : undefined)),
     },
   ];
@@ -331,12 +330,12 @@ Then(
   async (world: World, sentence: string, first: string, second: string) => {
     const cases = await cannotTellCases(world);
     expect(cases).toHaveLength(2);
-    for (const { ofRun, put: fail, reason } of cases) {
-      expect(ofRun.split(sentence), reason).toHaveLength(2);
+    for (const { errorOfSshRun, put: fail, reason } of cases) {
+      expect(errorOfSshRun.split(sentence), reason).toHaveLength(2);
       for (const tool of PUT_TOOLS) {
         const failed = await fail(tool);
         const sentences = filledIn(`${first} ${second}`, valuesOf(failed));
-        expect(failed.error, `${tool}: ${reason}`).toBe(`${ofRun.replace(sentence, () => sentences)}\n${copyLeft(failed)}`);
+        expect(failed.error, `${tool}: ${reason}`).toBe(`${errorOfSshRun.replace(sentence, () => sentences)}\n${copyLeft(failed)}`);
         await expectStillOpen(world);
       }
     }

@@ -293,6 +293,14 @@ export const preparePut = async (world: TransferWorld, { tool, kind }: Put): Pro
   return { tool, kind, target, before: remoteFile(docker, target), contents: `new ${name}\n` };
 };
 
+/** Make this upload while each of these steps goes wrong, and wait until each did. */
+export const putWithFaults = async (world: TransferWorld, { tool, target, contents }: PreparedPut, faults: ReadonlyArray<Step>) => {
+  const hooks = faults.map((fault) => hook(world.docker, fault, target));
+  const result = await put(world, tool, target, contents, NEVER_ABORTED);
+  for (const one of hooks) await one.struck();
+  return result;
+};
+
 /** How an upload is stopped. */
 export type How = "timeout" | "abort";
 

@@ -171,6 +171,19 @@ describe.skipIf(!dockerImageAvailable())("ssh_put on a Linux Host (Docker sshd)"
 
       expect(textOf(result)).toMatch(/\nNew file: owner \/\*, group staff, mode 0644\.$/);
     });
+
+    test("names the whole path of a backup whose file name holds a Unicode line separator", async () => {
+      const f = await connected();
+      await local.write(join(f.workDir, "app.conf"), "new\n");
+      const target = join(remote, "app\u2028new-file false");
+      host.write(target, "old\n");
+
+      const result = await f.callTool("ssh_put", { host: "example-host-4", local_path: "app.conf", remote_path: target });
+
+      const backup = /Backup of the old file: (.*)\. The file kept/s.exec(textOf(result))?.[1] ?? textOf(result);
+      expect(backup.endsWith(target), backup).toBe(true);
+      expect(host.read(backup)).toBe("old\n");
+    });
   });
 
   describe("ssh_put refuses on the Host", () => {

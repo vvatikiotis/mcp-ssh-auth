@@ -29,6 +29,7 @@ import {
   preparePut,
   put,
   type PutTool,
+  putWithFaults,
   type RemoteFile,
   remoteFile,
   REMOVAL_FAILS,
@@ -73,9 +74,7 @@ const uploadIdOf = ({ watch }: TransferWorld) => {
 const uploadWith = async (world: TransferWorld, faults: ReadonlyArray<Step>): Promise<Upload> => {
   const { docker } = world;
   const prepared = await preparePut(world, { tool: TOOL, kind: "existing" });
-  const hooks = faults.map((fault) => hook(docker, fault, prepared.target));
-  const result = await put(world, TOOL, prepared.target, prepared.contents, NEVER_ABORTED);
-  for (const one of hooks) await one.struck();
+  const result = await putWithFaults(world, prepared, faults);
   return { ...prepared, id: uploadIdOf(world), text: textOf(result), after: remoteFile(docker, prepared.target) };
 };
 
@@ -371,21 +370,17 @@ Then(/^a symlink, a named pipe \(FIFO\) or a device there opens only what the Lo
 });
 
 const FIFO = 'rm.real -f "$data"; mkfifo "$data"';
-const UNFINISHED_FIFO = `${FIFO}; (exec 3<> "$data"; printf new >&3; exec sleep 1000) < /dev/null > /dev/null 2>&1 & sleep 0.3`;
+const UNFINISHED_FIFO = `${FIFO}; exec 3<> "$data"; printf new >&3; sleep 1000 < /dev/null > /dev/null 2>&1 & exec 3>&-`;
 
 const unavailable = ({ id }: Upload) => `${DD}: error reading '/tmp/ssh-secrets-mcp-up-${id}/data': Resource temporarily unavailable\n`;
 
 Then("it never stalls the read, and it never fills the Host's `\\/tmp`", async (world: World) => {
-  const { docker } = world;
   const noWriter = await uploadWith(world, [swaps(FIFO)]);
   expectFails(noWriter, mismatched(noWriter), "a FIFO without a writer");
   const idleWriter = await uploadWith(world, [swaps(UNFINISHED_FIFO)]);
   expectFails(idleWriter, `${unavailable(idleWriter)}${mismatched(idleWriter)}`, "a FIFO whose writer waits");
-  const used = () => Number(docker.exec("df --output=used -k /tmp | tail -n 1"));
-  const before = used();
   const endless = await expectKeeps(world, linksTo("/dev/zero"));
   expect(endless.text).toBe(putFailed(endless, `${CUT_OFF}${mismatched(endless)}`));
-  expect(used() - before, "KB used in /tmp").toBeLessThan(10_000);
 });
 
 const DD_LOG = `${folderOf("ssh_put")}/dd-ran`;

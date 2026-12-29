@@ -15,12 +15,10 @@ import { textOf } from "../fixture.ts";
 import { HOST } from "./connect-hosts.ts";
 import { connected, CREDENTIAL } from "./example-hosts.ts";
 import {
-  hook,
-  NEVER_ABORTED,
   type PreparedPut,
   preparePut,
-  put,
   PUT_TOOLS,
+  putWithFaults,
   remoteFile,
   startTransfers,
   type Step,
@@ -48,14 +46,6 @@ const NOISY = {
 
 const stepsOf = ({ tool, kind }: PreparedPut) => NOISY[tool][kind === "new" ? "new" : "existing"];
 
-const upload = async (world: TransferWorld, prepared: PreparedPut, faults: ReadonlyArray<Step>) => {
-  const { docker } = world;
-  const hooks = faults.map((fault) => hook(docker, fault, prepared.target));
-  const result = await put(world, prepared.tool, prepared.target, prepared.contents, NEVER_ABORTED);
-  for (const one of hooks) await one.struck();
-  return result;
-};
-
 Given(
   "another program prints on the Host's stderr during `ssh_put` or `ssh_put_sudo`, for example one that the Login user's `~\\/.bashrc` started in the background",
   async (world: TransferWorld) => {
@@ -71,8 +61,8 @@ Then(
       for (const kind of KINDS) {
         const name = `${tool}, ${kind}`;
         const [quiet, noise] = [await preparePut(world, { tool, kind }), await preparePut(world, { tool, kind })];
-        const expected = await upload(world, { ...quiet, contents: noise.contents }, []);
-        const result = await upload(world, noise, stepsOf(noise).map(noisy));
+        const expected = await putWithFaults(world, { ...quiet, contents: noise.contents }, []);
+        const result = await putWithFaults(world, noise, stepsOf(noise).map(noisy));
         worked(expected, name);
         worked(result, name);
         const fileName = ({ target }: PreparedPut) => target.slice(target.lastIndexOf("/") + 1);
@@ -100,7 +90,7 @@ Then(
     for (const { prints, exposedBy } of EXPOSED) {
       for (const [stream, other] of [[1, 2], [2, 1]] as const) {
         const prepared = await preparePut(world, { tool: "ssh_put_sudo", kind: "existing" });
-        const result = await upload(world, prepared, [step(prints.pattern, splitBy(stream, other))]);
+        const result = await putWithFaults(world, prepared, [step(prints.pattern, splitBy(stream, other))]);
         expect(textOf(result), `on stream ${stream}`).toMatch(exposedBy);
         await connected(world.server, HOST);
       }

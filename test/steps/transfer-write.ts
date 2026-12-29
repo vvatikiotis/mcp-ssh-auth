@@ -26,6 +26,7 @@ import {
   put,
   PUT_TOOLS,
   type PutTool,
+  putWithFaults,
   type RemoteFile,
   remoteFile,
   sha256,
@@ -120,10 +121,8 @@ const failEach = async (world: World, { fault, why }: Failure): Promise<Readonly
   for (const { tool, kind } of eachHold(KINDS, fault)) prepared.push(await preparePut(world, { tool, kind }));
   return Promise.all(
     prepared.map(async (one) => {
-      const failing = hook(world.docker, fault, one.target);
-      const result = await put(world, one.tool, one.target, one.contents, NEVER_ABORTED);
+      const result = await putWithFaults(world, one, [fault]);
       const name = `${one.tool}, ${one.kind}: ${textOf(result)}`;
-      await failing.struck();
       expect(result.isError, name).toBe(true);
       return { ...one, fault, why, name, id: idOf(world, one.target), text: textOf(result), after: remoteFile(world.docker, one.target) };
     }),

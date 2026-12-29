@@ -68,6 +68,10 @@ export const LIMIT = { transferTimeoutMs: LIMIT_S * 1000 };
 /** The name of the folder of the call's temporary backup. */
 export const temporaryName = ({ id }: Pick<HeldPut, "id">) => `${OPENED}-temporary-${id}`;
 
+/** The names of the folders that hold this file's backups after a write that was not undone. */
+export const keptBackupsOf = ({ kind, id }: Pick<HeldPut, "kind" | "id">) =>
+  ({ existing: [OPENED], "changed before": [OPENED, temporaryName({ id })], new: [] })[kind];
+
 /** The backup from which a write of this file is undone. */
 export const backupOf = ({ tool, kind, target, id }: Pick<HeldPut, "tool" | "kind" | "target" | "id">) =>
   `${BACKUPS[tool]}/${kind === "changed before" ? temporaryName({ id }) : OPENED}${target}`;

@@ -53,13 +53,13 @@ import {
   exitsInUndo,
   groupOf,
   isRunning,
+  keptBackupsOf,
   LIMIT,
   oldContents,
   outlivesItsKill,
   SLEEPS,
   startBystander,
   startOf,
-  temporaryName,
   type UndoWorld,
   written,
 } from "./transfer-undo.ts";
@@ -216,7 +216,7 @@ const expectNotUndone = ({ docker, stopped }: World) => {
   expect(stopped.length).toBeGreaterThan(0);
   for (const one of stopped) {
     expect(one.after, one.name).toEqual(written(one));
-    const kept = { existing: [OPENED], "changed before": [OPENED, temporaryName(one)], new: [] }[one.kind];
+    const kept = keptBackupsOf(one);
     expect(backupsOf(docker, one.tool, one.target), one.name).toEqual(kept);
     for (const folder of kept) {
       const contents = folder === OPENED ? oldContents(one) : one.before?.contents;

@@ -579,13 +579,19 @@ interface PutOutput {
 
 const parsePutOutput = (all: string, id: string): PutOutput => {
   const [, out = ""] = all.split(`\n${scriptStarted(id)}\n`);
+  const lines = out.split("\n");
+  const after = (start: string, shape = /^.+$/s) =>
+    lines
+      .filter((line) => line.startsWith(start))
+      .map((line) => line.slice(start.length))
+      .find((value) => shape.test(value));
   return {
-    backup: /^backup (.+)$/m.exec(out)?.[1],
-    earlierBackup: /^earlier-backup (.+)$/m.exec(out)?.[1],
-    existingFile: /^existing-file (.+)$/m.exec(out)?.[1],
-    newFile: /^new-file (.+)$/m.exec(out)?.[1],
-    temporaryBackupLeft: /^temporary-backup-left (.+)$/m.exec(out)?.[1],
-    checked: /^sha256 ([0-9a-f]{64})$/m.exec(out)?.[1],
+    backup: after("backup "),
+    earlierBackup: after("earlier-backup "),
+    existingFile: after("existing-file "),
+    newFile: after("new-file "),
+    temporaryBackupLeft: after("temporary-backup-left "),
+    checked: after("sha256 ", /^[0-9a-f]{64}$/),
   };
 };
 

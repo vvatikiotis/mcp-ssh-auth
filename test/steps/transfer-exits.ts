@@ -50,7 +50,7 @@ import {
   type TransferWorld,
   workFolderOf,
 } from "./transfer-calls.ts";
-import { backupOf, expectFirstBackup, groupOf, KINDS, temporaryName, written } from "./transfer-undo.ts";
+import { backupOf, expectFirstBackup, groupOf, keptBackupsOf, KINDS, temporaryName, written } from "./transfer-undo.ts";
 import { eachHold, putFailed } from "./transfer-write.ts";
 
 interface Ended extends HeldPut {
@@ -60,11 +60,18 @@ interface Ended extends HeldPut {
   readonly touched: boolean;
 }
 
+const SIGNALS = ["HUP", "INT", "TERM"] as const;
+
+/** An upload whose script gets this signal. */
+interface Signalled {
+  readonly signal: (typeof SIGNALS)[number];
+}
+
 interface World extends TransferWorld {
   ended: ReadonlyArray<Ended>;
-  held: ReadonlyArray<HeldCall>;
+  held: ReadonlyArray<HeldCall & Signalled>;
   leftWritten: ReadonlyArray<HeldCall>;
-  holdAfterTheLastLine: () => Promise<ReadonlyArray<HeldCall>>;
+  holdAfterTheLastLine: () => Promise<ReadonlyArray<HeldCall & Signalled>>;
 }
 
 const readsAbout = (path: string) => `stat -c * -- ${path} *`;
@@ -81,8 +88,6 @@ const scriptOf = (docker: DockerSshd, { tool, id }: HeldPut) => {
   return Number(onlyOne(processes.filter(([, parent]) => !pids.includes(parent)), `scripts of ${tool}`)[0]);
 };
 
-const SIGNALS = ["HUP", "INT", "TERM"] as const;
-
 const signal = (docker: DockerSshd, one: HeldPut, name: (typeof SIGNALS)[number] | "PIPE") => {
   docker.exec(`kill -${name} ${scriptOf(docker, one)}`);
 };
@@ -93,23 +98,29 @@ export const vanish = async ({ server: { f }, docker }: TransferWorld) => {
   await expect.poll(() => docker.exec("pgrep -f '^sshd: example-user' || true"), { timeout: 15_000 }).toBe("");
 };
 
-type End = (held: ReadonlyArray<HeldCall>) => Promise<void> | void;
+type End<H extends HeldCall> = (held: ReadonlyArray<H>) => Promise<void> | void;
+
+const inTurn = (holds: ReadonlyArray<Hold>): ReadonlyArray<Hold & Signalled> => {
+  const turnOf = (n: number) => (n + Math.floor(n / SIGNALS.length)) % SIGNALS.length;
+  return SIGNALS.flatMap((name, nth) => holds.filter((_, n) => turnOf(n) === nth).map((hold) => ({ ...hold, signal: name })));
+};
 
 const signalEach =
-  ({ docker }: World): End =>
+  ({ docker }: World): End<HeldCall & Signalled> =>
   (held) => {
-    for (const [nth, name] of SIGNALS.entries()) {
-      for (const one of held.filter((_, n) => n % SIGNALS.length === nth)) signal(docker, one, name);
-    }
+    for (const one of held) signal(docker, one, one.signal);
   };
 
-const vanishAll = (world: World): End => async (held) => {
+const withEachSignal = (holds: ReadonlyArray<Hold>): ReadonlyArray<Hold & Signalled> =>
+  SIGNALS.flatMap((name) => holds.map((hold) => ({ ...hold, signal: name })));
+
+const vanishAll = (world: World): End<HeldCall> => async (held) => {
   await vanish(world);
   await Promise.all(held.map(({ call }) => call));
   await connected(world.server, HOST);
 };
 
-const end = async ({ docker }: World, held: ReadonlyArray<HeldCall>, how: End): Promise<ReadonlyArray<Ended>> => {
+const end = async <H extends HeldCall>({ docker }: World, held: ReadonlyArray<H>, how: End<H>): Promise<ReadonlyArray<Ended>> => {
   const timed = held.map((one) => ({ one, times: timesOf(docker, one.target) }));
   await how(held);
   for (const one of held) one.hook.release();
@@ -197,13 +208,8 @@ const holdBeforeEachLine = async (world: World) => {
 };
 
 Then("it exits on SIGHUP, SIGINT and SIGTERM, and when it cannot print a line of output, as after the Connection vanished", async (world: World) => {
-  const held = await holdPuts(world, SIGNALS.flatMap(() => eachHold(["existing"], STEPS.written)));
-  const ended = await end(world, held, () => {
-    for (const [nth, name] of SIGNALS.entries()) {
-      for (const one of held.slice(nth * PUT_TOOLS.length, (nth + 1) * PUT_TOOLS.length)) signal(world.docker, one, name);
-    }
-  });
-  expectUndone(world, ended);
+  const held = await holdPuts(world, withEachSignal(eachHold(["existing"], STEPS.written)));
+  expectUndone(world, await end(world, held, signalEach(world)));
 
   const goOn = await holdBeforeEachLine(world);
   for (const one of await end(world, goOn, () => undefined)) expect(one.text, one.name).toMatch(/^Uploaded /);
@@ -242,7 +248,7 @@ const endBeforeTheWrite = async (world: World, holds: ReadonlyArray<Hold>): Prom
       expect(backupsOf(docker, one.tool, one.target)).toEqual(expect.arrayContaining(copied));
     }
   };
-  const signalled = await holdPuts(world, holds);
+  const signalled = await holdPuts(world, inTurn(holds));
   expectNotWritten(signalled);
   const ended = [...(await end(world, signalled, signalEach(world)))];
   const recorded = await holdPuts(world, eachHold(["existing"], cannotStartTheWrite));
@@ -271,7 +277,10 @@ Then(
   "on its way out it does what undoing after a timeout does: it restores the file from its backup, or removes a new file; it deletes the temporary backup; and it removes its private work folder",
   async (world: World) => {
     const { docker } = world;
-    const signalled = [...(await holdPuts(world, eachHold(KINDS, writesPart))), ...(await holdPuts(world, eachHold(KINDS, STEPS.written)))];
+    const signalled = [
+      ...(await holdPuts(world, inTurn(eachHold(KINDS, writesPart)))),
+      ...(await holdPuts(world, inTurn(eachHold(KINDS, STEPS.written)))),
+    ];
     for (const one of signalled) {
       const contents = one.at === writesPart ? "part" : one.contents;
       expect(remoteFile(docker, one.target)?.contents, `${one.tool}, ${one.kind}`).toBe(contents);
@@ -300,13 +309,16 @@ const beforeTemporaryBackupIsDeleted = step(STEPS.temporaryBackupDeleted.pattern
 Given("the script has printed its last line", async (world: World) => {
   const { docker } = await startTransfers(world, {});
   world.holdAfterTheLastLine = async () => {
-    const held = await holdPuts(world, [
-      ...eachHold(["changed before"], beforeTemporaryBackupIsDeleted),
-      ...eachHold(["existing", "new"], STEPS.lastLinePrinted),
-    ]);
+    const held = await holdPuts(
+      world,
+      inTurn([
+        ...eachHold(["changed before"], beforeTemporaryBackupIsDeleted),
+        ...eachHold(["existing", "new"], STEPS.lastLinePrinted),
+      ]),
+    );
     for (const one of held) {
       expect(remoteFile(docker, one.target)?.contents, `${one.tool}, ${one.kind}`).toBe(one.contents);
-      const kept = { existing: [OPENED], "changed before": [OPENED, temporaryName(one)], new: [] }[one.kind];
+      const kept = keptBackupsOf(one);
       expect(backupsOf(docker, one.tool, one.target), `${one.tool}, ${one.kind}`).toEqual(kept);
     }
     return held;
@@ -315,7 +327,7 @@ Given("the script has printed its last line", async (world: World) => {
 
 When("it exits", async (world: World) => {
   const ended: Ended[] = [];
-  const itself: End = () => undefined;
+  const itself: End<HeldCall> = () => undefined;
   for (const how of [itself, signalEach(world), vanishAll(world)]) ended.push(...(await end(world, await world.holdAfterTheLastLine(), how)));
   world.ended = ended;
 });
@@ -337,21 +349,20 @@ Given("the script gets SIGHUP, SIGINT or SIGTERM during the write, and undoes it
   await startTransfers(world, {});
   world.held = await holdPuts(
     world,
-    SIGNALS.flatMap(() => eachHold(KINDS, writesPart)).map((one) => ({ ...one, faults: [one.kind === "new" ? removing : restoring] })),
+    withEachSignal(eachHold(KINDS, writesPart)).map((one) => ({ ...one, faults: [one.kind === "new" ? removing : restoring] })),
   );
 });
 
 When("a second such signal comes before the undoing ends", async (world: World) => {
   const { docker, held } = world;
-  const nameOf = (nth: number) => SIGNALS[Math.floor(nth / (KINDS.length * PUT_TOOLS.length)) % SIGNALS.length] ?? "TERM";
   world.ended = await end(world, held, async () => {
-    for (const [nth, one] of held.entries()) signal(docker, one, nameOf(nth));
+    for (const one of held) signal(docker, one, one.signal);
     for (const one of held) one.hook.release();
-    for (const [nth, one] of held.entries()) {
+    for (const one of held) {
       const undoing = onlyOne(one.faulted, "steps of undoing");
       const pid = Number.parseInt(await undoing.struck(), 10);
       expect(remoteFile(docker, one.target)?.contents).toBe(one.kind === "new" ? "part" : "");
-      docker.exec(`kill -${nameOf(nth)} ${pid} ${scriptOf(docker, one)}`);
+      docker.exec(`kill -${one.signal} ${pid} ${scriptOf(docker, one)}`);
       undoing.release();
     }
   });
@@ -425,7 +436,7 @@ Then("it does not restore the file", (world: World) => {
   for (const one of leftWritten) {
     const after = remoteFile(docker, one.target);
     expect(after, `${one.tool}, ${one.kind}`).toEqual(written({ ...one, after }));
-    const kept = { existing: [OPENED], "changed before": [OPENED, temporaryName(one)], new: [] }[one.kind];
+    const kept = keptBackupsOf(one);
     expect(backupsOf(docker, one.tool, one.target)).toEqual(kept);
     expect(watch.started.filter(({ args }) => isUndoOf(one.target)(args))).toEqual([]);
   }
