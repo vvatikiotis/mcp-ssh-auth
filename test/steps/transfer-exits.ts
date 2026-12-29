@@ -291,7 +291,7 @@ Given("the write of the file had not started", async (world: World) => {
   world.ended = await endBeforeTheWrite(world, BEFORE_THE_WRITE);
 });
 
-Then("the file is unchanged, and the script only deletes the temporary backup and removes its work folder", (world: World) => {
+Then("the file is unchanged, and the script only deletes the temporary backup, or a first backup that it had not finished, and removes its work folder", (world: World) => {
   expectUnchanged(world, world.ended);
 });
 

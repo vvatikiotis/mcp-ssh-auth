@@ -29,6 +29,14 @@ Feature: Transferring files
     Given a file transfer
     Then its remote path must be absolute
 
+  @id-transfer-remote-path-plain
+  Scenario: Remote paths have no `..` part and no control character
+    The path of a backup holds the remote path, so a `..` part would take the backup out of its folder.
+
+    Given a file transfer
+    When its remote path has a `..` part, or a control character such as a newline
+    Then the call fails before anything runs on the Host, with "The remote path must not have a '..' part or a control character. Give the plain path."
+
   @id-transfer-local-path-places
   Scenario: Where a local path may be
     The MCP server enforces all of this itself: it writes downloaded files from its own process, which the harness's protections (see `features/harness-setup.feature`) do not cover.
@@ -283,7 +291,7 @@ Feature: Transferring files
   Scenario: The script exits before the write started
     Given the script exits before it has printed its last line, the SHA-256 of the written file
     And the write of the file had not started
-    Then the file is unchanged, and the script only deletes the temporary backup and removes its work folder
+    Then the file is unchanged, and the script only deletes the temporary backup, or a first backup that it had not finished, and removes its work folder
 
   @id-transfer-script-exit-after-last-line
   Scenario: The script exits after its last line
@@ -440,7 +448,7 @@ Feature: Transferring files
       """
     And the error never repeats the line the Host printed
     And the MCP server still removes the call's own upload folder, and the sentence of `id-transfer-upload-folder-not-removed` follows on its own line when that removal did not work
-    And when a line in the Login user's `~/.bashrc` prints `upload /etc`, for example-host-2:/srv/app.conf, the error is:
+    And when a program that the Login user's `~/.bashrc` starts in the background prints `upload /etc` last, for example-host-2:/srv/app.conf, the error is:
       """
       ssh_put_sudo to example-host-2:/srv/app.conf failed: The upload step named a folder other than this call's ssh-secrets-mcp-up-<id>, so something in the Login user's shell files on 'example-host-2' may print lines of its own. sudo did not run; /srv/app.conf was not changed. The Operator checks the Login user's shell files on 'example-host-2' (Operator-Guide.md, "Sudo password exposed", step 1).
       """

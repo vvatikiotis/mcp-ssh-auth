@@ -11,13 +11,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { CallToolResultSchema, ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Effect } from "effect";
-import { Given, Then } from "quickpickle";
+import { Given, Then, When } from "quickpickle";
 import { expect } from "vitest";
 import { type Fixture, onLocal, textOf } from "../fixture.ts";
 import { MAIN, onMachine } from "../main-process.ts";
 import { HOST, takeCommands } from "./connect-hosts.ts";
 import { accountOf } from "./control-sockets.ts";
-import { exists, startServer } from "./example-hosts.ts";
+import { exists, startServer, type Tried } from "./example-hosts.ts";
 import { localSshd } from "./servers.ts";
 import { notOpen } from "./tool-calls.ts";
 import {
@@ -40,6 +40,7 @@ import { startTransfers as startFileTransfers, type TransferWorld as FilesWorld 
 interface World extends TransferWorld {
   directoryErrors: ReadonlyArray<string>;
   linkErrors: ReadonlyArray<string>;
+  refused: ReadonlyArray<Tried>;
 }
 
 const TAR_HINT = "File transfers copy single files only: pack a folder into an archive with ssh_run and tar";
@@ -197,6 +198,42 @@ Then("its remote path must be absolute", async (world: World) => {
   expect(takeCommands(docker), "commands on the Host").toEqual([]);
   expect(await readLocal(join(server.f.workDir, "local"))).toBe("local\n");
   await expectEachWorks(world, (tool) => `works-${tool}`);
+});
+
+const NOT_PLAIN = [
+  "/../../../tmp/cfg",
+  "/srv/../etc/app.conf",
+  "/srv/..",
+  "/srv/a\nb",
+  "/srv/a\u0000b",
+  "/srv/a\tb",
+  "/srv/a\u007fb",
+  "/srv/a\u009bb",
+];
+
+When("its remote path has a `..` part, or a control character such as a newline", async (world: World) => {
+  const { docker, server, watch } = world;
+  await writeLocal(join(server.f.workDir, "local"), "local\n");
+  const before = watch.count();
+  const refused: Tried[] = [];
+  for (const tool of TOOLS) {
+    for (const path of NOT_PLAIN) refused.push({ name: `${tool}, ${JSON.stringify(path)}`, result: await transfer(server.f, tool, "local", path) });
+  }
+  world.refused = refused;
+  expect(watch.count(), "programs started").toBe(before);
+  expect(takeCommands(docker), "commands on the Host").toEqual([]);
+});
+
+Then(/^the call fails before anything runs on the Host, with "(The remote path must not have [^"]+)"$/, async (world: World, text: string) => {
+  const { docker, refused, server } = world;
+  expect(refused).toHaveLength(TOOLS.length * NOT_PLAIN.length);
+  for (const { name, result } of refused) expectRefused(result, name, text);
+  expect(await readLocal(join(server.f.workDir, "local"))).toBe("local\n");
+  for (const tool of PUT_TOOLS) {
+    const target = `${folderOf(tool)}/..a..b...conf`;
+    worked(await transfer(server.f, tool, "local", target), `${tool}, dots in a name`);
+    expect(remoteFile(docker, target)?.contents, tool).toBe("local\n");
+  }
 });
 
 const startAroundEveryPlace = (world: World) =>

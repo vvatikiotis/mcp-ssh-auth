@@ -454,9 +454,15 @@ exec cat -- "$f"
 `;
 
 const checkRemotePath = (path: string) =>
-  path.startsWith("/")
-    ? Effect.void
-    : Effect.fail(new ToolError({ message: `The remote path '${path}' must be absolute.`, cause: undefined }));
+  Effect.gen(function* () {
+    if (!path.startsWith("/")) return yield* new ToolError({ message: `The remote path '${path}' must be absolute.`, cause: undefined });
+    if (path.split("/").includes("..") || /\p{Cc}/u.test(path)) {
+      return yield* new ToolError({
+        message: "The remote path must not have a '..' part or a control character. Give the plain path.",
+        cause: undefined,
+      });
+    }
+  });
 
 /** `ssh_put_sudo`'s `owner`: `user` or `user:group`, as names or numbers. */
 const checkOwner = (owner: string | undefined) =>

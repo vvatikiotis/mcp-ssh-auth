@@ -248,7 +248,7 @@ Then(
 );
 
 Then(
-  "when a line in the Login user's `~\\/.bashrc` prints `upload \\/etc`, for example-host-2:\\/srv\\/app.conf, the error is:",
+  "when a program that the Login user's `~\\/.bashrc` starts in the background prints `upload \\/etc` last, for example-host-2:\\/srv\\/app.conf, the error is:",
   async (world: World, text: DocString) => {
     const { docker } = world;
     const printing = hook(docker, printsLast("upload /etc"), APP_CONF);
@@ -300,6 +300,7 @@ const DD = "/usr/bin/dd.real";
 const CUT_OFF = `${DD}: error writing 'standard output': Broken pipe\n`;
 
 const ROOTS = `${folderOf("ssh_put_sudo")}/secret`;
+const OF_GROUP_ROOT = `${folderOf("ssh_put")}/of-group-root`;
 const LOGIN_USERS = `${folderOf("ssh_put")}/own`;
 
 const expectRefusedToRead = async (world: World, change: Step, name: string) => {
@@ -327,6 +328,8 @@ Then(
     docker.exec(`printf '%s\\n' '${nextContents(world)}' > ${ROOTS} && chmod 0600 ${ROOTS}`);
     await expectRefusedToRead(world, linksTo(ROOTS), "a file of root with the uploaded contents");
     await expectRefusedToRead(world, linksTo("/etc/shadow"), "/etc/shadow");
+    docker.exec(`printf '%s\\n' '${nextContents(world)}' > ${OF_GROUP_ROOT} && chmod 0640 ${OF_GROUP_ROOT}`);
+    await expectRefusedToRead(world, linksTo(OF_GROUP_ROOT), "a file that group root can read");
   },
 );
 
