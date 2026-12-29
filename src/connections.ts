@@ -638,7 +638,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     });
 
   /**
-   * The Login user's user id, from `id -u` on the new master. Its last line of output counts, so a shell
+   * The Login user's user id, from `id -u` on the new master. Its last line of stdout counts, so a shell
    * start-up file that prints something does not hide it. Fails if `id -u` fails or prints no number, giving only
    * its exit status, or why ssh did not start: what it printed comes from the Host, and is never returned.
    */
@@ -646,7 +646,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
     Effect.gen(function* () {
       const result = yield* runRemote(handle, "id -u", { env: sshEnv(options.ssh.env), timeoutMs, kill: stop, warn: options.warn });
       if (stop.aborted) return yield* stoppedError(host);
-      const last = result.out.trimEnd().split("\n").at(-1)?.trim() ?? "";
+      const last = result.stdoutTail.trimEnd().split("\n").at(-1)?.trim() ?? "";
       if (result.code === 0 && !result.timedOut && /^\d+$/.test(last)) return Number(last);
       const why = result.timedOut
         ? `it timed out (the ${CONNECT_CAP_S} s limit of ssh_connect ran out)`

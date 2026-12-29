@@ -117,7 +117,8 @@ const optionAfter = (args: ReadonlyArray<string>, name: string) => args[args.ind
 
 const linesOf = ({ stderr }: Started) => stderr().split(/\r?\n/).filter(Boolean).join("\n");
 
-const isControl = (args: ReadonlyArray<string>, command?: string) =>
+/** Whether these are the arguments of an `ssh -O`, or of an `ssh -O <command>`. */
+export const isControl = (args: ReadonlyArray<string>, command?: string) =>
   args.includes("-O") && (command === undefined || optionAfter(args, "-O") === command);
 
 /** The control socket that the arguments of an ssh name. */

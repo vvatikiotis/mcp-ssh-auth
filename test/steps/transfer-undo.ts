@@ -29,6 +29,7 @@ import {
   type Kind,
   leftOnTheHost,
   LIMIT_S,
+  NEVER_ABORTED,
   OPENED,
   preparePut,
   PUT_TOOLS,
@@ -45,6 +46,7 @@ import {
   stopPuts,
   type StoppedPut,
   type TransferWorld,
+  type WhileHeld,
   workFolderOf,
 } from "./transfer-calls.ts";
 
@@ -57,7 +59,8 @@ export interface UndoWorld extends TransferWorld {
   observed: ReadonlyArray<Observed>;
 }
 
-const KINDS: ReadonlyArray<Kind> = ["existing", "changed before", "new"];
+/** Every kind of upload. */
+export const KINDS: ReadonlyArray<Kind> = ["existing", "changed before", "new"];
 
 /** The options of an MCP server whose transfers time out while a scenario waits. */
 export const LIMIT = { transferTimeoutMs: LIMIT_S * 1000 };
@@ -65,13 +68,19 @@ export const LIMIT = { transferTimeoutMs: LIMIT_S * 1000 };
 /** The name of the folder of the call's temporary backup. */
 export const temporaryName = ({ id }: Pick<HeldPut, "id">) => `${OPENED}-temporary-${id}`;
 
-const backupOf = ({ tool, kind, target, id }: Pick<HeldPut, "tool" | "kind" | "target" | "id">) =>
+/** The names of the folders that hold this file's backups after a write that was not undone. */
+export const keptBackupsOf = ({ kind, id }: Pick<HeldPut, "kind" | "id">) =>
+  ({ existing: [OPENED], "changed before": [OPENED, temporaryName({ id })], new: [] })[kind];
+
+/** The backup from which a write of this file is undone. */
+export const backupOf = ({ tool, kind, target, id }: Pick<HeldPut, "tool" | "kind" | "target" | "id">) =>
   `${BACKUPS[tool]}/${kind === "changed before" ? temporaryName({ id }) : OPENED}${target}`;
 
-const NEW_OWNERS = { ssh_put: "example-user:example-user", ssh_put_sudo: "root:root" };
+/** The owner and group that each tool gives a new file. */
+export const NEW_OWNERS = { ssh_put: "example-user:example-user", ssh_put_sudo: "root:root" };
 
 /** The file as the script wrote it. */
-export const written = ({ tool, before, after, contents }: StoppedPut): RemoteFile =>
+export const written = ({ tool, before, after, contents }: Pick<StoppedPut, "tool" | "before" | "after" | "contents">): RemoteFile =>
   before === undefined
     ? { type: "regular file", owner: NEW_OWNERS[tool], mode: "644", inode: String(after?.inode), contents }
     : { ...before, contents };
@@ -88,7 +97,8 @@ const firstBackup = ({ kind }: Pick<HeldPut, "kind">) => (kind === "new" ? [] : 
 /** What `preparePut` first writes to this file. */
 export const oldContents = ({ target }: Pick<HeldPut, "target">) => `old ${target.slice(target.lastIndexOf("/") + 1)}\n`;
 
-const expectFirstBackup = ({ docker }: UndoWorld, one: StoppedPut) => {
+/** The only backup of the file on the Host is the one from before this Connection first changed it. */
+export const expectFirstBackup = ({ docker }: Pick<UndoWorld, "docker">, one: Pick<StoppedPut, "tool" | "kind" | "target" | "id" | "name">) => {
   expect(backupsOf(docker, one.tool, one.target), one.name).toEqual(firstBackup(one));
   expect(remoteFile(docker, `${BACKUPS[one.tool]}/${temporaryName(one)}`), `${one.name}: its temporary folder`).toBeUndefined();
   if (one.kind === "new") return;
@@ -108,7 +118,8 @@ const expectUntouched = ({ stopped, untouched }: UndoWorld) => {
   for (const one of stopped) expect(one.after, one.name).toEqual(untouched(one));
 };
 
-const failsToWrite = step((path) => `cat -- /tmp/ssh-secrets-mcp-put-*/data * >${path} by *`, 'printf part; struck; exit 1');
+/** Writing the file fails halfway. */
+export const failsToWrite = step(STEPS.writing.pattern, "printf part; struck; exit 1");
 
 const expectAsOnAFailedWrite = async (world: UndoWorld) => {
   const { docker } = world;
@@ -116,7 +127,7 @@ const expectAsOnAFailedWrite = async (world: UndoWorld) => {
     for (const kind of KINDS) {
       const { target, before, contents } = await preparePut(world, { tool, kind });
       const failing = hook(docker, failsToWrite, target);
-      const result = await put(world, tool, target, contents, new AbortController().signal);
+      const result = await put(world, tool, target, contents, NEVER_ABORTED);
       await failing.struck();
       expect(textOf(result), kind).toMatch(kind === "new" ? /; removed the new file\.$/ : /; restored the old file from the /);
       expect(remoteFile(docker, target), `${tool}, ${kind}: a failed write`).toEqual(before);
@@ -145,12 +156,12 @@ const expectUndone = async (world: UndoWorld) => {
   await expectNothingLeft(world.docker);
 };
 
-const stopEachWay = async (world: UndoWorld, kinds: ReadonlyArray<Kind>, at: Step, whileHeld: (put: HeldPut) => Promise<void> | void) => {
+const stopEachWay = async (world: UndoWorld, kinds: ReadonlyArray<Kind>, at: Step, whileHeld: WhileHeld) => {
   const aborted = await stopPuts(world, eachStop("abort", kinds, at, []), whileHeld);
   return [...aborted, ...(await stopPuts(world, eachStop("timeout", kinds, at, []), whileHeld))];
 };
 
-const stopInTwo = async (world: UndoWorld, stops: ReadonlyArray<Stop>, whileHeld: (put: HeldPut) => Promise<void> | void) => {
+const stopInTwo = async (world: UndoWorld, stops: ReadonlyArray<Stop>, whileHeld: WhileHeld) => {
   const half = Math.ceil(stops.length / 2);
   return [...(await stopPuts(world, stops.slice(0, half), whileHeld)), ...(await stopPuts(world, stops.slice(half), whileHeld))];
 };
@@ -260,6 +271,8 @@ When("undoing finds the recorded backup gone, and the script had not printed its
 Then("the file is not touched", async (world: UndoWorld) => {
   world.untouched = written;
   expectUntouched(world);
+  expect(world.server.f.warnings).toEqual([]);
+  for (const { name, error } of world.stopped) expect(error ?? "", name).not.toContain("Undoing the write failed");
   await expectNothingLeft(world.docker);
 });
 
@@ -454,7 +467,7 @@ Then(
     const spared: { readonly name: string; readonly pid: number }[] = [];
     const ownGroup = step(STEPS.written.pattern, STEPS.written.action);
     const otherGroup = step(STEPS.written.pattern, STEPS.written.action);
-    const giveOutAgain = (held: HeldPut) => {
+    const giveOutAgain = (held: HeldPut & Stop) => {
       const leader = held.at === ownGroup ? groupOf(docker, held.pid) : startBystander(docker, held.tool);
       expect(groupOf(docker, leader), "it leads its group").toBe(leader);
       for (const { pid, args } of processesIn(docker, leader)) if (args !== "sleep 0.05") spared.push({ name: `${held.tool}, ${held.how}: ${args}`, pid });

@@ -47,7 +47,8 @@ interface Leak extends Tried {
   readonly mastersEnded: number;
 }
 
-interface World extends ProgramsWorld {
+/** The world of the scenarios of `features/sudo.feature`. */
+export interface SudoWorld extends ProgramsWorld {
   programsRun: FakePrograms["runs"];
   programsFolder: string;
   server: Server;
@@ -70,13 +71,13 @@ const STOLEN = "/var/tmp/sst-stolen";
 const SLOW = "/run/sst-slow";
 const REMOVALS = "/var/tmp/sst-removals";
 
-const cleanUpHost = (world: World, docker: DockerSshd) => {
+const cleanUpHost = (world: SudoWorld, docker: DockerSshd) => {
   world.context.onTestFinished(() => {
     docker.exec(`rm -rf ${SUDO_MARKER} /var/tmp/sst-* /tmp/ssh-secrets-mcp-*`);
   });
 };
 
-const start = async (world: World, options: ServerOptions): Promise<Server> => {
+const start = async (world: SudoWorld, options: ServerOptions): Promise<Server> => {
   const { server, programs } = await startWithOwnPrograms(world, options);
   world.programsRun = programs.runs;
   world.programsFolder = programs.dir;
@@ -99,7 +100,7 @@ export const addToShellFile = (world: ScenarioWorld, docker: DockerSshd, firstLi
   replaceShellFile(docker, firstLines);
 };
 
-const recordCommands = (world: World, docker: DockerSshd) => {
+const recordCommands = (world: SudoWorld, docker: DockerSshd) => {
   docker.exec(`install -d -o example-user ${COMMANDS}`);
   addToShellFile(
     world,
@@ -116,7 +117,7 @@ const recordedCommands = (docker: DockerSshd) =>
 
 const throughSudo = (command: string) => command.includes("/usr/bin/sudo");
 
-Given("`ssh_run_sudo` runs a command", async (world: World) => {
+Given("`ssh_run_sudo` runs a command", async (world: SudoWorld) => {
   await start(world, {});
 });
 
@@ -215,7 +216,7 @@ const expectSignal = async ({ f, docker }: Server) => {
   }
 };
 
-const expectLongTimeouts = async (world: World, { f, docker }: Server) => {
+const expectLongTimeouts = async (world: SudoWorld, { f, docker }: Server) => {
   const begun = (n: number) => `/var/tmp/sst-long-${n}`;
   const calls = TOOLS.flatMap((tool) => [
     { tool, args: {}, seconds: 60 },
@@ -274,7 +275,7 @@ const TRIED = [
   "id-run-output-limit-below-zero",
 ];
 
-Then(/^its result, timeout and output limits are as for `ssh_run`: (.*)$/, async (world: World, scenarios: string) => {
+Then(/^its result, timeout and output limits are as for `ssh_run`: (.*)$/, async (world: SudoWorld, scenarios: string) => {
   expect(scenarios.match(/id-[a-z0-9-]+/g)).toEqual(TRIED);
   const { server } = world;
   world.readsBefore = await readsSoFar(world);
@@ -287,9 +288,9 @@ Then(/^its result, timeout and output limits are as for `ssh_run`: (.*)$/, async
   expectNothingKept(new TailBuffer(-1));
 });
 
-const readsSoFar = async (world: World) => (await world.programsRun()).length;
+const readsSoFar = async (world: SudoWorld) => (await world.programsRun()).length;
 
-const nothingChanged = async (world: World) => {
+const nothingChanged = async (world: SudoWorld) => {
   const { server } = world;
   nothingRanWithSudo(server);
   expect(recordedCommands(server.docker), "commands sent to the Host").toEqual([]);
@@ -297,14 +298,14 @@ const nothingChanged = async (world: World) => {
   expect(await readsSoFar(world), "reads of the entry").toBe(world.readsBefore);
 };
 
-Given("the Host's Allowlist entry has `sudo: false`", async (world: World) => {
+Given("the Host's Allowlist entry has `sudo: false`", async (world: SudoWorld) => {
   const server = await start(world, { sudoOnExampleHost2: false });
   recordCommands(world, server.docker);
   world.readsBefore = await readsSoFar(world);
   world.tried = await trySudoTools(server);
 });
 
-Then(/^`ssh_run_sudo` \(and the `_sudo` transfer tools\) fail without running$/, async (world: World) => {
+Then(/^`ssh_run_sudo` \(and the `_sudo` transfer tools\) fail without running$/, async (world: SudoWorld) => {
   expect(world.tried).toHaveLength(3);
   for (const { name, result } of world.tried) expect(result.isError, name).toBe(true);
   expectText(
@@ -314,7 +315,7 @@ Then(/^`ssh_run_sudo` \(and the `_sudo` transfer tools\) fail without running$/,
   await nothingChanged(world);
 });
 
-const trySudoAfterStoreChange = async (world: World, change: (store: string) => Promise<void>) => {
+const trySudoAfterStoreChange = async (world: SudoWorld, change: (store: string) => Promise<void>) => {
   const { server, programs } = await startWithOwnPrograms(world, {});
   world.programsRun = programs.runs;
   cleanUpHost(world, server.docker);
@@ -328,26 +329,26 @@ const trySudoAfterStoreChange = async (world: World, change: (store: string) => 
   world.tried = tried.filter(({ name }) => name !== "ssh_connect");
 };
 
-Given("no `pass` entry for the Login user", (world: World) =>
+Given("no `pass` entry for the Login user", (world: SudoWorld) =>
   trySudoAfterStoreChange(world, (store) => onLocal((fs) => fs.remove(join(store, `${LOGIN_ENTRY}.gpg`)))),
 );
 
-Then("the sudo tools fail without running", async (world: World) => {
+Then("the sudo tools fail without running", async (world: SudoWorld) => {
   expect(world.tried).toHaveLength(3);
   for (const tried of world.tried) expectFailure(tried, `sudo is unavailable on '${HOST}': no pass entry`);
   await nothingChanged(world);
 });
 
-Then("on example-host-2, Login user example-user, the error is:", (world: World, error: { toString: () => string }) => {
+Then("on example-host-2, Login user example-user, the error is:", (world: SudoWorld, error: { toString: () => string }) => {
   expectText(world.tried, error.toString().replace("/Users/example-user/.password-store", world.store));
 });
 
-Given(/^the `pass` store cannot be read \(see `id-credentials-store-unreadable`\)$/, (world: World) => {
+Given(/^the `pass` store cannot be read \(see `id-credentials-store-unreadable`\)$/, (world: SudoWorld) => {
   world.context.skip(runsAsRoot, "root can read every folder");
   world.makeStoreUnreadable = (store) => onLocal((fs) => fs.chmod(store, 0o000));
 });
 
-Then("the sudo tools fail, naming the `pass` store and the error code, without running", async (world: World) => {
+Then("the sudo tools fail, naming the `pass` store and the error code, without running", async (world: SudoWorld) => {
   await trySudoAfterStoreChange(world, world.makeStoreUnreadable);
   expect(world.tried).toHaveLength(3);
   for (const tried of world.tried) {
@@ -357,11 +358,11 @@ Then("the sudo tools fail, naming the `pass` store and the error code, without r
   await nothingChanged(world);
 });
 
-Then("they never fail with the error of `id-sudo-no-entry`", (world: World) => {
+Then("they never fail with the error of `id-sudo-no-entry`", (world: SudoWorld) => {
   for (const { name, result } of world.tried) expect(textOf(result), name).not.toMatch(/sudo is unavailable|no pass entry/);
 });
 
-Given("a sudo tool runs a command on the Host", async (world: World) => {
+Given("a sudo tool runs a command on the Host", async (world: SudoWorld) => {
   const server = await start(world, {});
   const { f, docker } = server;
   recordCommands(world, docker);
@@ -374,7 +375,7 @@ Given("a sudo tool runs a command on the Host", async (world: World) => {
   world.shellFilesGot = stolenInput(docker);
 });
 
-Then(/^the command runs as `(.*)<command>'`, with the password on stdin$/, (world: World, before: string) => {
+Then(/^the command runs as `(.*)<command>'`, with the password on stdin$/, (world: SudoWorld, before: string) => {
   const [run, get] = world.tried;
   expect(run && textOf(run.result)).toBe("0\n[exit 0]");
   expect(get?.result.isError ?? false, get && textOf(get.result)).toBe(false);
@@ -385,7 +386,7 @@ Then(/^the command runs as `(.*)<command>'`, with the password on stdin$/, (worl
   expect(world.shellFilesGot).toBe("");
 });
 
-Then("the command itself cannot read the password, also under `NOPASSWD`", async ({ server }: World) => {
+Then("the command itself cannot read the password, also under `NOPASSWD`", async ({ server }: SudoWorld) => {
   const { f, docker } = server;
   const readStdin = { host: HOST, command: 'id -u; cat; read x; echo "got=$x"' };
   expect(textOf(await f.callTool("ssh_run_sudo", readStdin))).toBe("0\ngot=\n[exit 0]");
@@ -411,7 +412,7 @@ export const wrapPrograms = (world: ScenarioWorld, docker: DockerSshd, lines: Re
   docker.exec(Object.entries(lines).map(wrap).join(" && "));
 };
 
-const slowAndRecord = (world: World, docker: DockerSshd) => {
+const slowAndRecord = (world: SudoWorld, docker: DockerSshd) => {
   docker.exec(`install -m 0666 /dev/null ${REMOVALS}`);
   world.context.onTestFinished(() => {
     docker.exec(`rm -f ${SLOW} ${REMOVALS}`);
@@ -434,11 +435,12 @@ const untilWritten = (docker: DockerSshd) =>
 
 const byTheWriteStep = (removal: string) => removal.includes("s=$?");
 
-Given("the write step of `ssh_put_sudo`", async (world: World) => {
+/** The write step of an upload on a Host that records each command and each removal of an upload folder. */
+export const givenRecordedWriteStep = async (world: SudoWorld) => {
   const { docker } = await start(world, { transferTimeoutMs: 8_000 });
   recordCommands(world, docker);
   slowAndRecord(world, docker);
-});
+};
 
 const unquoted = (word: string) => {
   const text = word.slice(1, -1).replaceAll("'\\''", "'");
@@ -452,7 +454,7 @@ const writeStepOf = (commands: ReadonlyArray<string>) => onlyOne(commands.filter
 
 Then(
   /^it runs the command of `id-sudo-command`, without its leading `exec`, inside `(exec \/bin\/sh -c )'<that command>(.*)<id>(.*)'`$/,
-  async (world: World, outer: string, middle: string, end: string) => {
+  async (world: SudoWorld, outer: string, middle: string, end: string) => {
     const { f, docker } = world.server;
     const result = await putNewFile(f);
     expect(result.isError ?? false, textOf(result)).toBe(false);
@@ -477,7 +479,7 @@ const killMasters = async (f: Fixture) => {
 
 Then(
   /^when sudo ends, also after the Connection vanished, the Login user's `\/bin\/sh` removes the upload folder of that call, and exits with sudo's exit status .*$/,
-  async (world: World) => {
+  async (world: SudoWorld) => {
     const { f, docker } = world.server;
     expect(world.removals.filter(byTheWriteStep)).toHaveLength(1);
 
@@ -502,13 +504,13 @@ Then(
 
 Then(
   "the outer `exec` and the absolute paths stay, so the Login user's shell files still do not get the password",
-  (world: World) => {
+  (world: SudoWorld) => {
     expect(writeStepOf(world.commands)).toMatch(/^exec \/bin\/sh -c '\/usr\/bin\/env -i PATH=\/usr\/bin:\/bin \/usr\/bin\/sudo /);
     expect(world.shellFilesGot).toBe("");
   },
 );
 
-When("it times out or is aborted", async (world: World) => {
+When("it times out or is aborted", async (world: SudoWorld) => {
   const { f, docker } = world.server;
   docker.exec(`echo 20 > ${SLOW}`);
   const late = await putNewFile(f);
@@ -525,12 +527,12 @@ When("it times out or is aborted", async (world: World) => {
   world.removals = removalsSoFar(docker);
 });
 
-Then("undoing stops that `\\/bin\\/sh` too, so it does not remove the folder", (world: World) => {
+Then("undoing stops that `\\/bin\\/sh` too, so it does not remove the folder", (world: SudoWorld) => {
   expect(world.removals.filter(byTheWriteStep)).toEqual([]);
   expect(world.server.docker.exec("pgrep -u example-user -f 's=[$][?]' || true"), "the write step still runs").toBe("");
 });
 
-Then("the MCP server still removes it after both steps", (world: World) => {
+Then("the MCP server still removes it after both steps", (world: SudoWorld) => {
   expect(world.removals).toHaveLength(2);
 });
 
@@ -563,7 +565,7 @@ const leakOf = async ({ f }: Server, name: string, call: () => Promise<Tried["re
   return { name, result, mastersEnded, nextSshRun: textOf(await f.callTool("ssh_run", { host: HOST, command: "echo open" })) };
 };
 
-const leakFrom = async (world: World, tools: ReadonlyArray<Leaking>, then: string, stream: Stream = "stderr"): Promise<Leak[]> => {
+const leakFrom = async (world: SudoWorld, tools: ReadonlyArray<Leaking>, then: string, stream: Stream = "stderr"): Promise<Leak[]> => {
   const { f, docker } = world.server;
   const leaks: Leak[] = [];
   for (const tool of tools) {
@@ -575,7 +577,7 @@ const leakFrom = async (world: World, tools: ReadonlyArray<Leaking>, then: strin
   return leaks;
 };
 
-const startLeaking = async (world: World, options: ServerOptions) => {
+const startLeaking = async (world: SudoWorld, options: ServerOptions) => {
   const server = await start(world, options);
   world.notifications = [];
   server.f.client.fallbackNotificationHandler = (notification) => {
@@ -590,7 +592,7 @@ const SUDO_OUTPUTS: ReadonlyArray<Leaking> = ["ssh_run_sudo", "the write step of
 
 Given(
   "the output of `ssh_run_sudo`, the output of the write step of `ssh_put_sudo`, or sudo's error output in `ssh_get_sudo` contains the sudo password used in that call",
-  async (world: World) => {
+  async (world: SudoWorld) => {
     const { f, docker } = await startLeaking(world, {});
     const command = `echo 'printed-with-it: ${CREDENTIAL}'`;
     const printed = await leakOf(world.server, "ssh_run_sudo prints it", () => f.callTool("ssh_run_sudo", { host: HOST, command }));
@@ -615,7 +617,7 @@ const expectClosed = ({ name, nextSshRun, mastersEnded }: Leak) => {
   expect(nextSshRun, name).toMatch(/^No Connection to 'example-host-2' is open\./);
 };
 
-const expectAlertOnlyInResult = ({ notifications, server }: World) => {
+const expectAlertOnlyInResult = ({ notifications, server }: SudoWorld) => {
   expect(notifications).toEqual([]);
   expect(server.f.warnings).toEqual([]);
 };
@@ -624,51 +626,51 @@ const expectMarker = ({ name, result }: Leak) => {
   expect(textOf(result), name).toMatch(/^SUDO PASSWORD EXPOSED: /);
 };
 
-Then(/^the output is withheld \(see `features\/withheld.feature`\)$/, (world: World) => {
+Then(/^the output is withheld \(see `features\/withheld.feature`\)$/, (world: SudoWorld) => {
   expect(world.leaks).toHaveLength(5);
   for (const leak of world.leaks) expectNothingShown(leak);
 });
 
-Then("the Connection is closed", (world: World) => {
+Then("the Connection is closed", (world: SudoWorld) => {
   for (const leak of world.leaks) expectClosed(leak);
 });
 
 Then(
   "the error starts with a marker in capitals, so the Operator, who has just approved the call, sees it in the tool result",
-  (world: World) => {
+  (world: SudoWorld) => {
     for (const leak of world.leaks) expectMarker(leak);
   },
 );
 
 Then(
   "the MCP server alerts the Operator only there: no notification from the harness, no system notification",
-  (world: World) => {
+  (world: SudoWorld) => {
     expectAlertOnlyInResult(world);
   },
 );
 
-Then("on example-host-2 the error is:", (world: World, error: { toString: () => string }) => {
+Then("on example-host-2 the error is:", (world: SudoWorld, error: { toString: () => string }) => {
   expectText(world.leaks, error.toString());
 });
 
-Given("the output of the upload step of `ssh_put_sudo` contains the sudo password of that call", async (world: World) => {
+Given("the output of the upload step of `ssh_put_sudo` contains the sudo password of that call", async (world: SudoWorld) => {
   await startLeaking(world, {});
   world.leaks = await leakFrom(world, ["the upload step of ssh_put_sudo"], ":");
 });
 
-Then(/^the output is withheld \(see `features\/withheld.feature`\), and the Connection is closed$/, (world: World) => {
+Then(/^the output is withheld \(see `features\/withheld.feature`\), and the Connection is closed$/, (world: SudoWorld) => {
   const leak = onlyOne(world.leaks, "leaks");
   expectNothingShown(leak);
   expectClosed(leak);
 });
 
-Then("the write step does not run", ({ server }: World) => {
+Then("the write step does not run", ({ server }: SudoWorld) => {
   nothingRanWithSudo(server);
 });
 
 Given(
   "the output of `ssh_run_sudo`, the output of `ssh_put_sudo`, or sudo's error output in `ssh_get_sudo` contains the sudo password used in that call",
-  async (world: World) => {
+  async (world: SudoWorld) => {
     let failNow = () => false;
     const fileSystem = failingFileSystem((method, path) =>
       method === "access" && basename(path).startsWith("ctl-") && world.socketUnchecked && failNow() ? "EACCES" : undefined,
@@ -679,14 +681,14 @@ Given(
   },
 );
 
-const entryWasRead = (world: World) => {
+const entryWasRead = (world: SudoWorld) => {
   const marker = join(world.programsFolder, "runs", String(world.readsBefore + 1), "recorded");
   return spawnSync("test", ["-e", marker]).status === 0;
 };
 
 const ALL_OUTPUTS: ReadonlyArray<Leaking> = [...SUDO_OUTPUTS, "the upload step of ssh_put_sudo"];
 
-Given("ssh exits with any exit status", async (world: World) => {
+Given("ssh exits with any exit status", async (world: SudoWorld) => {
   world.leaks = [
     ...(await leakFrom(world, ALL_OUTPUTS, "exit 0")),
     ...(await leakFrom(world, ALL_OUTPUTS, "exit 3")),
@@ -694,7 +696,7 @@ Given("ssh exits with any exit status", async (world: World) => {
   ];
 });
 
-Given("the control socket of the Connection cannot be checked", async (world: World) => {
+Given("the control socket of the Connection cannot be checked", async (world: SudoWorld) => {
   const leaks: Leak[] = [];
   for (const then of [":", "exit 255"]) {
     for (const tool of ALL_OUTPUTS) {
@@ -710,7 +712,7 @@ Given("the control socket of the Connection cannot be checked", async (world: Wo
   expect(unchecked, "checks of the control socket that failed").toHaveLength(leaks.length);
 });
 
-Then("the error starts with the marker, and the Connection is closed", (world: World) => {
+Then("the error starts with the marker, and the Connection is closed", (world: SudoWorld) => {
   expect(world.leaks.length).toBeGreaterThanOrEqual(ALL_OUTPUTS.length);
   for (const leak of world.leaks) {
     expectNothingShown(leak);
@@ -721,7 +723,7 @@ Then("the error starts with the marker, and the Connection is closed", (world: W
 
 const SECRET_FILE = "/etc/app/secret.conf";
 
-const downloadSecretFile = async (world: World) => {
+const downloadSecretFile = async (world: SudoWorld) => {
   const { f, docker } = world.server;
   docker.exec(`mkdir -p /etc/app && echo 'password=${CREDENTIAL}' > ${SECRET_FILE}`);
   world.context.onTestFinished(() => {
@@ -740,26 +742,26 @@ const expectLocalFilesUnchanged = async ({ f }: Server) => {
 
 Given(
   "the file `ssh_get_sudo` downloads contains the sudo password used in that call, and sudo's error output does not",
-  async (world: World) => {
+  async (world: SudoWorld) => {
     await startLeaking(world, {});
     await downloadSecretFile(world);
   },
 );
 
-Then("nothing is written locally, the Connection stays open, and the call fails", async (world: World) => {
+Then("nothing is written locally, the Connection stays open, and the call fails", async (world: SudoWorld) => {
   const { result, nextSshRun } = onlyOne(world.leaks, "leaks");
   expect(result.isError).toBe(true);
   expect(nextSshRun).toBe("open\n[exit 0]");
   await expectLocalFilesUnchanged(world.server);
 });
 
-Then("for `example-host-2:\\/etc\\/app\\/secret.conf` the error is:", (world: World, error: { toString: () => string }) => {
+Then("for `example-host-2:\\/etc\\/app\\/secret.conf` the error is:", (world: SudoWorld, error: { toString: () => string }) => {
   expectText(world.leaks, error.toString());
 });
 
 Given(
   "the file `ssh_get_sudo` downloads and sudo's error output both contain the sudo password used in that call",
-  async (world: World) => {
+  async (world: SudoWorld) => {
     const { docker } = await startLeaking(world, {});
     replaceShellFile(docker, printsPassword(THROUGH_SUDO, ":", "stderr"));
     await downloadSecretFile(world);
@@ -771,7 +773,7 @@ const EXPOSED =
   `Output withheld, and the Connection to '${HOST}' was closed. The Operator checks the Login user's shell files on '${HOST}' ` +
   'before approving sudo there again (Operator-Guide.md, "Sudo password exposed").';
 
-Then("`id-sudo-password-exposed` applies", async (world: World) => {
+Then("`id-sudo-password-exposed` applies", async (world: SudoWorld) => {
   const leak = onlyOne(world.leaks, "leaks");
   expectNothingShown(leak);
   expectClosed(leak);

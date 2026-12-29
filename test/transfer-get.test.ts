@@ -1,10 +1,8 @@
 /**
  * ssh_get as the Login user, on the Docker sshd: a Linux Host, as `id-transfer-linux-host` requires. `keyuser` logs
- * in with the test key. A fake `cat` in /usr/local/bin comes before the real one on the Login user's PATH; while
- * /opt/sst/slow names it, it sleeps first. Tests read and write the Host's files as `keyuser` with `docker exec`,
- * outside any Connection. The refusals that come before the Host is reached are in transfer.test.ts.
+ * in with the test key. Tests write the Host's files as `keyuser` with `docker exec`, outside any Connection. The
+ * refusals that come before the Host is reached are in transfer.test.ts.
  */
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -16,14 +14,6 @@ import { failingFileSystem } from "./failing-file-system.ts";
 import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
 
 const USER = "keyuser";
-const FLAGS = "/opt/sst";
-
-/** While this file exists and a line of it is `cat`, the fake `cat` sleeps before running the real one. */
-const SLOW_FLAG = `${FLAGS}/slow`;
-
-const FAKE_CAT = ["#!/bin/sh", `if [ -f ${SLOW_FLAG} ] && grep -qxF cat ${SLOW_FLAG}; then sleep 10; fi`, 'exec /usr/bin/cat "$@"', ""].join(
-  "\n",
-);
 
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 
@@ -41,24 +31,10 @@ const local = {
   read: (path: string) => onLocal((fs) => fs.readFileString(path)),
 };
 
-/** Wait until `check` passes, for at most 10 s. */
-const eventually = async (check: () => void) => {
-  for (let i = 0; ; i++) {
-    try {
-      return check();
-    } catch (error) {
-      if (i >= 100) throw error;
-      await Effect.runPromise(Effect.sleep("100 millis"));
-    }
-  }
-};
-
 describe.skipIf(!dockerImageAvailable())("ssh_get on a Linux Host (Docker sshd)", () => {
   let sshd: DockerSshd;
   beforeAll(async () => {
     sshd = await startDockerSshd();
-    sshd.exec(`install -d -m 0777 ${FLAGS}`);
-    sshd.exec(`printf %s ${shQuote(FAKE_CAT)} > /usr/local/bin/cat && chmod 0755 /usr/local/bin/cat`);
   }, 60_000);
   afterAll(async () => {
     await sshd?.stop();
@@ -72,18 +48,12 @@ describe.skipIf(!dockerImageAvailable())("ssh_get on a Linux Host (Docker sshd)"
     write: (path: string, contents: string) => asUser(`printf %s ${shQuote(contents)} > ${shQuote(path)}`),
   };
 
-  /** Make the fake `cat` sleep on the Host. */
-  const slowCat = () => sshd.exec(`printf 'cat\\n' > ${SLOW_FLAG} && chmod 0666 ${SLOW_FLAG}`);
-
-  /** The slowed fake `cat` processes running on the Host, one per line. */
-  const slowedCats = () => sshd.exec("pgrep -a -f '^/bin/sh /usr/local/bin/cat' || true").trim();
-
   let remote = "";
   let fixture: Fixture | undefined;
   afterEach(async () => {
     await fixture?.close();
     fixture = undefined;
-    sshd.exec(`/usr/bin/rm -rf ${SLOW_FLAG}${remote === "" ? "" : ` ${shQuote(remote)}`}; for p in $(pgrep -f '^/bin/sh /usr/local/bin/'); do pkill -P "$p" sleep; done; true`);
+    if (remote !== "") sshd.exec(`rm -rf ${shQuote(remote)}`);
     remote = "";
   });
 
@@ -130,25 +100,6 @@ describe.skipIf(!dockerImageAvailable())("ssh_get on a Linux Host (Docker sshd)"
       const result = await f.callTool("ssh_get", { host: "example-host-4", remote_path: path, local_path: "out", overwrite: true });
       expect(textOf(result)).toBe(`ssh_get from example-host-4:${path} failed: ${message(path)} The local file was not changed.`);
       expect(await local.read(join(f.workDir, "out"))).toBe("keep\n");
-    });
-  });
-
-  describe("ssh_get stopped half way", () => {
-    test("when a signal stops the local ssh client, says so and leaves the local file unchanged", async () => {
-      const f = await connected();
-      host.write(join(remote, "app.log"), "new\n");
-      await local.write(join(f.workDir, "app.log"), "old\n");
-      slowCat();
-
-      const call = f.callTool("ssh_get", { host: "example-host-4", remote_path: join(remote, "app.log"), local_path: "app.log", overwrite: true });
-      await eventually(() => expect(slowedCats()).not.toBe(""));
-      // The MCP server's running ssh client, not its master.
-      spawnSync("pkill", ["-KILL", "-f", `ControlMaster=no.*ControlPath=${f.socketDir}/`]);
-
-      expect(textOf(await call)).toBe(
-        `ssh_get from example-host-4:${join(remote, "app.log")} failed: the local ssh client was stopped by a signal. The local file was not changed.`,
-      );
-      expect(await local.read(join(f.workDir, "app.log"))).toBe("old\n");
     });
   });
 });

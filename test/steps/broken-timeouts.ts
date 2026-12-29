@@ -29,6 +29,7 @@ import {
   HOLD,
   hook,
   LIMIT_S,
+  NEVER_ABORTED,
   OPENED,
   preparePut,
   put,
@@ -173,8 +174,6 @@ Given("`ssh_put`, `ssh_put_sudo`, `ssh_get` or `ssh_get_sudo` runs on a Connecti
   await start(world);
   await writeLocal(join(world.server.f.workDir, "got"), "old\n");
 });
-
-const NEVER_ABORTED = new AbortController().signal;
 
 const holdUploads = async (world: World, way: Way) => {
   const inUploadStep = await preparePut(world, { tool: "ssh_put_sudo", kind: "existing" });
