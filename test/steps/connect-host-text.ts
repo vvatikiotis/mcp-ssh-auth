@@ -222,6 +222,7 @@ Then("the output of `id -u` is never returned", async (world: World) => {
   const { address } = docker;
   const runs = [
     { name: "it succeeds", script: `${PRINTS_MARKER}; sleep 0.5; exec id.real "$@"` },
+    { name: "it succeeds, then prints on stderr", script: `id.real "$@"; sleep 0.3; echo ${MARKER} >&2` },
     { name: "it fails", script: `${PRINTS_MARKER}; exit 3` },
     { name: "it prints no number last", script: `id.real "$@"; ${PRINTS_MARKER}` },
   ];
@@ -231,7 +232,7 @@ Then("the output of `id -u` is never returned", async (world: World) => {
       const before = world.watch.started.length;
       const own = textOf(await f.callTool(tool, { host, address }));
       const uid = docker.exec(`id.real -u ${user}`).trim();
-      if (name === "it succeeds") {
+      if (name.startsWith("it succeeds")) {
         const via = host === KEY_ONLY_HOST ? "key-only" : "keys";
         expect(own, name).toBe(`Connected to '${host}' as ${user} (address ${address}; login: ${via}).`);
         await f.callTool("ssh_close", { host });

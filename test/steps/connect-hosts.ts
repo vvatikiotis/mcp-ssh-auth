@@ -219,7 +219,7 @@ const BASHRC = "/etc/bash.bashrc";
 
 const BASHRC_HOOK =
   `if [ -n "$BASH_EXECUTION_STRING" ]; then printf '%s: %s' "$LOGNAME" "$BASH_EXECUTION_STRING" > ${ON_THE_HOST}/commands/$(date +%s%N); ` +
-  `if [ "$BASH_EXECUTION_STRING" = "id -u" ]; then touch ${ON_THE_HOST}/held; while [ -e ${ON_THE_HOST}/hold ]; do sleep 0.05; done; fi; fi`;
+  `if [ "$BASH_EXECUTION_STRING" = "id -u" ]; then touch ${ON_THE_HOST}/held 2>/dev/null; while [ -e ${ON_THE_HOST}/hold ]; do sleep 0.05; done; fi; fi`;
 
 /** Record each command that the Docker sshd runs, until the scenario ends. */
 export const recordCommands = (world: ConnectWorld, docker: DockerSshd) => {

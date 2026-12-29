@@ -267,6 +267,8 @@ When("undoing finds the recorded backup gone, and the script had not printed its
 Then("the file is not touched", async (world: UndoWorld) => {
   world.untouched = written;
   expectUntouched(world);
+  expect(world.server.f.warnings).toEqual([]);
+  for (const { name, error } of world.stopped) expect(error ?? "", name).not.toContain("Undoing the write failed");
   await expectNothingLeft(world.docker);
 });
 
