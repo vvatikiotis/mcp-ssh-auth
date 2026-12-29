@@ -2,9 +2,9 @@
  * api_get with a bearer API profile. The local test sshd is the Host; a small HTTP server on its loopback is the
  * API. The MCP server gets the Credential from a fake `pass` (`pass_path`) that prints a chosen entry.
  */
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { connectExampleHost4, fakePass, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
 import { failingFileSystem } from "./failing-file-system.ts";
@@ -78,26 +78,6 @@ describe("header and basic API profiles", () => {
   const profileWith = (auth: string) =>
     `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: ${auth}\n    deny_paths: []\n`;
 
-  test("header sends the Credential in the named header, and no Authorization", async () => {
-    const { f } = await start({ api: profileWith("{ type: header, name: X-API-Key, entry: api/app }") });
-    await connect(f);
-
-    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
-    expect(textOf(result)).toBe("HTTP 200 OK\nok");
-    expect(api.seen[0]?.headers["x-api-key"]).toBe(CREDENTIAL);
-    expect(api.seen[0]?.headers.authorization).toBeUndefined();
-  });
-
-  test("basic sends Authorization: Basic with the user name and the entry's password", async () => {
-    const { f } = await start({ api: profileWith("{ type: basic, user: svc-reader, entry: api/app }"), entry: "pä55:word\n" });
-    await connect(f);
-
-    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
-    expect(textOf(result)).toBe("HTTP 200 OK\nok");
-    // base64 of the UTF-8 bytes of "svc-reader:pä55:word"
-    expect(api.seen[0]?.headers.authorization).toBe("Basic c3ZjLXJlYWRlcjpww6Q1NTp3b3Jk");
-  });
-
   test.each([
     { name: "a header profile's Credential", auth: "{ type: header, name: X-API-Key, entry: api/app }", leak: "key was pä55:word" },
     { name: "a basic profile's password", auth: "{ type: basic, user: svc-reader, entry: api/app }", leak: "password pä55:word" },
@@ -119,12 +99,6 @@ describe("header and basic API profiles", () => {
   });
 });
 
-/** The sockets in the MCP server's subfolder of the control socket folder, but for the alive socket. */
-const socketsIn = async (f: Fixture) => {
-  const entries = await f.sockets();
-  return Promise.all(entries.map(async (name) => ({ name, socket: (await stat(join(f.socketDir, name))).isSocket() })));
-};
-
 describe("an entry pass cannot read", () => {
   test("fails the call, naming the entry and the command with which the Operator sees why; nothing is sent", async () => {
     const folder = await mkdtemp(join(scratch, "failing-"));
@@ -141,78 +115,7 @@ describe("an entry pass cannot read", () => {
   });
 });
 
-describe("a Credential that cannot be sent in an HTTP header", () => {
-  const profileWith = (auth: string) =>
-    `  app:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: ${auth}\n    deny_paths: []\n`;
-
-  test.each([
-    ["bearer", "{ type: bearer, entry: api/app }", "Cred\u0001ential"],
-    ["bearer", "{ type: bearer, entry: api/app }", "Cred€ential"],
-    ["header", "{ type: header, name: X-API-Key, entry: api/app }", "Cred\u0001ential"],
-  ])("%s: a tool error naming the profile, without the Credential, and nothing is sent", async (_type, auth, credential) => {
-    const { f } = await start({ api: profileWith(auth), entry: `${credential}\n` });
-    await connect(f);
-    const result = await f.callTool("api_get", { profile: "app", path: "/x" });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      "The Credential of API profile 'app' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent. " +
-        "The Operator checks the first line of pass entry api/app.",
-    );
-    expect(api.seen).toHaveLength(0);
-  });
-
-  test("basic: the password travels base64-encoded, so any character can be sent", async () => {
-    const { f } = await start({ api: profileWith("{ type: basic, user: svc, entry: api/app }"), entry: "pass\u0001w€rd\n" });
-    await connect(f);
-    const result = await f.callTool("api_get", { profile: "app", path: "/x" });
-    expect(textOf(result)).toBe("HTTP 200 OK\nok");
-    expect(api.seen[0]?.headers.authorization).toBe(`Basic ${Buffer.from("svc:pass\u0001w€rd").toString("base64")}`);
-  });
-});
-
 describe("the forward", () => {
-  test("the first call opens it as a Unix socket in the control socket folder; later calls reuse it; it closes with the Connection", async () => {
-    const { f } = await start();
-    await connect(f);
-    const before = await socketsIn(f);
-    expect(before).toHaveLength(1); // the master's control socket
-
-    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nok");
-    const after = await socketsIn(f);
-    expect(after).toHaveLength(2);
-    expect(after.every((s) => s.socket)).toBe(true);
-
-    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/b" }))).toBe("HTTP 200 OK\nok");
-    expect(await socketsIn(f)).toEqual(after);
-
-    await f.callTool("ssh_close", { host: "example-host-4" });
-    expect(await f.sockets()).toEqual([]);
-  });
-
-  test("a forward socket that exists but cannot be checked fails the call, naming it and the code; no second forward is added and nothing is sent", async () => {
-    let failing = false;
-    const fileSystem = failingFileSystem((method, p) => (failing && method === "access" && basename(p).startsWith("fwd-") ? "EACCES" : undefined));
-    const { f, pass } = await start({ fixture: { fileSystem } });
-    await connect(f);
-    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nok");
-    const sockets = await f.sockets();
-    const forward = join(f.socketDir, sockets.find((name) => name.startsWith("fwd-")) ?? "");
-
-    failing = true;
-    const result = await f.callTool("api_get", { profile: "app", path: "/b" });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `The forward socket ${forward} on the Connection to 'example-host-4' cannot be checked: EACCES. Nothing was sent. The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${f.controlDir} ${f.socketDir}' (Operator-Guide.md, "A control socket cannot be checked").`,
-    );
-    expect(api.seen).toHaveLength(1);
-    expect(await pass.runs()).toHaveLength(1);
-    expect(await f.sockets()).toEqual(sockets);
-
-    failing = false;
-    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/b" }))).toBe("HTTP 200 OK\nok");
-    expect(await f.sockets()).toEqual(sockets);
-  });
-
   test("a request that fails while the control socket cannot be checked gives the request's own failure, never a vanished Connection", async () => {
     let failing = false;
     const fileSystem = failingFileSystem((method, p) => (failing && method === "access" && basename(p).startsWith("ctl-") ? "EACCES" : undefined));
@@ -225,34 +128,6 @@ describe("the forward", () => {
     const result = await f.callTool("api_get", { profile: "app", path: "/a" });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(`The request to API profile 'app' (http://localhost:${api.port}, as seen from 'example-host-4') failed: socket hang up`);
-  });
-
-  test("a new forward whose socket cannot be checked fails the call, naming it and the code, and nothing is sent", async () => {
-    const fileSystem = failingFileSystem((method, p) => (method === "access" && basename(p).startsWith("fwd-") ? "EACCES" : undefined));
-    const { f, pass } = await start({ fixture: { fileSystem } });
-    await connect(f);
-    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
-    expect(result.isError).toBe(true);
-    const socket = /but its socket (\S+) cannot be checked/.exec(textOf(result))?.[1] ?? "";
-    expect(dirname(socket)).toBe(f.socketDir);
-    expect(textOf(result)).toBe(
-      `Added the forward to localhost:${api.port} on the Connection to 'example-host-4', but its socket ${socket} cannot be checked: EACCES. Nothing was sent. The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${f.controlDir} ${f.socketDir}' (Operator-Guide.md, "A control socket cannot be checked").`,
-    );
-    expect(api.seen).toEqual([]);
-    expect(await pass.runs()).toEqual([]);
-    // Only the master's control socket: the forward's socket file was removed.
-    expect(await f.sockets()).toHaveLength(1);
-  });
-
-  test("an unknown profile fails without sending anything", async () => {
-    const { f, pass } = await start();
-    await connect(f);
-    const result = await f.callTool("api_get", { profile: "nope", path: "/a" });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("API profile 'nope' is not in the config file (its API profiles: app). Nothing was sent.");
-    expect(api.seen).toEqual([]);
-    expect(await pass.runs()).toEqual([]);
-    expect(await f.sockets()).toHaveLength(1);
   });
 });
 
@@ -320,37 +195,6 @@ describe("path checks", () => {
         `http://localhost:${api.port}/api, and nothing above it can be reached. Remove the '..' that climbs. Nothing was sent.`,
     );
     expect(api.seen.map((r) => r.url)).toEqual(["/api/users"]);
-  });
-});
-
-test("a Connection closed after its idle time leaves no forward socket behind", async () => {
-  const { f } = await start({ fixture: { idleTimeout: "2s" } });
-  await connect(f);
-  await f.callTool("api_get", { profile: "app", path: "/a" });
-  expect(await f.sockets()).toHaveLength(2);
-  await new Promise((r) => setTimeout(r, 3_500));
-  const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ connection_open: boolean }>;
-  expect(hosts[0]?.connection_open).toBe(false);
-  expect(await f.sockets()).toEqual([]);
-});
-
-describe("API profiles are checked at start", () => {
-  const FRAMING = ["content-type", "Content-Length", "TRANSFER-ENCODING", "Connection", "keep-alive", "Upgrade", "TE", "trailer", "Expect"];
-
-  test.each(["cookie", "HOST", ...FRAMING])("a header profile named '%s' fails only the calls on that profile", async (header) => {
-    const bad = `  bad:\n    host: example-host-4\n    base_url: http://localhost:${api.port}\n    auth: { type: header, name: ${header}, entry: api/bad }\n    deny_paths: []\n`;
-    const { f, pass } = await start({ api: appProfile() + bad });
-    await connect(f);
-
-    const result = await f.callTool("api_get", { profile: "bad", path: "/a" });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(
-      `API profile 'bad' is not usable: ${f.configFile}: api.bad.auth.name: '${header}' is not allowed for type header. Fix the file and restart the MCP server.`,
-    );
-    expect(api.seen).toEqual([]);
-    expect(await pass.runs()).toEqual([]);
-
-    expect(textOf(await f.callTool("api_get", { profile: "app", path: "/a" }))).toBe("HTTP 200 OK\nok");
   });
 });
 

@@ -1,4 +1,9 @@
 /** The step definitions of the scenarios in `features/`: import each feature's step file here. */
+import "./api-auth.ts";
+import "./api-ca-file.ts";
+import "./api-calls.ts";
+import "./api-forward.ts";
+import "./api-https.ts";
 import "./broken-timeouts.ts";
 import "./config-include.ts";
 import "./config.ts";
@@ -34,5 +39,6 @@ import "./transfer-upload-left.ts";
 import "./transfer-upload.ts";
 import "./transfer-waits.ts";
 import "./transfer-write.ts";
+import "./unchecked-socket.ts";
 import "./withheld.ts";
 import "./write-step.ts";

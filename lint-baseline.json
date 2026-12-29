@@ -39,9 +39,7 @@
     "effecttsgo(node-builtin-import)": 1
   },
   "test/api-get.test.ts": {
-    "effecttsgo(global-timers)": 1,
-    "effecttsgo(node-builtin-import)": 1,
-    "typescript(consistent-type-assertions)": 1
+    "effecttsgo(node-builtin-import)": 1
   },
   "test/api-https.test.ts": {
     "effecttsgo(node-builtin-import)": 1

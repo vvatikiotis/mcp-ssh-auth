@@ -13,7 +13,7 @@ Feature: Calling a REST API
   - Everything specific to one API (base URL, token path, client id, header name, user name, blocked paths) is in its API profile in the config file.
   - More APIs are expected soon, so the profile's `auth.type` names the method and new methods are new types.
 
-  @id-api-profile-unknown @approved
+  @id-api-profile-unknown
   Scenario: A `profile` that is not in the config file
     Given `profile` is not in the config file
     Then the call fails without sending anything
@@ -27,25 +27,25 @@ Feature: Calling a REST API
     And no curl and no other process runs on the Host for the call
     And no Credential or Access token ever reaches the Host
 
-  @id-api-forward @approved
+  @id-api-forward
   Scenario: The forward on the Host's Connection
     Given an `api_get` or `api_write` call
     Then the forward is added to the existing master Connection (`ssh -O forward`): no new login, whatever `ControlMaster` `~/.ssh/config` sets (see `id-tools-ssh-o-forward-control-master`), and no new approval
     And its local end is a Unix socket in the MCP server's subfolder of the control socket folder, never a TCP port
     And its remote end is the address and port in the profile's `base_url`, as seen from the Host
 
-  @id-api-forward-opens @approved
+  @id-api-forward-opens
   Scenario: The first API call of a profile opens the forward
     When the first API call of a profile needs the forward
     Then the MCP server opens it
 
-  @id-api-forward-closes @approved
+  @id-api-forward-closes
   Scenario: The forward closes with the Connection
     Given the forward of a profile is open
     When its Connection closes
     Then the forward closes
 
-  @id-api-forward-socket-unchecked @approved
+  @id-api-forward-socket-unchecked
   Scenario: The socket of an open forward cannot be checked
     Given the profile's forward is open and its socket exists but cannot be checked
     Then the call fails before the Credential is read, nothing is sent, and no second forward is added
@@ -56,7 +56,7 @@ Feature: Calling a REST API
       """
     And it ends with the sentence on what the Operator checks (see `id-unreadable-operator-check-sentence`)
 
-  @id-api-new-forward-socket-unchecked @approved
+  @id-api-new-forward-socket-unchecked
   Scenario: The socket of a new forward cannot be checked
     Known limit: the master keeps the forward until it exits.
 
@@ -69,27 +69,27 @@ Feature: Calling a REST API
       """
     And it ends with the sentence on what the Operator checks (see `id-unreadable-operator-check-sentence`)
 
-  @id-api-host-header @approved
+  @id-api-host-header
   Scenario: The `Host` header and the TLS SNI value
     Given an `api_get` or `api_write` call
     Then the request carries the `Host` header (and, for `https`, the TLS SNI value) of `base_url`
 
-  @id-api-https-verify @approved
+  @id-api-https-verify
   Scenario: The certificate of an `https` API is always verified
     A `ca_file` outside `~/.config/ssh-secrets-mcp/` makes the profile bad (see `id-api-ca-file-elsewhere`).
 
     Given an API profile with an `https` `base_url`
-    Then the certificate is always verified against the host name in `base_url`, with the system's trusted CAs plus, if set, the profile's optional `ca_file` (a CA certificate for internal or self-signed certificates, inside `~/.config/ssh-secrets-mcp/`)
+    Then the certificate is always verified against the host name in `base_url`, with the CAs that Node trusts (its own list, `NODE_EXTRA_CA_CERTS` and the system's trusted CAs) plus, if set, the profile's optional `ca_file` (a CA certificate for internal or self-signed certificates, inside `~/.config/ssh-secrets-mcp/`)
     And there is no option to turn verification off
 
-  @id-api-https-verify-fails @approved
+  @id-api-https-verify-fails
   Scenario: Verification of the certificate fails
     Given an API profile with an `https` `base_url`
     And verification fails
     Then the call fails, naming the reason (for example "certificate has expired" or "name does not match")
     And no Credential is sent
 
-  @id-api-https-untrusted-ca @approved
+  @id-api-https-untrusted-ca
   Scenario: No CA that the MCP server trusts signed the certificate
     The MCP server already trusts the system's CAs, so the hint changes nothing.
 
@@ -102,7 +102,7 @@ Feature: Calling a REST API
       The request to API profile 'example-host-2-app' (https://localhost:8443, as seen from 'example-host-2') failed: unable to verify the first certificate. Trust the CA in the system store, or set ca_file in the profile.
       """
 
-  @id-api-https-other-reasons @approved
+  @id-api-https-other-reasons
   Scenario: Other reasons get no advice
     Trusting a CA does not fix them.
 
@@ -110,13 +110,13 @@ Feature: Calling a REST API
     And verification fails for another reason, such as an expired certificate or a wrong name
     Then the error gets no advice
 
-  @id-api-https-token-request @approved
+  @id-api-https-token-request
   Scenario: Verification fails on the token request
     Given a `client_credentials` profile with an `https` `base_url`
     And verification fails on its token request
     Then the token request fails the same way, with the same advice, as in `id-api-https-verify-fails`, `id-api-https-untrusted-ca` and `id-api-https-other-reasons`
 
-  @id-api-ca-file-forms @approved
+  @id-api-ca-file-forms
   Scenario: The three forms of `ca_file`
     For example, `ca_file: ca.pem`, `ca_file: ~/.config/ssh-secrets-mcp/ca.pem` and `ca_file: /Users/example-user/.config/ssh-secrets-mcp/ca.pem` all name `/Users/example-user/.config/ssh-secrets-mcp/ca.pem`; `ca_file: certs/ca.pem` names the file in its `certs` folder.
 
@@ -127,12 +127,12 @@ Feature: Calling a REST API
       | A path starting with `~/` | a path where `~` is the home folder whose `.config/ssh-secrets-mcp/` the config file was read from            |
       | A relative path          | a path resolved against `~/.config/ssh-secrets-mcp/`; a bare file name names a file in that folder             |
 
-  @id-api-ca-file-elsewhere @approved
+  @id-api-ca-file-elsewhere
   Scenario: A `ca_file` outside the config folder
     Given a `ca_file` that names a file outside `~/.config/ssh-secrets-mcp/`, links resolved
     Then the profile is bad
 
-  @id-api-ca-file-tilde-other @approved
+  @id-api-ca-file-tilde-other
   Scenario: A `ca_file` that starts with `~` in another form
     Given `ca_file` starts with `~` in any other form (`~other/ca.pem`, a quoted `"~"`)
     Then the profile is bad, and the error names the three forms
@@ -141,7 +141,7 @@ Feature: Calling a REST API
       API profile 'example-host-2-app' is not usable: /Users/example-user/.config/ssh-secrets-mcp/config.yaml: api.example-host-2-app.ca_file: '~other/ca.pem' starts with ~ but not ~/; write ca_file as an absolute path, a path starting with ~/, or a path relative to /Users/example-user/.config/ssh-secrets-mcp. Fix the file and restart the MCP server.
       """
 
-  @id-api-ca-file-empty @approved
+  @id-api-ca-file-empty
   Scenario: A `ca_file` with no value
     Given `ca_file` has no value (`ca_file:`, or an unquoted `ca_file: ~`, which YAML reads as no value)
     Then the profile is bad, also on an `http` base URL
@@ -151,7 +151,7 @@ Feature: Calling a REST API
       API profile 'example-host-2-app' is not usable: /Users/example-user/.config/ssh-secrets-mcp/config.yaml: api.example-host-2-app.ca_file: is empty (YAML reads a bare ~ as empty); write it as an absolute path, a path starting with ~/, or a path relative to /Users/example-user/.config/ssh-secrets-mcp. Fix the file and restart the MCP server.
       """
 
-  @id-api-auth-bearer @approved
+  @id-api-auth-bearer
   Scenario: `bearer` authentication
     The supported authentication of version 1 has one `auth.type` per way of sending the Credential: `id-api-auth-bearer`, `id-api-auth-header`, `id-api-auth-basic` and `id-api-auth-client-credentials`.
 
@@ -160,40 +160,40 @@ Feature: Calling a REST API
     Given a `bearer` profile
     Then the entry holds the Credential, sent as `Authorization: Bearer <Credential>`
 
-  @id-api-auth-header @approved
+  @id-api-auth-header
   Scenario: `header` authentication
     For example, `auth: { type: header, name: X-API-Key, entry: … }`.
 
     Given a `header` profile
     Then the profile names the header (`name`), and the entry holds the Credential, sent as `<name>: <Credential>`
 
-  @id-api-auth-header-reserved @approved
+  @id-api-auth-header-reserved
   Scenario: A `header` profile that names `Authorization`, `Cookie` or `Host`
     Given a `header` profile whose `name` is `Authorization`, `Cookie` or `Host` (in any letter case)
     Then the profile is bad (see `id-config-bad-profile`)
 
-  @id-api-auth-header-framing @approved
+  @id-api-auth-header-framing
   Scenario: A `header` profile that names a header that frames the request
     A Credential there would replace the body's type or length, or break the request.
 
     Given a `header` profile whose `name` is a header that controls how the request is framed or carried, in any letter case: `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer` or `Expect`
     Then the profile is bad too
 
-  @id-api-auth-basic @approved
+  @id-api-auth-basic
   Scenario: `basic` authentication
     For example, `auth: { type: basic, user: svc-reader, entry: … }`.
 
     Given a `basic` profile
     Then the profile names the user name (`user`), and the entry holds the password, sent as `Authorization: Basic base64(user:password)`
 
-  @id-api-auth-basic-colon @approved
+  @id-api-auth-basic-colon
   Scenario: A `basic` user name that contains `:`
     Basic auth separates the user name from the password with `:`.
 
     Given a `basic` profile whose `user` contains `:`
     Then the profile is bad
 
-  @id-api-credential-header-character @approved
+  @id-api-credential-header-character
   Scenario: A Credential with a character that an HTTP header cannot carry
     `basic` and `client_credentials` profiles can send any character: they encode the Credential.
 
@@ -204,21 +204,21 @@ Feature: Calling a REST API
       The Credential of API profile 'example-host-2-app' holds a character that an HTTP header cannot carry, so it cannot be sent. Nothing was sent. The Operator checks the first line of pass entry example-user/example-host-2/api/example-host-2-app.
       """
 
-  @id-api-auth-client-credentials @approved
+  @id-api-auth-client-credentials
   Scenario: `client_credentials` authentication
     Given a `client_credentials` profile (the OAuth2 grant)
     Then the MCP server trades the client secret stored in `pass` for an Access token at the profile's `token_path`
     And then it sends `Authorization: Bearer <Access token>`
     And no refresh token is used
 
-  @id-api-token-through-forward @approved
+  @id-api-token-through-forward
   Scenario: The token request goes through the forward
     See ADR 0003.
 
     Given a `client_credentials` profile needs an Access token
     Then the MCP server sends the token request itself, through the forward, like any API call
 
-  @id-api-token-client-secret-basic @approved
+  @id-api-token-client-secret-basic
   Scenario: The client authenticates with `client_secret_basic`
     `client_secret_post` is added only when an API's provider needs it.
 

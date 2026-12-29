@@ -5,7 +5,7 @@
 import { afterAll, type TestContext } from "vitest";
 import { startTestApi } from "../api-server.ts";
 import { type DockerSshd, dockerImageAvailable, PWUSER_PASSWORD, startDockerSshd } from "../docker-sshd.ts";
-import { startHttpsApi, startTestCa } from "../https-api.ts";
+import { FOR_LOCALHOST, startHttpsApi, startTestCa } from "../https-api.ts";
 import { startPassStore } from "../pass-store.ts";
 import { startSshd } from "../sshd.ts";
 
@@ -46,16 +46,17 @@ export const localSshd = shared(() => startSshd());
 /** The HTTP server that plays the API and the token endpoint. A step sets `respond` before it makes a call. */
 export const testApi = shared(() => startTestApi());
 
-/** An HTTPS API whose certificate a throwaway CA signed; `ca` is the CA's certificate, in PEM. */
-export const httpsApi = shared(async () => {
+/** A throwaway CA. */
+export const testCa = shared(async () => {
   const ca = await startTestCa();
-  try {
-    const api = await startHttpsApi(await ca.serverCertificate("localhost", ["-days", "2"]));
-    return { ...api, ca: ca.pem, stop: () => Promise.all([api.stop(), ca.remove()]).then(() => undefined) };
-  } catch (error) {
-    await ca.remove();
-    throw error;
-  }
+  return { ...ca, stop: ca.remove };
+});
+
+/** An HTTPS API whose certificate `testCa` signed; `ca` is the CA's certificate, in PEM. */
+export const httpsApi = shared(async () => {
+  const ca = await testCa();
+  const api = await startHttpsApi(await ca.serverCertificate(FOR_LOCALHOST));
+  return { ...api, ca: ca.pem };
 });
 
 /** The real `pass` with a throwaway store and gpg key. */

@@ -24,6 +24,7 @@ import {
   listHosts,
   type ProgramsWorld,
   programsOf,
+  readsSoFar,
   type Tried,
 } from "./example-hosts.ts";
 import { httpsApi, localSshd, type ScenarioWorld, testApi } from "./servers.ts";
@@ -38,9 +39,11 @@ interface BadFile extends Problem {
   readonly config: string | null;
 }
 
-type Fields = Readonly<Record<string, string | undefined>>;
+/** The fields of an API profile, in YAML; undefined: left out. */
+export type Fields = Readonly<Record<string, string | undefined>>;
 
-interface BadProfile {
+/** An API profile with one bad field, and what the MCP server says of it. */
+export interface BadProfile {
   readonly name: string;
   readonly fields: Fields;
   readonly field: string;
@@ -56,7 +59,12 @@ interface RefusedProfile extends Refused {
   readonly profile: BadProfile;
 }
 
-interface ApiServer {
+/** The MCP server's tools that call an API. */
+export const API_TOOLS = ["api_get", "api_write"] as const;
+export type ApiTool = (typeof API_TOOLS)[number];
+
+/** An MCP server, and the API behind its good profiles. */
+export interface ApiServer {
   readonly f: Fixture;
   readonly api: TestApi;
 }
@@ -76,19 +84,26 @@ interface Answer {
   readonly text: RegExp;
 }
 
-interface World extends ProgramsWorld {
+/** The world of a scenario on bad API profiles. */
+export interface BadProfilesWorld extends ProgramsWorld {
+  badProfiles: ReadonlyArray<BadProfile>;
+  /** The calls that failed, once a step tried them. */
+  refused: ReadonlyArray<Refused>;
+}
+
+interface World extends BadProfilesWorld {
   changes: ReadonlyArray<Change>;
   badFiles: ReadonlyArray<BadFile>;
-  badProfiles: ReadonlyArray<BadProfile>;
-  refused: ReadonlyArray<Refused>;
   apiSections: ReadonlyArray<string>;
   exampleConfig: string;
   server: ApiServer;
 }
 
 const EXAMPLE_CONFIG_FILE = "/Users/example-user/.config/ssh-secrets-mcp/config.yaml";
-const EXAMPLE_PROFILE = "example-host-2-app";
-const EXAMPLE_HOST_4 = "hosts:\n  example-host-4: { sudo: false }\n";
+/** The API profile in the error texts of `features/`. */
+export const EXAMPLE_PROFILE = "example-host-2-app";
+/** An Allowlist with example-host-4 only. */
+export const EXAMPLE_HOST_4 = "hosts:\n  example-host-4: { sudo: false }\n";
 const API_PATH = "/a";
 
 /** An MCP server that stops after the scenario. */
@@ -100,13 +115,21 @@ export const start = async (world: ScenarioWorld, options: FixtureOptions): Prom
 
 const write = (file: string, text: string) => onLocal((fs) => fs.writeFileString(file, text));
 
+/** The `~/.config/ssh-secrets-mcp/` of an account. */
+export const configFolderOf = ({ machine }: Account) => join(machine.accountHome, ".config", "ssh-secrets-mcp");
+
+/** Write the config file of `account`, whose `pass` is the fake one. `profiles`: its `api:` section. */
+export const writeConfig = async (world: ProgramsWorld, account: Account, hosts: string, profiles: string) => {
+  const pass = await (await programsOf(world)).add("own-pass", "pass");
+  await write(join(configFolderOf(account), "config.yaml"), `${hosts}pass_path: ${pass}\napi:\n${profiles}`);
+};
+
 const startOnHttpsApi = async (world: World, hosts: string) => {
   const [account, { port, ca }] = [await accountOf(world), await httpsApi()];
-  const pass = await (await programsOf(world)).add("own-pass", "pass");
-  const folder = join(account.machine.accountHome, ".config", "ssh-secrets-mcp");
+  const folder = configFolderOf(account);
   const files = { config: join(folder, "config.yaml"), ca: join(folder, "ca.pem") };
   const profile = `  app:\n    host: example-host-4\n    base_url: https://localhost:${port}\n    auth: { type: bearer, entry: api/app }\n    deny_paths: []\n    ca_file: ca.pem\n`;
-  await write(files.config, `${hosts}pass_path: ${pass}\napi:\n${profile}`);
+  await writeConfig(world, account, hosts, profile);
   await write(files.ca, ca);
   return { account, files, running: await startProcess(world, account, []) };
 };
@@ -330,35 +353,44 @@ Given("an Allowlist entry without `sudo`", (world: World) => {
 Then("the `hosts:` section is bad", expectBadFiles);
 
 const GOOD_AUTH = "{ type: bearer, entry: api/bad }";
-const CLIENT_CREDENTIALS = "type: client_credentials, token_path: /token, client_id: c, entry: api/bad";
+/** What the error says of a field that no API profile has. */
+export const UNKNOWN_FIELD = "unknown field; an API profile has host, base_url, auth, deny_paths and ca_file";
+
+const TOKEN_AUTH_FIELDS = "type: client_credentials, token_path: /token, client_id: c, entry: api/bad";
 
 const withoutField = (field: string, problem = "missing"): BadProfile => ({ name: `no ${field}`, fields: { [field]: undefined }, field, problem });
 
-const badAuth = (auth: string, field: string, problem: string): BadProfile => ({
+/** A profile whose `auth` is bad at `field`, or as a whole when that is empty. */
+export const badAuth = (auth: string, field: string, problem: string): BadProfile => ({
   name: `auth: ${auth}`,
   fields: { auth },
   field: field === "" ? "auth" : `auth.${field}`,
   problem,
 });
 
-const badField = (field: string, value: string, problem: string): BadProfile => ({
+/** A profile that is bad at `field`. */
+export const badField = (field: string, value: string, problem: string): BadProfile => ({
   name: `${field}: ${value}`,
   fields: { [field]: value },
   field,
   problem,
 });
 
-const badCaFile = (value: string, problem: string): BadProfile => ({
+/** A profile on an https base URL whose `ca_file` is bad. */
+export const badCaFile = (value: string, problem: string): BadProfile => ({
   name: `ca_file: ${value}`,
   fields: { base_url: "https://localhost:8443", ca_file: value },
   field: "ca_file",
   problem,
 });
 
-const THREE_FORMS = "write ca_file as an absolute path, a path starting with ~/, or a path relative to <folder>";
-const EMPTY_CA_FILE =
+/** How the error on a `ca_file` names its three forms. */
+export const THREE_FORMS = "write ca_file as an absolute path, a path starting with ~/, or a path relative to <folder>";
+/** What is wrong with a `ca_file` that has no value. */
+export const EMPTY_CA_FILE =
   "is empty (YAML reads a bare ~ as empty); write it as an absolute path, a path starting with ~/, or a path relative to <folder>";
-const outside = (path: string) => `'${path}' is outside the folder <folder>, where ca_file must be`;
+/** What is wrong with a `ca_file` outside the config folder. */
+export const outside = (path: string) => `'${path}' is outside the folder <folder>, where ca_file must be`;
 
 const AUTHORIZATION: BadProfile = {
   ...badAuth("{ type: header, name: Authorization, entry: api/bad }", "name", "'Authorization' is not allowed for type header"),
@@ -388,14 +420,14 @@ const BAD_PROFILES: ReadonlyArray<BadProfile> = [
   badAuth("{ type: bearer, entry: api/bad, name: X-Key }", "name", "not a field of type bearer, which takes entry"),
   badAuth('{ type: header, name: "X API Key", entry: api/bad }', "name", "'X API Key' is not an HTTP header name"),
   badAuth('{ type: basic, user: "svc:reader", entry: api/bad }', "user", "must not contain ':'"),
-  badAuth(`{ ${CLIENT_CREDENTIALS.replace("/token", "token")} }`, "token_path", "must start with '/'"),
-  badAuth(`{ ${CLIENT_CREDENTIALS.replace("/token", '"/to ken"')} }`, "token_path", "must not contain a space or control character"),
+  badAuth(`{ ${TOKEN_AUTH_FIELDS.replace("/token", "token")} }`, "token_path", "must start with '/'"),
+  badAuth(`{ ${TOKEN_AUTH_FIELDS.replace("/token", '"/to ken"')} }`, "token_path", "must not contain a space or control character"),
   badField("host", "[example-host-4]", "must be a non-empty string"),
   badField("host", "example-host-3", "'example-host-3' is not in the Allowlist"),
   badField("base_url", "localhost", "'localhost' is not a valid URL"),
   badField("base_url", "ftp://localhost/", "must be an http or https URL"),
   badField("deny_paths", "/admin", "must be a list of strings"),
-  badField("timeout", "5", "unknown field; an API profile has host, base_url, auth, deny_paths and ca_file"),
+  badField("timeout", "5", UNKNOWN_FIELD),
   badField("ca_file", "good.pem", "is only for an https base_url"),
   badField("ca_file", "", EMPTY_CA_FILE),
   badCaFile("", EMPTY_CA_FILE),
@@ -426,6 +458,7 @@ const makeCaFiles = async (folder: string) => {
       yield* writeIn("good.pem", ca);
       yield* writeIn("../outside.pem", ca);
       yield* fs.symlink("../outside.pem", join(folder, "link.pem"));
+      yield* fs.symlink("..", join(folder, "linked-folder"));
       yield* fs.symlink("loop.pem", join(folder, "loop.pem"));
       yield* fs.makeDirectory(join(folder, "certs"));
       yield* writeIn("junk.pem", "just some text\n");
@@ -437,12 +470,14 @@ const makeCaFiles = async (folder: string) => {
   );
 };
 
-const profileText = (name: string, fields: Fields) => {
+/** The API profile `name` in the config file. */
+export const profileText = (name: string, fields: Fields) => {
   const lines = Object.entries(fields).flatMap(([field, value]) => (value === undefined ? [] : [`    ${field}: ${value}\n`]));
   return `  ${name}:\n${lines.join("")}`;
 };
 
-const startWithApi = async (world: World, config: string, options: Partial<FixtureOptions> = {}): Promise<ApiServer> => {
+/** An MCP server whose Hosts example-host-2 and example-host-4 are the local test sshd. `config`: its `api:` section. */
+export const startWithApi = async (world: ProgramsWorld, config: string, options: Partial<FixtureOptions> = {}): Promise<ApiServer> => {
   const [sshd, api] = [await localSshd(), await testApi()];
   const pass = await (await programsOf(world)).add("own-pass", "pass");
   api.reset();
@@ -455,9 +490,23 @@ const startWithApi = async (world: World, config: string, options: Partial<Fixtu
   return { f, api };
 };
 
-const callsOn = async (f: Fixture, profile: string): Promise<Tried[]> => [
-  { name: `api_get on ${profile}`, result: await f.callTool("api_get", { profile, path: API_PATH }) },
-  { name: `api_write on ${profile}`, result: await f.callTool("api_write", { profile, method: "POST", path: API_PATH, body: "{}" }) },
+/** The arguments of a call of `tool` on `profile`: a `GET` or a `POST` of API_PATH. */
+export const apiArguments = (tool: ApiTool, profile: string): Record<string, unknown> => ({
+  profile,
+  path: API_PATH,
+  ...(tool === "api_write" ? { method: "POST", body: "{}" } : {}),
+});
+
+/** Call `tool` on `profile`. */
+export const callApi = async (f: Fixture, tool: ApiTool, profile: string): Promise<Tried> => ({
+  name: `${tool} on ${profile}`,
+  result: await f.callTool(tool, apiArguments(tool, profile)),
+});
+
+/** Call `api_get`, then `api_write`, on `profile`. */
+export const callsOn = async (f: Fixture, profile: string): Promise<Tried[]> => [
+  await callApi(f, "api_get", profile),
+  await callApi(f, "api_write", profile),
 ];
 
 const expectSshToolsWork = async ({ f }: ApiServer) => {
@@ -470,7 +519,7 @@ const expectSshToolsWork = async ({ f }: ApiServer) => {
 
 const nameIn = ({ name }: BadProfile, i: number) => (name === EXAMPLE_PROFILE ? name : `bad-${i}`);
 
-const refusedProfileCalls = async (world: World, bad: ReadonlyArray<BadProfile>): Promise<RefusedProfile[]> => {
+const refusedProfileCalls = async (world: BadProfilesWorld, bad: ReadonlyArray<BadProfile>): Promise<RefusedProfile[]> => {
   const { port } = await testApi();
   const good = { host: "example-host-4", base_url: `http://localhost:${port}`, auth: GOOD_AUTH, deny_paths: "[]" };
   const profiles = bad.map((profile, i) => profileText(nameIn(profile, i), { ...good, ...profile.fields }));
@@ -479,13 +528,14 @@ const refusedProfileCalls = async (world: World, bad: ReadonlyArray<BadProfile>)
   });
   const { f, api } = server;
   await connectExampleHost4(f, await localSshd());
+  const reads = await readsSoFar(world);
   const refused: RefusedProfile[] = [];
   for (const [i, profile] of bad.entries()) {
     const profileName = nameIn(profile, i);
     for (const tried of await callsOn(f, profileName)) refused.push({ ...tried, file: f.configFile, profileName, profile });
   }
   expect(api.seen).toEqual([]);
-  expect(await world.programs?.runs()).toEqual([]);
+  expect(await readsSoFar(world)).toBe(reads);
 
   for (const { name, result } of await callsOn(f, "app")) expect(textOf(result), name).toBe("HTTP 200 OK\nok");
   await f.callTool("ssh_close", { host: "example-host-4" });
@@ -493,7 +543,8 @@ const refusedProfileCalls = async (world: World, bad: ReadonlyArray<BadProfile>)
   return refused;
 };
 
-const expectBadProfiles = async (world: World) => {
+/** Every call on each of the world's `badProfiles` fails and sends nothing, and the rest works as usual. */
+export const expectBadProfiles = async (world: BadProfilesWorld) => {
   expect(world.badProfiles.length).toBeGreaterThan(0);
   const refused = await refusedProfileCalls(world, world.badProfiles);
   for (const { profile, profileName, file, name, result } of refused) {
@@ -522,10 +573,11 @@ Then(
   expectBadProfiles,
 );
 
-const expectExampleProfileError = (world: World, error: DocString) => {
+/** The two calls on EXAMPLE_PROFILE gave this error. */
+export const expectExampleProfileError = (world: BadProfilesWorld, error: DocString) => {
   const onExample = world.refused.filter(({ name }) => name.endsWith(` on ${EXAMPLE_PROFILE}`));
   expect(onExample).toHaveLength(2);
-  for (const { file, ...tried } of onExample) expectText([tried], error.toString().replace(EXAMPLE_CONFIG_FILE, file));
+  for (const { file, ...tried } of onExample) expectText([tried], error.toString().replaceAll(dirname(EXAMPLE_CONFIG_FILE), dirname(file)));
 };
 
 Then("for a `header` profile whose `name` is `Authorization` the error is:", expectExampleProfileError);
@@ -622,12 +674,14 @@ const startOnExampleConfig = async (world: World): Promise<ApiServer> => {
   return startWithApi(world, world.exampleConfig.replace(EXAMPLE_PORT, `localhost:${port}`));
 };
 
-const connectExampleHost2 = async (f: Fixture) => {
+/** Open the Connection to example-host-2, the local test sshd. */
+export const connectExampleHost2 = async (f: Fixture) => {
   const { address } = await localSshd();
   expect(textOf(await f.callTool("ssh_connect", { host: "example-host-2", address }))).toMatch(/^Connected to 'example-host-2'/);
 };
 
-const passRuns = async (world: World) => (await (await programsOf(world)).runs()).map(({ args }) => args);
+/** The arguments of each run of `pass` so far. */
+export const passRuns = async (world: ProgramsWorld) => (await (await programsOf(world)).runs()).map(({ args }) => args);
 
 Then(
   /^the API profile `([^`]+)` is reached from `example-host-2`, with the base URL `http:\/\/localhost:8080` as seen from that Host, a `bearer` Credential in the `pass` entry `([^`]+)`, and `\/admin\/secrets\/\*\*` blocked$/,
