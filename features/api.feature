@@ -197,7 +197,7 @@ Feature: Calling a REST API
   Scenario: A Credential with a character that an HTTP header cannot carry
     `basic` and `client_credentials` profiles can send any character: they encode the Credential.
 
-    Given a `bearer` or `header` profile whose Credential holds a character that an HTTP header cannot carry, such as a control character
+    Given a `bearer` or `header` profile whose Credential holds a character that an HTTP header cannot carry, such as a control character or a character outside ASCII
     Then the call fails and nothing is sent
     And for the API profile `example-host-2-app` with the entry `example-user/example-host-2/api/example-host-2-app` the error is:
       """
@@ -241,6 +241,14 @@ Feature: Calling a REST API
   Scenario: A token response without `expires_in`
     Given a `client_credentials` profile
     And its token response has no `expires_in`
+    Then the Access token is used until the API answers 401
+
+  @id-api-token-expires-in-wrong
+  Scenario: A token response with a wrong `expires_in`
+    A wrong value counts as no value, as in `id-api-token-no-expires-in`.
+
+    Given a `client_credentials` profile
+    And its token response has an `expires_in` that is 0, negative or not a number
     Then the Access token is used until the API answers 401
 
   @id-api-token-401-held
@@ -400,7 +408,7 @@ Feature: Calling a REST API
 
   Rule: Path checks
 
-    @id-api-path-bad @approved
+    @id-api-path-bad
     Scenario: A `path` that does not start with `/`, or holds a control character or a space
       For example, `"/users\noutput = /home/example-user/.ssh/authorized_keys"` is refused.
       For example, `"@evil.example/"` is refused. Without the leading `/` it would make `http://localhost:8080@evil.example/` and send the request to another host; that is why the leading `/` is required.
@@ -408,7 +416,7 @@ Feature: Calling a REST API
       Given `path` does not start with `/`, or contains a control character (including a newline) or a space
       Then the call fails without sending anything
 
-    @id-api-path-url-backstop @approved
+    @id-api-path-url-backstop
     Scenario: The built URL goes to another scheme, host or port
       This is a backstop: once `path` starts with `/`, no known input changes the host.
 
@@ -416,7 +424,7 @@ Feature: Calling a REST API
       And its scheme, host or port does not equal those of `base_url`
       Then the call fails without sending anything
 
-    @id-api-path-normalised @approved
+    @id-api-path-normalised
     Scenario: `path` is normalised before `deny_paths` are matched
       Many web servers treat `\` and `//` as `/`, so without this a path could get past `deny_paths` and still reach what they block.
       For example, with `deny_paths: ["/secrets/**"]`, `"/public/../secrets/x"`, `"/public/%2e%2e/secrets/x"` and `"//secrets//x"` are refused.
@@ -425,19 +433,19 @@ Feature: Calling a REST API
       Then the MCP server normalises `path` before matching `deny_paths`, and sends the normalised path
       And it turns each `\` into `/`, merges repeated `/`, and resolves `..` and percent-encoded dots
 
-    @id-api-deny-paths-agent-path @approved
+    @id-api-deny-paths-agent-path
     Scenario: `deny_paths` match the agent's `path`
       Given a profile whose `base_url` has a path
       Then `deny_paths` match the agent's `path`, not a path that `base_url` puts in front of it
 
-    @id-api-path-climbs @approved
+    @id-api-path-climbs
     Scenario: `..` would climb above the agent's `path`
       For example, `"/../users"`, `"/%2e%2e/users"` and `"//../users"` are refused, naming the path and what to remove; `"/a/../users"` is sent as `/users`.
 
       Given `..` would climb above the agent's `path`
       Then the call fails without sending anything, naming the path
 
-    @id-api-path-climbs-base-url-path @approved
+    @id-api-path-climbs-base-url-path
     Scenario: `..` would climb, and `base_url` has a path
       Given `..` would climb above the agent's `path`
       And `base_url` has a path
@@ -447,14 +455,14 @@ Feature: Calling a REST API
         path '/../users' climbs above '/' with '..'. The path is relative to the profile's base_url, http://localhost:8080/api, and nothing above it can be reached. Remove the '..' that climbs. Nothing was sent.
         """
 
-    @id-api-path-encoded-slash @approved
+    @id-api-path-encoded-slash
     Scenario: An encoded `/` or `\`
       Web servers disagree on what these mean.
 
       Given `path` or its query string contains an encoded `/` (`%2F`) or `\` (`%5C`), in any letter case
       Then the call fails without sending anything
 
-    @id-api-deny-paths-globs @approved
+    @id-api-deny-paths-globs
     Scenario: `deny_paths` entries are globs
       For example, with `deny_paths: ["/admin/realms/*/clients/*/client-secret"]`, `"/Admin/realms/master/clients/abc/client-secret/?x=1"` is refused, and `"/admin/realms/master/clients/abc"` is allowed.
 
@@ -462,22 +470,22 @@ Feature: Calling a REST API
       Then it is a glob, not a regular expression: only `*` and `**` are special
       And the pattern matches the whole normalised, percent-decoded path, without the query string
 
-    @id-api-deny-paths-star @approved
+    @id-api-deny-paths-star
     Scenario: `*` in a `deny_paths` entry
       Given a `deny_paths` entry with `*`
       Then `*` matches within one path segment (never a `/`)
 
-    @id-api-deny-paths-double-star @approved
+    @id-api-deny-paths-double-star
     Scenario: `**` in a `deny_paths` entry
       Given a `deny_paths` entry with `**`
       Then `**` matches any number of segments, including none, so `/admin/secrets/**` also blocks `/admin/secrets`
 
-    @id-api-deny-paths-trailing-slash @approved
+    @id-api-deny-paths-trailing-slash
     Scenario: A trailing `/`
       Given a `deny_paths` entry
       Then a trailing `/` is ignored, on the pattern and on the path
 
-    @id-api-deny-paths-letter-case @approved
+    @id-api-deny-paths-letter-case
     Scenario: Letter case in `deny_paths`
       Some web servers ignore letter case too.
 
@@ -486,34 +494,34 @@ Feature: Calling a REST API
 
   Rule: Responses
 
-    @id-api-response-result @approved
+    @id-api-response-result
     Scenario: The result of an API call
       Given an API response
       Then the result is the HTTP status, then the response body as text
 
-    @id-api-response-error-status @approved
+    @id-api-response-error-status
     Scenario: A 4xx or 5xx status
       Given an API response with a 4xx or 5xx status
       Then the result is an error result
 
-    @id-api-response-headers @approved
+    @id-api-response-headers
     Scenario: Response headers never reach the agent
       Known limits: after a `201` or a `3xx` the agent does not see `Location`, and it does not see paging headers such as `Link`. Specific headers are returned only when an API needs them.
 
       Given an API response
       Then its headers never reach the agent
 
-    @id-api-response-output-limits @approved
+    @id-api-response-output-limits
     Scenario: The output limits of a response
       Given an API response
       Then its output limits are as for `ssh_run` (2000 lines / 50 KB to the agent, 1 MB in memory; see `id-run-output-limits`)
 
-    @id-api-response-binary @approved
+    @id-api-response-binary
     Scenario: A binary response
       Given a binary response
       Then the call fails and suggests `ssh_get` for files
 
-    @id-api-response-withheld @approved
+    @id-api-response-withheld
     Scenario: A response that holds a Credential or Access token
       Given the response contains any form of a Credential or Access token used in that call
       Then it is withheld (see `features/withheld.feature`)
@@ -524,27 +532,27 @@ Feature: Calling a REST API
         | `basic`              | the password, and `base64(user:password)`                                                              |
         | `client_credentials` | the client secret, `base64(urlencode(client_id):urlencode(secret))`, and the Access token             |
 
-    @id-api-response-withheld-covers @approved
+    @id-api-response-withheld-covers
     Scenario: What the check covers
       Given an API call
       Then the check of `id-api-response-withheld` covers the response body and the error text, of both the token response and the API response
 
-    @id-api-token-response-success @approved
+    @id-api-token-response-success
     Scenario: A successful token response
       Given a successful token response
       Then it never reaches the agent
 
-    @id-api-token-response-failed @approved
+    @id-api-token-response-failed
     Scenario: A failed token response
       Given a failed token response
       Then it reaches the agent only if it passes the check of `id-api-response-withheld`
 
-    @id-api-response-withheld-truncation @approved
+    @id-api-response-withheld-truncation
     Scenario: The truncation rule applies to every form
       Given a truncated response
       Then the truncation rule of `features/withheld.feature` applies to every form of `id-api-response-withheld`
 
-    @id-api-profile-blocked @approved
+    @id-api-profile-blocked
     Scenario: A response leaked a Credential or Access token
       Given a response leaked a Credential or Access token
       Then the call fails as in `features/withheld.feature`, and that API profile is blocked until the MCP server process restarts

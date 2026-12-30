@@ -3,7 +3,6 @@
  * with the Credential of the API profile, or an Access token obtained with it (`client_credentials`). A result that
  * carries either is withheld, and the profile blocked.
  */
-import { validateHeaderValue } from "node:http";
 import { getCACertificates } from "node:tls";
 import { Clock, Effect, type FileSystem, Redacted, type Result } from "effect";
 import type { SecureRandom } from "effect/crypto";
@@ -79,15 +78,8 @@ const authorize = (auth: Exclude<ApiAuth, { type: "client_credentials" }>, crede
   }
 };
 
-/** Whether Node's HTTP client can send `value` as a header value; it throws on characters such as control characters. */
-const fitsHeader = (value: string) => {
-  try {
-    validateHeaderValue("x", value);
-    return true;
-  } catch {
-    return false;
-  }
-};
+/** Whether an HTTP header can carry `value`: outside ASCII, a client and a server may each use another encoding. */
+const fitsHeader = (value: string) => /^[\t\x20-\x7e]*$/.test(value);
 
 /** An Access token in MCP server memory, and when it expires (epoch ms; unset: only a 401 ends it). */
 interface HeldToken {
@@ -257,12 +249,23 @@ export const makeApi = (options: ApiOptions): Api => {
     });
   };
 
-  /** The status line, body text and cut output of a response, and whether any of them leaks one of `forms`. */
+  /**
+   * The status line, body text and cut output of a response, and whether any of them leaks one of `forms`. The bytes of
+   * the body and of the status text are read both as UTF-8 and as Latin-1; Node gives the status text as Latin-1.
+   */
   const readResponse = (response: HttpResponse, forms: ReadonlyArray<Redacted.Redacted<string>>) => {
     const body = response.body.toString("utf8");
     const output = cutForAgent(body, response.truncated);
     const statusLine = `HTTP ${response.status}${response.statusText === "" ? "" : ` ${response.statusText}`}`;
-    const leaks = leaked(forms, [[body, response.truncated], [output.shown, output.cut], [statusLine, false]]);
+    const bodyInLatin1 = response.body.toString("latin1");
+    const statusInUtf8 = Buffer.from(response.statusText, "latin1").toString("utf8");
+    const leaks = leaked(forms, [
+      [body, response.truncated],
+      [bodyInLatin1, response.truncated],
+      [output.shown, output.cut],
+      [statusLine, false],
+      [statusInUtf8, false],
+    ]);
     return { statusLine, output, leaks };
   };
 

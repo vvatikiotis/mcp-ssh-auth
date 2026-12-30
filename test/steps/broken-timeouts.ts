@@ -6,7 +6,8 @@
  * - Its control socket cannot be checked: `EACCES`, from `failing-file-system.ts`. The master still works.
  * - The master is stopped, so `ssh -O check` gives no answer. Undoing an upload would then wait its whole 30 s, so only
  *   downloads and commands are tried.
- * - The control socket is gone, while the master still serves the clients that it has.
+ * - The control socket is gone, while the master still serves the clients that it has. Undoing an upload then fails, and
+ *   ssh gives one of two reasons: CLOSED, or CLOSED_EARLIER when its ProxyCommand ends before ssh writes to it.
  * - The master is gone. That ends a real client at once, so a shell script runs in place of the client of a command.
  */
 import { join } from "node:path";
@@ -176,6 +177,9 @@ Given("`ssh_put`, `ssh_put_sudo`, `ssh_get` or `ssh_get_sudo` runs on a Connecti
   await writeLocal(join(world.server.f.workDir, "got"), "old\n");
 });
 
+const CLOSED = "Connection closed by UNKNOWN port 65535";
+const CLOSED_EARLIER = "banner exchange: Connection to UNKNOWN port 65535: Broken pipe";
+
 const holdUploads = async (world: World, way: Way) => {
   const inUploadStep = await preparePut(world, { tool: "ssh_put_sudo", kind: "existing" });
   const writing = [];
@@ -188,7 +192,7 @@ const holdUploads = async (world: World, way: Way) => {
       rest:
         way === UNCHECKABLE
           ? `Restored ${one.target} from the backup ${BACKUPS[one.tool]}/${OPENED}${one.target}.`
-          : `Undoing the write failed (Connection closed by UNKNOWN port 65535). ${one.target} may be unchanged, `,
+          : `Undoing the write failed (${CLOSED}). ${one.target} may be unchanged, `,
     })),
   ];
   const held = [];
@@ -248,7 +252,7 @@ Then("after an upload it says what undoing did, or that undoing failed \\(see `i
   expect(uploads).toHaveLength(2 * 3);
   for (const { name, tool, target, result, rest } of uploads) {
     const start = `${tool} to ${HOST}:${target} timed out after 120 s. ${rest}`;
-    expect(textOf(result).slice(0, start.length), name).toBe(start);
+    expect(textOf(result).replace(`(${CLOSED_EARLIER})`, `(${CLOSED})`).slice(0, start.length), name).toBe(start);
   }
 });
 
