@@ -30,7 +30,6 @@ import {
   HOLD,
   type Kind,
   hook,
-  LIMIT_S,
   NEVER_ABORTED,
   preparePut,
   type PreparedPut,
@@ -38,6 +37,7 @@ import {
   type RemoteFile,
   remoteFile,
   REMOVAL_FAILS,
+  runOutOfTime,
   startTransfers,
   type Step,
   step,
@@ -47,7 +47,6 @@ import {
 import { without } from "./transfer-limits.ts";
 import { expectUsualRefusals, hookSudo, makeRefusedPaths } from "./transfer-record.ts";
 import { uploadFolderLeft } from "./transfer-undo-fails.ts";
-import { LIMIT } from "./transfer-undo.ts";
 
 /** A call of `ssh_put_sudo`, and what the Host held before and after it. */
 export interface SudoPut extends Uploaded {
@@ -373,17 +372,23 @@ Given(
       const upload = await whileUnchecked(world, () => sudoPutWith(world, `no check of the socket: ${action}`, what, [UPLOAD_STEPS.beforeScript(action)]));
       outcomes.push({ ...upload, expected: start, checks: ` ${operatorChecks}` });
     }
-    const answered = async (name: string, script: (args: ReadonlyArray<string>) => string, what: Pick<PreparedPut, "target" | "contents">, action: string) => {
+    const answered = async (name: string, script: (args: ReadonlyArray<string>) => string, what: Pick<PreparedPut, "target" | "contents">, action: string, during: () => Promise<void>) => {
       watch.replace((args) => (args.includes("-O") ? script(args) : undefined));
-      const upload = await sudoPutWith(world, name, what, [UPLOAD_STEPS.beforeScript(action)]);
+      const ending = hook(world.docker, UPLOAD_STEPS.beforeScript(action), what.target);
+      const upload = await sudoPut(world, name, what, during);
+      await ending.struck();
       watch.replace(() => undefined);
       return upload;
     };
     for (const { script, why } of otherAnswers(world.socket)) {
-      const upload = await answered(why, script, await prepareSudoPut(world, "existing"), AFTER_THE_STEP);
+      const upload = await answered(why, script, await prepareSudoPut(world, "existing"), AFTER_THE_STEP, nothingDone);
       outcomes.push({ ...upload, expected: failedCheck(world.socket, why), checks: "" });
     }
-    const timedOut = await answered("no answer", () => CHECK_TIMES_OUT, makeAppConf(world), EXITS_255);
+    const from = watch.started.length;
+    const timedOut = await answered("no answer", () => CHECK_TIMES_OUT, makeAppConf(world), EXITS_255, async () => {
+      await expect.poll(() => watch.started.slice(from).some(({ args }) => args.includes("-O")), { timeout: 10_000 }).toBe(true);
+      expect(world.endTimeouts(10_000), "the checks that ran out of time").toBe(1);
+    });
     world.checkTimedOut = timedOut;
     world.outcomes = [...outcomes, { ...timedOut, expected: failedCheck(world.socket, "timed out after 10 s"), checks: "" }];
   },
@@ -443,7 +448,12 @@ const abortInUploadStep = async (world: World) => {
 const timeOutInUploadStep = async (world: World) => {
   const what = await prepareSudoPut(world, "existing");
   const held = hook(world.docker, UPLOAD_STEPS.receiving(HOLD), what.target);
-  const upload = await sudoPutWith(world, "timed out", what, [REMOVAL_FAILS]);
+  const removal = hook(world.docker, REMOVAL_FAILS, what.target);
+  const upload = await sudoPut(world, "timed out", what, async () => {
+    await held.struck();
+    runOutOfTime(world, 1);
+  });
+  await removal.struck();
   expect(uploadFolderOf(world, upload)?.type, "timed out, before the Host's script goes on").toBe("directory");
   held.release();
   await isRemoved(world, upload);
@@ -453,7 +463,7 @@ const timeOutInUploadStep = async (world: World) => {
 Given(
   /^the upload step of `ssh_put_sudo` ends before it gives the MCP server the folder's name \(the Connection vanished, or the call timed out or was aborted\), or the uploaded file's SHA-256 differs from the local file's$/,
   async (world: World) => {
-    await startTransfers(world, LIMIT);
+    await startTransfers(world, {});
   },
 );
 
@@ -489,7 +499,7 @@ Then("the Host's script removes the folder itself, when sshd ends the session", 
     ending(upload, `ssh_put_sudo to <host>:<path> ${mismatch}`);
   }
   await abortInUploadStep(world);
-  ending(await timeOutInUploadStep(world), `ssh_put_sudo to <host>:<path> timed out after ${LIMIT_S} s. <path> was not changed.`);
+  ending(await timeOutInUploadStep(world), `ssh_put_sudo to <host>:<path> timed out after 120 s. <path> was not changed.`);
   expectNoWriteStep(world, outcomes);
   world.outcomes = outcomes.map((one) => ({ ...one, checks: "" }));
   await expectNothingLeft(world.docker);

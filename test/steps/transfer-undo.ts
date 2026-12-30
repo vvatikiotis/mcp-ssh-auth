@@ -28,7 +28,6 @@ import {
   type How,
   type Kind,
   leftOnTheHost,
-  LIMIT_S,
   NEVER_ABORTED,
   OPENED,
   preparePut,
@@ -62,9 +61,6 @@ export interface UndoWorld extends TransferWorld {
 /** Every kind of upload. */
 export const KINDS: ReadonlyArray<Kind> = ["existing", "changed before", "new"];
 
-/** The options of an MCP server whose transfers time out while a scenario waits. */
-export const LIMIT = { transferTimeoutMs: LIMIT_S * 1000 };
-
 /** The name of the folder of the call's temporary backup. */
 export const temporaryName = ({ id }: Pick<HeldPut, "id">) => `${OPENED}-temporary-${id}`;
 
@@ -90,7 +86,7 @@ const isWritten = ({ docker }: UndoWorld) => ({ target, contents }: HeldPut) => 
 };
 
 const errorOf = ({ tool, target }: Pick<StoppedPut, "tool" | "target">, rest: string) =>
-  `${tool} to ${HOST}:${target} timed out after ${LIMIT_S} s. ${rest}`;
+  `${tool} to ${HOST}:${target} timed out after 120 s. ${rest}`;
 
 const firstBackup = ({ kind }: Pick<HeldPut, "kind">) => (kind === "new" ? [] : [OPENED]);
 
@@ -199,7 +195,7 @@ Then("`id-transfer-not-undone` and `id-transfer-undo-fails` say what happens whe
 });
 
 Given("a timeout or abort of `ssh_put` or `ssh_put_sudo`", async (world: UndoWorld) => {
-  await startTransfers(world, LIMIT);
+  await startTransfers(world, {});
   world.runUndoing = () => stopWrittenPutsWithWriters(world);
 });
 
@@ -298,7 +294,7 @@ const beforeTheWrite = (how: How) => [
 ];
 
 Given("a timeout or abort of `ssh_put` or `ssh_put_sudo` before the write of the file started", async (world: UndoWorld) => {
-  const { docker } = await startTransfers(world, LIMIT);
+  const { docker } = await startTransfers(world, {});
   const whileHeld = async (held: HeldPut) => {
     if (held.at === backupRecorded) await holdBeforeTheWrite(docker, held);
     expect(remoteFile(docker, held.target), "the write has not started").toEqual(held.before);

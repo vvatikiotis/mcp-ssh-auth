@@ -7,7 +7,7 @@
  * shows that moment, so a step waits WAITS_AFTER_PASS_MS before it moves the clocks.
  */
 import { join } from "node:path";
-import { type CallToolResult, CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Option } from "effect";
 import { Given, Then, When } from "quickpickle";
 import { expect, vi } from "vitest";
@@ -31,7 +31,6 @@ import {
   type How,
   isPut,
   isWriteOf,
-  LIMIT_S,
   NEVER_ABORTED,
   preparePut,
   put,
@@ -40,6 +39,7 @@ import {
   putWorks,
   readLocal,
   remoteFile,
+  runOutOfTime,
   sha256,
   startTransfers,
   step,
@@ -53,7 +53,7 @@ import {
   writeLocal,
 } from "./transfer-calls.ts";
 import { enterJail, leaveJail, PROC_ERROR } from "./transfer-record.ts";
-import { LIMIT, stopWrittenPuts, type UndoWorld } from "./transfer-undo.ts";
+import { stopWrittenPuts, type UndoWorld } from "./transfer-undo.ts";
 
 /** The world of a scenario whose calls time out or are aborted. */
 export interface StoppedWorld extends TransferWorld {
@@ -191,9 +191,6 @@ const WAITS_AFTER_PASS_MS = 2000;
 
 const pidIn = async (file: string) => Number(await readLocal(file));
 
-const callForLong = async ({ server: { f } }: TransferWorld, tool: Tool, args: Record<string, unknown>) =>
-  CallToolResultSchema.parse(await f.client.callTool({ name: tool, arguments: { host: HOST, ...args } }, CallToolResultSchema, { timeout: 600_000 }));
-
 const isTransferStep = (args: ReadonlyArray<string>) => args.includes("ControlMaster=no") && !args.includes("-O");
 const commandOf = (args: ReadonlyArray<string>) => String(args.at(-1));
 /** Whether these are the arguments of the local ssh client of an upload step of `ssh_put_sudo`. */
@@ -221,7 +218,7 @@ Then("its timeout is 120 s", async (world: World) => {
   });
   const { advanceTo } = useFakeTimeouts(world);
   const calls = TOOLS.map((tool) => {
-    const call = callForLong(world, tool, { local_path: isPut(tool) ? "local" : `got-${tool}`, remote_path: remote(tool) });
+    const call = f.callTool(tool, { host: HOST, local_path: isPut(tool) ? "local" : `got-${tool}`, remote_path: remote(tool) });
     call.catch(() => undefined);
     return { tool, call };
   });
@@ -263,7 +260,7 @@ export const expectTotal = async (world: TransferWorld, tool: PutTool, uploadS: 
     return `touch '${uploading}'; while [ ! -e '${uploaded}' ]; do sleep 0.05; done; echo 'upload /tmp/${folder}'`;
   });
   const before = watch.started.length;
-  const secondUpload = callForLong(world, tool, { local_path: "second", remote_path: target });
+  const secondUpload = f.callTool(tool, { host: HOST, local_path: "second", remote_path: target });
   secondUpload.catch(() => undefined);
   const passEnded = () => watch.started.slice(before).map((program) => program.ended());
   await expect.poll(passEnded, { timeout: 10_000, message: "the read of the sudo password, which is not counted" }).toEqual(tool === "ssh_put" ? [] : [true]);
@@ -322,7 +319,7 @@ const outlastUploadStep = async (world: World) => {
   world.watch.replace((args) => (isUploadStep(args) ? endsOnSigterm(uploading) : undefined));
   const { advanceTo } = useFakeTimeouts(world);
   await writeLocal(join(f.workDir, "app.conf"), "new\n");
-  const call = callForLong(world, "ssh_put_sudo", { local_path: "app.conf", remote_path: APP_CONF });
+  const call = f.callTool("ssh_put_sudo", { host: HOST, local_path: "app.conf", remote_path: APP_CONF });
   call.catch(() => undefined);
   await expect.poll(() => exists(uploading), POLL).toBe(true);
   await expectEndsAfter(world, [await pidIn(uploading)], 120, advanceTo);
@@ -367,9 +364,9 @@ Then(/^for example-host-2:\/srv\/app\.conf the error is:$/, ({ appConfErrors }: 
   for (const error of appConfErrors) expect(error).toBe(String(text));
 });
 
-/** Uploads on an open Connection, with a short time limit in the scenario that waits for it. */
+/** Uploads on an open Connection. */
 export const givenPutCalls = async (world: StoppedWorld & UndoWorld) => {
-  await startTransfers(world, world.info.tags.includes("@id-transfer-put-timeout-undo") ? LIMIT : {});
+  await startTransfers(world, {});
   world.timeOutOrAbort = () => stopWrittenPuts(world);
 };
 
@@ -425,9 +422,10 @@ const stopDownloads = async (world: StoppedWorld, how: How): Promise<ReadonlyArr
   const { watch } = world;
   const calls = await holdDownloads(world, how);
   if (how === "abort") for (const { controller } of calls) controller.abort();
+  else runOutOfTime(world, calls.length);
   for (const { name, tool, remote, call } of calls) {
     if (how === "abort") await expect(call, name).rejects.toThrow();
-    else expectRefused(await call, name, `${tool} from ${HOST}:${remote} timed out after ${LIMIT_S} s. The local file was not changed.`);
+    else expectRefused(await call, name, `${tool} from ${HOST}:${remote} timed out after 120 s. The local file was not changed.`);
     const clients = () => watch.started.filter(({ args }) => commandOf(args).includes(`${remote}'`));
     await expect.poll(() => clients().map(({ ended }) => ended()).every(Boolean), { timeout: 10_000 }).toBe(true);
     expect(clients().length, name).toBeGreaterThan(0);
@@ -437,7 +435,7 @@ const stopDownloads = async (world: StoppedWorld, how: How): Promise<ReadonlyArr
 
 /** Downloads on an open Connection. */
 export const givenGetCalls = async (world: StoppedWorld) => {
-  await startTransfers(world, { transferTimeoutMs: LIMIT_S * 1000 });
+  await startTransfers(world, {});
   world.timeOutOrAbort = async () => {
     world.downloads = [...(await stopDownloads(world, "abort")), ...(await stopDownloads(world, "timeout"))];
   };

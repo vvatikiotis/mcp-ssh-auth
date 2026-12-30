@@ -44,7 +44,7 @@ import {
 } from "./transfer-calls.ts";
 import { isUploadStep } from "./transfer-limits.ts";
 import { uploadFolderLeft } from "./transfer-undo-fails.ts";
-import { failsToWrite, LIMIT, written } from "./transfer-undo.ts";
+import { failsToWrite, written } from "./transfer-undo.ts";
 import { putFailed } from "./transfer-write.ts";
 
 interface Upload extends PreparedPut {
@@ -280,9 +280,9 @@ Then("an upload step that failed keeps its own error", async (world: World) => {
   expectFails(exited, `exit 7 ${exited.target} was not changed.`, "a shell that exits");
 });
 
-/** The write step of an upload, with a short time limit in the scenario where it could stall. */
+/** The write step of an upload. */
 export const givenWriteStep = async (world: ReadWorld) => {
-  await startTransfers(world, world.info.tags.includes("@id-transfer-write-step-reads-as-login-user") ? LIMIT : {});
+  await startTransfers(world, {});
 };
 
 const swaps = (change: string) =>

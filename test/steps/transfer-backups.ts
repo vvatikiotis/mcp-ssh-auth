@@ -28,7 +28,6 @@ import {
   folderOf,
   HOLD,
   hook,
-  LIMIT_S,
   makeExisting,
   NEVER_ABORTED,
   openConnectionAt,
@@ -40,6 +39,7 @@ import {
   putWorks,
   type RemoteFile,
   remoteFile,
+  runOutOfTime,
   setClock,
   startTransfers,
   STEPS,
@@ -49,7 +49,7 @@ import {
   writeLocal,
 } from "./transfer-calls.ts";
 import { failEachWay, type FailedPut, failedPutError } from "./transfer-later-uploads.ts";
-import { LIMIT, oldContents } from "./transfer-undo.ts";
+import { oldContents } from "./transfer-undo.ts";
 import { prepareSudoPut, UPLOAD_STEPS } from "./transfer-upload.ts";
 
 interface FirstChange extends PreparedPut {
@@ -231,19 +231,21 @@ const timeOutFirst = async (world: World) => {
   const inUploadStep = put(world, what.tool, what.target, what.contents, NEVER_ABORTED);
   inUploadStep.catch(() => undefined);
   await receiving.struck();
+  runOutOfTime(world, 1);
+  const inUploadStepError = textOf(await inUploadStep);
   const stops = [...eachStop("timeout", ["existing"], STEPS.uploading, []).slice(0, 1), ...eachStop("timeout", ["existing"], STEPS.uploadChecked, [])];
   const stopped = await stopPuts(world, stops, () => undefined);
   expect(stopped.map(({ tool }) => tool)).toEqual(["ssh_put", ...PUT_TOOLS]);
-  const all = [...stopped.map((one) => ({ ...one, text: one.error })), { ...what, text: textOf(await inUploadStep) }];
+  const all = [...stopped.map((one) => ({ ...one, text: one.error })), { ...what, text: inUploadStepError }];
   receiving.release();
-  for (const { text, tool, target } of all) expect(text).toBe(`${tool} to ${HOST}:${target} timed out after ${LIMIT_S} s. ${target} was not changed.`);
+  for (const { text, tool, target } of all) expect(text).toBe(`${tool} to ${HOST}:${target} timed out after 120 s. ${target} was not changed.`);
   return all;
 };
 
 Given(
   /^a first upload of a file on a Connection that ended before it backed the file up \(it was refused, or timed out during the upload\)$/,
   async (world: World) => {
-    const { docker } = await startTransfers(world, LIMIT);
+    const { docker } = await startTransfers(world, {});
     world.ended = [...(await refuseFirst(world)), ...(await timeOutFirst(world))];
     expect(backedUpFiles(docker, Object.values(BACKUPS))).toEqual([]);
     for (const { target, before } of world.ended) expect(remoteFile(docker, target), target).toEqual(before);
@@ -271,7 +273,7 @@ Then("the file counts as not changed: the next upload of it makes the first back
 });
 
 Given("an upload created a file and then failed, removing the new file", async (world: World) => {
-  const { docker } = await startTransfers(world, LIMIT);
+  const { docker } = await startTransfers(world, {});
   world.createdThenFailed = await failEachWay(world, "new", []);
   for (const one of world.createdThenFailed) {
     expect([one.before, one.after], one.name).toEqual([undefined, undefined]);

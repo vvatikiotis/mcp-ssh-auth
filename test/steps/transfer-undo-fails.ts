@@ -31,7 +31,6 @@ import {
   isUndoOf,
   isWriteOf,
   type Kind,
-  LIMIT_S,
   OPENED,
   preparePut,
   PUT_TOOLS,
@@ -55,7 +54,6 @@ import {
   groupOf,
   isRunning,
   keptBackupsOf,
-  LIMIT,
   oldContents,
   outlivesItsKill,
   RESTORING_FAILS,
@@ -306,7 +304,7 @@ Then(
       expect(one.after, one.name).toEqual(one.before);
       const restored = `Restored ${one.target} from the backup ${BACKUPS[one.tool]}/${OPENED}${one.target}.`;
       expect(one.error, one.name).toBe(
-        `${one.tool} to ${HOST}:${one.target} timed out after ${LIMIT_S} s. ${FORGED_LINES}\n${restored}`,
+        `${one.tool} to ${HOST}:${one.target} timed out after 120 s. ${FORGED_LINES}\n${restored}`,
       );
     }
     keepBusyWhileUndoing(world);
@@ -340,7 +338,7 @@ const outlastUndoing = async (world: World, tool: PutTool, how: How): Promise<Na
   call.catch(() => undefined);
   await expect.poll(() => exists(pidFile("write")), POLL).toBe(true);
   if (how === "abort") controller.abort();
-  else advanceBy(LIMIT_S * 1000);
+  else advanceBy(120_000);
   await expect.poll(() => exists(pidFile("undo")), POLL).toBe(true);
   const pid = Number(await onLocal((fs) => fs.readFileString(pidFile("undo"))));
   advanceBy(29_999);
@@ -357,7 +355,7 @@ const outlastUndoing = async (world: World, tool: PutTool, how: How): Promise<Na
 };
 
 Given("a timeout of `ssh_put` or `ssh_put_sudo`", async (world: World) => {
-  await startTransfers(world, LIMIT);
+  await startTransfers(world, {});
 });
 
 When("the command that undoes the write fails or times out itself", async (world: World) => {
@@ -421,7 +419,7 @@ Then(
 Given(
   /^the tool call of `ssh_put` or `ssh_put_sudo` was aborted, and undoing does not undo \(see `id-transfer-not-undone`\)$/,
   async (world: World) => {
-    await startTransfers(world, LIMIT);
+    await startTransfers(world, {});
     world.damaged = [];
     world.stopped = await stopDamaged(world, "abort", [
       [killed(), ["changed before"]],

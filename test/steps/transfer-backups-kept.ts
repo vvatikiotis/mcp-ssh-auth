@@ -40,6 +40,7 @@ import {
   putWorks,
   type RemoteFile,
   remoteFile,
+  runOutOfTime,
   startTransfers,
   step,
   STEPS,
@@ -48,7 +49,7 @@ import {
   uploadedText,
 } from "./transfer-calls.ts";
 import { FORGED_LINES } from "./transfer-undo-fails.ts";
-import { failsToWrite, LIMIT, oldContents, temporaryName } from "./transfer-undo.ts";
+import { failsToWrite, oldContents, temporaryName } from "./transfer-undo.ts";
 
 interface First extends PreparedPut {
   readonly name: string;
@@ -121,6 +122,7 @@ const timeOutFirsts = async (world: World): Promise<ReadonlyArray<First>> => {
   const calls = Promise.all(firsts.map(({ tool, target, contents }) => put(world, tool, target, contents, NEVER_ABORTED)));
   calls.catch(() => undefined);
   for (const { struck } of held) await struck();
+  runOutOfTime(world, firsts.length);
   for (const result of await calls) expect(textOf(result)).toMatch(/ timed out after .* Restored \S+ from the backup \S+\.$/);
   for (const first of firsts) expectRestored(world, first);
   return firsts;
@@ -148,7 +150,7 @@ const setFirsts = (world: World, firsts: ReadonlyArray<First>) => {
 Given(
   "`ssh_put` or `ssh_put_sudo` already made the first backup of a file on this Connection, also in a call that then failed and restored the file from it, or created the file in a call that succeeded",
   async (world: World) => {
-    await startTransfers(world, LIMIT);
+    await startTransfers(world, {});
     const firsts: First[] = [];
     for (const tool of PUT_TOOLS) firsts.push(await changeFirst(world, tool), await failFirst(world, tool));
     setFirsts(world, [...firsts, ...(await timeOutFirsts(world)), ...(await createWithEach(world))]);
