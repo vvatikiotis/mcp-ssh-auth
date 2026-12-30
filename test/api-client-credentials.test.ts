@@ -5,10 +5,9 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { answerOk, connectExampleHost4, fakePass, type Respond, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
-import { elapse, type Fixture, type FixtureOptions, testClock, textOf } from "./fixture.ts";
+import { type Fixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 const SECRET = "Client-Secret-77";
@@ -60,134 +59,14 @@ const ccProfile = () =>
   `  kc:\n    host: example-host-4\n    base_url: http://localhost:${server.port}\n    auth:\n      type: client_credentials\n` +
   `      token_path: ${TOKEN_PATH}\n      client_id: ssh-secrets-mcp\n      entry: api/kc\n    deny_paths: []\n`;
 
-const start = async (options: Partial<FixtureOptions> = {}) => {
+const start = async () => {
   const pass = await fakePass(scratch, `${SECRET}\nsecond line\n`);
-  fixture = await startApiFixture(sshd, pass.path, ccProfile(), options);
+  fixture = await startApiFixture(sshd, pass.path, ccProfile());
   await connectExampleHost4(fixture, sshd);
   return { f: fixture };
 };
 
 const tokenRequests = () => server.seen.filter((r) => r.url === TOKEN_PATH);
-const apiRequests = () => server.seen.filter((r) => r.url !== TOKEN_PATH);
-
-describe("the Access token", () => {
-  test("is reused by later calls until it expires", async () => {
-    const { f } = await start();
-    await f.callTool("api_get", { profile: "kc", path: "/a" });
-    await f.callTool("api_write", { profile: "kc", method: "POST", path: "/b", body: "{}" });
-    expect(tokenRequests()).toHaveLength(1);
-    expect(apiRequests().map((r) => r.headers.authorization)).toEqual(["Bearer Access-Token-1", "Bearer Access-Token-1"]);
-  });
-
-  test("once expired, a new one is requested before the call", async () => {
-    server.token = (_req, res) => {
-      issued++;
-      res.end(JSON.stringify({ access_token: `Access-Token-${issued}`, token_type: "bearer", expires_in: 1 }));
-    };
-    const clock = testClock();
-    const { f } = await start({ clock });
-    await f.callTool("api_get", { profile: "kc", path: "/a" });
-    await Effect.runPromise(clock.adjust(1_000));
-    expect(textOf(await f.callTool("api_get", { profile: "kc", path: "/b" }))).toBe("HTTP 200 OK\nok");
-    expect(server.seen.map((r) => `${r.url} ${r.headers.authorization?.split(" ")[0]}`)).toEqual([
-      `${TOKEN_PATH} Basic`,
-      "/a Bearer",
-      `${TOKEN_PATH} Basic`,
-      "/b Bearer",
-    ]);
-    expect(apiRequests().map((r) => r.headers.authorization)).toEqual(["Bearer Access-Token-1", "Bearer Access-Token-2"]);
-  });
-
-  test("a 401 on a held token gets one new token and one repeat of the call, body included", async () => {
-    const { f } = await start();
-    await f.callTool("api_get", { profile: "kc", path: "/a" });
-    server.api = (req, res) => {
-      res.statusCode = req.headers.authorization === "Bearer Access-Token-1" ? 401 : 201;
-      res.end(res.statusCode === 401 ? "expired" : `created ${req.body}`);
-    };
-    const result = await f.callTool("api_write", { profile: "kc", method: "POST", path: "/b", body: '{"x":1}' });
-    expect(result.isError).toBeFalsy();
-    expect(textOf(result)).toBe('HTTP 201 Created\ncreated {"x":1}');
-    expect(server.seen.map((r) => `${r.method} ${r.url}`)).toEqual([`POST ${TOKEN_PATH}`, "GET /a", "POST /b", `POST ${TOKEN_PATH}`, "POST /b"]);
-    expect(apiRequests().map((r) => r.body)).toEqual(["", '{"x":1}', '{"x":1}']);
-  });
-
-  test("a second 401 is returned as the result, with no third try", async () => {
-    const { f } = await start();
-    await f.callTool("api_get", { profile: "kc", path: "/a" });
-    server.api = (_req, res) => {
-      res.statusCode = 401;
-      res.end("no");
-    };
-    const result = await f.callTool("api_get", { profile: "kc", path: "/b" });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe("HTTP 401 Unauthorized\nno");
-    expect(tokenRequests()).toHaveLength(2);
-    expect(apiRequests()).toHaveLength(3);
-  });
-
-  test("a 401 on a token fetched in the same call is returned without another token request", async () => {
-    server.api = (_req, res) => {
-      res.statusCode = 401;
-      res.end("client lacks a role");
-    };
-    const { f } = await start();
-    const result = await f.callTool("api_get", { profile: "kc", path: "/a" });
-    expect(textOf(result)).toBe("HTTP 401 Unauthorized\nclient lacks a role");
-    expect(tokenRequests()).toHaveLength(1);
-    expect(apiRequests()).toHaveLength(1);
-  });
-});
-
-describe("a failed token request", () => {
-  test("fails the call with the token endpoint's status and body, and nothing is sent to the API", async () => {
-    server.token = (_req, res) => {
-      res.statusCode = 401;
-      res.setHeader("Content-Type", "application/json");
-      res.end('{"error":"invalid_client"}');
-    };
-    const { f } = await start();
-    const result = await f.callTool("api_get", { profile: "kc", path: "/a" });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(`The token request to API profile 'kc' failed: HTTP 401 Unauthorized\n{"error":"invalid_client"}`);
-    expect(apiRequests()).toEqual([]);
-  });
-
-  test("a successful token response without an access_token fails the call and is not shown", async () => {
-    server.token = (_req, res) => res.end('{"note":"private detail"}');
-    const { f } = await start();
-    const result = await f.callTool("api_get", { profile: "kc", path: "/a" });
-    expect(textOf(result)).toBe(
-      "The token endpoint of API profile 'kc' answered HTTP 200 without a usable access_token; its response is not shown.",
-    );
-    expect(apiRequests()).toEqual([]);
-  });
-
-  test("a token type other than Bearer fails the call", async () => {
-    server.token = (_req, res) => res.end('{"access_token":"Access-Token-x","token_type":"mac"}');
-    const { f } = await start();
-    const result = await f.callTool("api_get", { profile: "kc", path: "/a" });
-    expect(textOf(result)).toBe(
-      "The token endpoint of API profile 'kc' answered HTTP 200 with a token_type other than Bearer; its response is not shown.",
-    );
-    expect(apiRequests()).toEqual([]);
-  });
-
-  test("the 15 s timeout applies to the token request too", async () => {
-    server.token = () => {};
-    const clock = testClock();
-    const { f } = await start({ apiTimeoutMs: 1_000, clock });
-    const call = f.callTool("api_get", { profile: "kc", path: "/a" });
-    await expect.poll(() => tokenRequests().length).toBe(1);
-    await elapse(clock, 1_000);
-    const result = await call;
-    expect(textOf(result)).toBe(
-      `The token request to API profile 'kc' (http://localhost:${server.port}, as seen from 'example-host-4') timed out after 1 s.`,
-    );
-    await expect.poll(() => server.aborted.map((r) => r.url)).toEqual([TOKEN_PATH]);
-    expect(apiRequests()).toEqual([]);
-  });
-});
 
 describe("Withheld output", () => {
   const WITHHELD =

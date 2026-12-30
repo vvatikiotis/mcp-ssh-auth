@@ -557,7 +557,7 @@ const vanishDuringRequest = async ({ server: { f, local, api } }: World, tool: "
   await killMasters(f);
   const result = await running;
   expect(result.isError, tool).toBe(true);
-  expect(textOf(result), tool).toMatch(/^The request to API profile 'app' \(.*\) failed: /);
+  expect(textOf(result), tool).toMatch(/^The Connection to 'example-host-4' vanished; the request to API profile 'app' may not have been sent, and ssh did not log in again\. /);
   await f.callTool("ssh_close", { host: "example-host-4" });
   expect(await local.authCount(), tool).toEqual(before);
 };

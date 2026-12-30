@@ -1014,7 +1014,8 @@ Then("the subfolder counts as running and is left alone", async (world: World) =
   }
 });
 
-const ownTemporaryFolder = async (world: World) => {
+/** A new folder that is the temporary folder (`TMPDIR`) until the scenario ends. */
+export const ownTemporaryFolder = async (world: ScenarioWorld) => {
   const folder = await temporaryFolder(world, "sst-tmp-");
   vi.stubEnv("TMPDIR", folder);
   world.context.onTestFinished(() => {
@@ -1281,7 +1282,8 @@ const CLIENT_ID = "ssh-secrets-mcp";
 const ENCODED_CREDENTIAL = Buffer.from(`${CLIENT_ID}:${CREDENTIAL}`).toString("base64");
 const SECRETS = [CREDENTIAL, ENCODED_CREDENTIAL, ACCESS_TOKEN];
 
-const keepingRemoved = (folder: string, notKept: string[]): Layer.Layer<FileSystem.FileSystem> => {
+/** Node's file system, which copies each file to `folder` before it removes it. A file that it could not copy is in `notKept`. */
+export const keepingRemoved = (folder: string, notKept: string[]): Layer.Layer<FileSystem.FileSystem> => {
   let removed = 0;
   const keep = (fs: FileSystem.FileSystem, path: string) =>
     Effect.gen(function* () {
@@ -1309,7 +1311,8 @@ const keepRemovedOnHost = (world: World, docker: DockerSshd) => {
   });
 };
 
-const filesHolding = (folders: ReadonlyArray<string>, secrets: ReadonlyArray<string>, skipped: string) =>
+/** The files in `folders`, but for those in `skipped`, that hold one of `secrets`. */
+export const filesHolding = (folders: ReadonlyArray<string>, secrets: ReadonlyArray<string>, skipped: string) =>
   onLocal((fs) =>
     Effect.gen(function* () {
       const found: string[] = [];

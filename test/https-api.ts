@@ -1,10 +1,9 @@
 /** A throwaway CA that openssl makes in a temporary folder, and HTTPS APIs on the loopback with certificates from it. */
 import { execFileSync } from "node:child_process";
-import type { IncomingHttpHeaders } from "node:http";
 import { createServer } from "node:https";
 import type { Server } from "node:net";
 import { basename, join } from "node:path";
-import { TLSSocket } from "node:tls";
+import { recordRequests, type TestApi } from "./api-server.ts";
 import { onLocal } from "./fixture.ts";
 
 /** What an HTTPS API shows. */
@@ -86,21 +85,10 @@ export const startTestCa = async (): Promise<TestCa> => {
   };
 };
 
-interface SeenHttpsRequest {
-  readonly method: string;
-  readonly url: string;
-  readonly headers: IncomingHttpHeaders;
-  /** The TLS SNI value the client sent; false or null for none. */
-  readonly servername: string | false | null;
-}
-
-/** An HTTPS API that records each request and answers `secure ok`. It drops the connection of one to `/drop`. */
-export interface HttpsApi {
-  readonly port: number;
-  readonly seen: SeenHttpsRequest[];
+/** An HTTPS API. By default it answers `secure ok`. */
+export interface HttpsApi extends TestApi {
   /** From now on, show this certificate. */
   readonly show: (certificate: ServerCertificate) => void;
-  readonly stop: () => Promise<void>;
 }
 
 /** Listen on a free port of the loopback, and return the port. */
@@ -112,20 +100,14 @@ export const listenOnLoopback = async (server: Server): Promise<number> => {
 };
 
 export const startHttpsApi = async (certificate: ServerCertificate): Promise<HttpsApi> => {
-  const seen: SeenHttpsRequest[] = [];
-  const server = createServer({ ...certificate }, (req, res) => {
-    const servername = req.socket instanceof TLSSocket ? req.socket.servername : null;
-    seen.push({ method: req.method ?? "", url: req.url ?? "", headers: req.headers, servername });
-    if (req.url === "/drop") req.socket.destroy();
-    else res.end("secure ok");
-  });
-  return {
+  const { api, listener } = recordRequests((_req, res) => res.end("secure ok"));
+  const server = createServer({ ...certificate }, listener);
+  return Object.assign(api, {
     port: await listenOnLoopback(server),
-    seen,
-    show: (other) => server.setSecureContext({ ...other }),
+    show: (other: ServerCertificate) => server.setSecureContext({ ...other }),
     stop: async () => {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     },
-  };
+  });
 };

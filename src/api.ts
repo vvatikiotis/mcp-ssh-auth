@@ -112,6 +112,8 @@ const expiresIn = (value: unknown): number | undefined => {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 };
 
+const CONNECT_AGAIN = "Call ssh_connect to open a new Connection.";
+
 /**
  * Added to every failure of an `api_write` request that may have reached the API. An aborted call gets no result
  * (MCP sends none for a cancelled request), so the `api_write` description says it too.
@@ -224,12 +226,16 @@ export const makeApi = (options: ApiOptions): Api => {
   /** The failure text of a request that got no whole response; `what` names it ("the request", "the token request"). */
   const failureText = (profile: ApiProfile, what: string, error: HttpError) =>
     Effect.gen(function* () {
-      const open = yield* options.connections.isOpen(profile.host).pipe(Effect.catchTag("ToolError", () => Effect.succeed(true)));
-      if (!open) {
-        return `The Connection to '${profile.host}' vanished; ${what} to API profile '${profile.name}' may not have been sent, and ssh did not log in again. Call ssh_connect to open a new Connection.`;
+      const vanished = yield* options.connections.vanishedAfterRequest(profile.host);
+      if (vanished && !error.timedOut) {
+        const sent = error.mayHaveBeenSent ? "may not have been sent" : "was not sent";
+        return `The Connection to '${profile.host}' vanished; ${what} to API profile '${profile.name}' ${sent}, and ssh did not log in again. ${CONNECT_AGAIN}`;
       }
       const to = `${capitalize(what)} to API profile '${profile.name}' (${profile.baseUrlAsWritten}, as seen from '${profile.host}')`;
-      if (error.timedOut) return `${to} timed out after ${options.requestTimeoutMs / 1000} s.`;
+      if (error.timedOut) {
+        const timedOut = `${to} timed out after ${options.requestTimeoutMs / 1000} s`;
+        return vanished ? `${timedOut}, and the Connection to '${profile.host}' vanished. ssh did not log in again. ${CONNECT_AGAIN}` : `${timedOut}.`;
+      }
       return error.untrustedIssuer ? `${to} failed: ${error.message}. ${UNTRUSTED_ISSUER_ADVICE}` : `${to} failed: ${error.message}`;
     });
 

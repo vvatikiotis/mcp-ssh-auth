@@ -56,7 +56,7 @@ export const testCa = shared(async () => {
 export const httpsApi = shared(async () => {
   const ca = await testCa();
   const api = await startHttpsApi(await ca.serverCertificate(FOR_LOCALHOST));
-  return { ...api, ca: ca.pem };
+  return Object.assign(api, { ca: ca.pem });
 });
 
 /** The real `pass` with a throwaway store and gpg key. */

@@ -3,10 +3,11 @@
  * request, a fake `pass` that prints a chosen entry, and an MCP server whose config file names both.
  */
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TLSSocket } from "node:tls";
 import { expect } from "vitest";
 import { type Fixture, type FixtureOptions, startFixture, textOf } from "./fixture.ts";
 import type { TestSshd } from "./sshd.ts";
@@ -19,41 +20,36 @@ export interface SeenRequest {
   readonly url: string;
   readonly headers: IncomingHttpHeaders;
   body: string;
+  /** Over TLS, the SNI value that the client sent; false for none. */
+  readonly servername?: string | false | null;
 }
 
 export type Respond = (req: SeenRequest, res: ServerResponse) => void;
 
-/** The API: answers each request with `respond` once its whole body has arrived, and records what it got. */
-export interface TestApi {
-  readonly port: number;
+/** What an API got, and how it answers: each request with `respond`, once its whole body has arrived. */
+export interface RecordedApi {
   readonly seen: SeenRequest[];
   respond: Respond;
   /** Requests whose connection closed before an answer. */
   readonly aborted: SeenRequest[];
   /** Forget the requests seen, and answer with the default `respond` again. */
   readonly reset: () => void;
+}
+
+/** An API on a port of the loopback. */
+export interface TestApi extends RecordedApi {
+  readonly port: number;
   readonly stop: () => Promise<void>;
 }
 
 /** Answers every request with 200 and `ok`. */
 export const answerOk: Respond = (_req, res) => res.end("ok");
 
-export async function startTestApi(defaultRespond: Respond = answerOk): Promise<TestApi> {
+/** An API that no server listens for yet: `listener` is for an HTTP or HTTPS server. */
+export const recordRequests = (defaultRespond: Respond) => {
   const seen: SeenRequest[] = [];
   const aborted: SeenRequest[] = [];
-  const server = createServer((req, res) => {
-    const request: SeenRequest = { method: req.method ?? "", url: req.url ?? "", headers: req.headers, body: "" };
-    seen.push(request);
-    res.on("close", () => {
-      if (!res.writableFinished) aborted.push(request);
-    });
-    req.setEncoding("utf8");
-    req.on("data", (chunk: string) => (request.body += chunk));
-    req.on("end", () => api.respond(request, res));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const api: TestApi = {
-    port: (server.address() as AddressInfo).port,
+  const api: RecordedApi = {
     seen,
     aborted,
     respond: defaultRespond,
@@ -62,12 +58,37 @@ export async function startTestApi(defaultRespond: Respond = answerOk): Promise<
       aborted.length = 0;
       api.respond = defaultRespond;
     },
+  };
+  const listener = (req: IncomingMessage, res: ServerResponse) => {
+    const request: SeenRequest = {
+      method: req.method ?? "",
+      url: req.url ?? "",
+      headers: req.headers,
+      body: "",
+      ...(req.socket instanceof TLSSocket && { servername: req.socket.servername }),
+    };
+    seen.push(request);
+    res.on("close", () => {
+      if (!res.writableFinished) aborted.push(request);
+    });
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => (request.body += chunk));
+    req.on("end", () => api.respond(request, res));
+  };
+  return { api, listener };
+};
+
+export async function startTestApi(defaultRespond: Respond = answerOk): Promise<TestApi> {
+  const { api, listener } = recordRequests(defaultRespond);
+  const server = createServer(listener);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return Object.assign(api, {
+    port: (server.address() as AddressInfo).port,
     stop: async () => {
       server.closeAllConnections();
       await new Promise((r) => server.close(r));
     },
-  };
-  return api;
+  });
 }
 
 /** A fake `pass` in a new folder under `dir`: it records its arguments, and prints `output` exactly. */

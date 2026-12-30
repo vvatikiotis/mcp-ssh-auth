@@ -146,7 +146,8 @@ Then("the Credential or Access token is never replaced by a placeholder or remov
 
 const KEPT_BYTES = 51_200;
 const sudoCutBefore = (suffix: string) => `printf 'zzzz${suffix}'; head -c ${KEPT_BYTES - suffix.length} /dev/zero | tr '\\0' y`;
-const bodyCutBefore = (suffix: string) => `cut away\n${suffix}${Array.from({ length: 2000 }, (_, i) => `line ${i}`).join("\n")}`;
+/** A body whose first line is cut away, so that the text for the agent starts with `suffix`. */
+export const bodyCutBefore = (suffix: string) => `cut away\n${suffix}${Array.from({ length: 2000 }, (_, i) => `line ${i}`).join("\n")}`;
 
 Given("the output was truncated", async (world: World) => {
   const suffixes = (secret: string) => [secret.slice(-4), secret.slice(-3)];

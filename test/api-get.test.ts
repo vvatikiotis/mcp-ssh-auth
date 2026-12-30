@@ -4,11 +4,10 @@
  */
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { connectExampleHost4, fakePass, startApiFixture, startTestApi, type TestApi } from "./api-server.ts";
-import { failingFileSystem } from "./failing-file-system.ts";
-import { elapse, type Fixture, type FixtureOptions, testClock, textOf } from "./fixture.ts";
+import { type Fixture, textOf } from "./fixture.ts";
 import { startSshd, type TestSshd } from "./sshd.ts";
 
 const CREDENTIAL = "Bearer-Test-Credential-42";
@@ -40,7 +39,6 @@ interface StartOptions {
   readonly api?: string;
   /** What the fake pass prints; default: CREDENTIAL and a second line. */
   readonly entry?: string;
-  readonly fixture?: Partial<FixtureOptions>;
 }
 
 const appProfile = () =>
@@ -48,7 +46,7 @@ const appProfile = () =>
 
 const start = async (options: StartOptions = {}) => {
   const pass = await fakePass(scratch, options.entry ?? `${CREDENTIAL}\nsecond line\n`);
-  fixture = await startApiFixture(sshd, pass.path, options.api ?? appProfile(), options.fixture);
+  fixture = await startApiFixture(sshd, pass.path, options.api ?? appProfile());
   return { f: fixture, pass };
 };
 
@@ -112,22 +110,6 @@ describe("an entry pass cannot read", () => {
       `pass could not read entry api/app (exit 1). The Operator sees why with: PASSWORD_STORE_DIR=${fixture.passStore} pass show api/app > /dev/null. Nothing was sent.`,
     );
     expect(api.seen).toHaveLength(0);
-  });
-});
-
-describe("the forward", () => {
-  test("a request that fails while the control socket cannot be checked gives the request's own failure, never a vanished Connection", async () => {
-    let failing = false;
-    const fileSystem = failingFileSystem((method, p) => (failing && method === "access" && basename(p).startsWith("ctl-") ? "EACCES" : undefined));
-    const { f } = await start({ fixture: { fileSystem } });
-    await connect(f);
-    api.respond = (_req, res) => {
-      failing = true;
-      res.socket?.destroy();
-    };
-    const result = await f.callTool("api_get", { profile: "app", path: "/a" });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(`The request to API profile 'app' (http://localhost:${api.port}, as seen from 'example-host-4') failed: socket hang up`);
   });
 });
 
@@ -212,19 +194,6 @@ describe("responses", () => {
     const down = await f.callTool("api_get", { profile: "app", path: "/down" });
     expect(down.isError).toBe(true);
     expect(textOf(down)).toBe("HTTP 503 Service Unavailable\ndown");
-  });
-
-  test("a redirect is not followed, and its Location header is not returned", async () => {
-    const { f } = await start();
-    await connect(f);
-    api.respond = (_req, res) => {
-      res.writeHead(302, { Location: "/elsewhere" });
-      res.end("moved");
-    };
-    const result = await f.callTool("api_get", { profile: "app", path: "/old" });
-    expect(result.isError).toBeFalsy();
-    expect(textOf(result)).toBe("HTTP 302 Found\nmoved");
-    expect(api.seen.map((r) => r.url)).toEqual(["/old"]);
   });
 
   test.each([
@@ -317,33 +286,5 @@ describe("Withheld output", () => {
     api.respond = (_req, res) => res.end(`${CREDENTIAL.slice(0, -3)}\n${CREDENTIAL.slice(-3)}${lines.join("\n")}`);
     const result = await f.callTool("api_get", { profile: "app", path: "/long" });
     expect(textOf(result)).toMatch(/^HTTP 200 OK\n\[Output truncated/);
-  });
-});
-
-describe("timeout and abort", () => {
-  test("a request with no answer in time fails, and the API sees it cancelled", async () => {
-    const clock = testClock();
-    const { f } = await start({ fixture: { apiTimeoutMs: 1_000, clock } });
-    await connect(f);
-    api.respond = () => {};
-    const call = f.callTool("api_get", { profile: "app", path: "/slow" });
-    await expect.poll(() => api.seen.length).toBe(1);
-    await elapse(clock, 1_000);
-    const result = await call;
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(`The request to API profile 'app' (http://localhost:${api.port}, as seen from 'example-host-4') timed out after 1 s.`);
-    await expect.poll(() => api.aborted.map((r) => r.url)).toEqual(["/slow"]);
-  });
-
-  test("aborting the tool call cancels the request", async () => {
-    const { f } = await start();
-    await connect(f);
-    api.respond = () => {};
-    const abort = new AbortController();
-    const call = f.callTool("api_get", { profile: "app", path: "/slow" }, abort.signal);
-    await expect.poll(() => api.seen.length).toBe(1);
-    abort.abort();
-    await expect(call).rejects.toThrow();
-    await expect.poll(() => api.aborted.map((r) => r.url)).toEqual(["/slow"]);
   });
 });
