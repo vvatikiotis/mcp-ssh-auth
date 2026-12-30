@@ -125,7 +125,7 @@ export const expectSentByServer = async (
   const profiles = Object.entries(auths).map(([name, auth]) => onExampleHost2(name, ON_THE_HOST, { auth }));
   world.docker = await startOnDocker(world, profiles.join(""), {});
   await openOnHost(world, world.docker, [{ onHost: HOST_PORT, api: api.port }]);
-  api.respond = issueTokens();
+  api.respond = issueTokens({});
   const now = watchPidsOnHost(world, world.docker);
   world.watch = watchPrograms(world);
   world.loginsBefore = loginsSeen(world.docker);

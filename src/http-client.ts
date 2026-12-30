@@ -79,7 +79,7 @@ export const sendHttp = (req: HttpRequest): Effect.Effect<HttpResponse, HttpErro
         socketPath: req.socketPath,
         method: req.method,
         path: req.path,
-        headers: req.headers,
+        headers: { ...req.headers, ...(req.body !== undefined && { "Content-Length": String(Buffer.byteLength(req.body)) }) },
         agent: false,
         setHost: false,
       } as const;

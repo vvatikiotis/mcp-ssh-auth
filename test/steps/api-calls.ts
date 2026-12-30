@@ -13,7 +13,7 @@ import { Given, Then } from "quickpickle";
 import { expect } from "vitest";
 import type { Respond } from "../api-server.ts";
 import type { DockerSshd } from "../docker-sshd.ts";
-import { type FixtureOptions, textOf } from "../fixture.ts";
+import { type Fixture, type FixtureOptions, textOf } from "../fixture.ts";
 import {
   type ApiServer,
   type ApiTool,
@@ -76,15 +76,31 @@ export const startApi = async (world: ApiWorld, profiles: string, options: Parti
   return world.server;
 };
 
-/** An API that is its own token endpoint: it gives `Access-Token-1`, `Access-Token-2` and so on, each with a refresh token. */
-export const issueTokens = (): Respond => {
+/**
+ * An API that is its own token endpoint: it gives `Access-Token-1`, `Access-Token-2` and so on, each with a refresh token.
+ * `fields` replace fields of the token response; undefined: left out.
+ */
+export const issueTokens = (fields: Readonly<Record<string, unknown>>): Respond => {
   let issued = 0;
   return (req, res) => {
     if (req.url !== TOKEN_PATH) return res.end("ok");
     issued += 1;
-    const token = { access_token: `Access-Token-${issued}`, refresh_token: `Refresh-Token-${issued}`, token_type: "Bearer", expires_in: 3600 };
+    const token = { access_token: `Access-Token-${issued}`, refresh_token: `Refresh-Token-${issued}`, token_type: "Bearer", expires_in: 3600, ...fields };
     return res.end(JSON.stringify(token));
   };
+};
+
+/** Every message that the MCP server sends to the harness from now on. */
+export const recordMessages = ({ client }: Fixture): ReadonlyArray<unknown> => {
+  const { transport } = client;
+  if (transport?.onmessage === undefined) throw new Error("the harness is not connected");
+  const { onmessage } = transport;
+  const messages: unknown[] = [];
+  transport.onmessage = (message, extra) => {
+    messages.push(message);
+    onmessage(message, extra);
+  };
+  return messages;
 };
 
 /** The ssh commands so far that added a forward. */
@@ -162,7 +178,8 @@ Given(/^an `(api_get)` or `(api_write)` call$/, (world: ApiWorld, get: ApiTool, 
   world.tools = [get, write];
 });
 
-Then("the call fails without sending anything", async (world: ApiWorld) => {
+/** Each of the world's `unsent` calls failed with its text, before `pass` ran and before a forward was added. */
+export const expectUnsent = async (world: ApiWorld) => {
   const { f, api } = world.server;
   expect(world.unsent.length).toBeGreaterThan(0);
   for (const { name, result, text } of world.unsent) {
@@ -174,6 +191,8 @@ Then("the call fails without sending anything", async (world: ApiWorld) => {
   expect(await forwardSockets(world.server)).toEqual([]);
   expectText(await callsOn(f, GOOD_PROFILE), OK);
   expect(api.seen).toHaveLength(2);
-});
+};
+
+Then("the call fails without sending anything", expectUnsent);
 
 Then(/^the profile is bad \(see `id-config-bad-profile`\)$/, expectBadProfiles);

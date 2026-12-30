@@ -27,7 +27,7 @@ const callWith = async (world: ApiWorld, auth: string, credential: string) => {
   await (await programsOf(world)).answer(`${credential}\nsecond line\n`, 0);
   const { port } = await testApi();
   const { f, api } = await startApi(world, onExampleHost2(EXAMPLE_PROFILE, `http://localhost:${port}`, { auth }), {});
-  api.respond = issueTokens();
+  api.respond = issueTokens({});
   expectText(await callsOn(f, EXAMPLE_PROFILE), OK);
   expect(await passRuns(world)).toEqual([READ_ENTRY, READ_ENTRY]);
 };
@@ -132,7 +132,7 @@ Then("the call fails and nothing is sent", async (world: AuthWorld) => {
 
   const credential = `Cred${NOT_IN_A_HEADER.join("")}ential`;
   await (await programsOf(world)).answer(`${credential}\n`, 0);
-  api.respond = issueTokens();
+  api.respond = issueTokens({});
   for (const { profile } of ENCODED) expectText(await callsOn(f, profile), OK);
   const [read, written, tokenRequest, ...withToken] = api.seen;
   if (read === undefined || written === undefined || tokenRequest === undefined) throw new Error("three requests with the Credential");

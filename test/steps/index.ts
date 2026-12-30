@@ -1,9 +1,16 @@
 /** The step definitions of the scenarios in `features/`: import each feature's step file here. */
+import "./aborted-call.ts";
+import "./api-agent.ts";
+import "./api-applied.ts";
 import "./api-auth.ts";
+import "./api-base-url.ts";
 import "./api-ca-file.ts";
 import "./api-calls.ts";
+import "./api-failures.ts";
 import "./api-forward.ts";
 import "./api-https.ts";
+import "./api-lost-connection.ts";
+import "./api-tokens.ts";
 import "./broken-timeouts.ts";
 import "./config-include.ts";
 import "./config.ts";

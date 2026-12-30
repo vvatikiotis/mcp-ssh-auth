@@ -161,6 +161,11 @@ export interface Connections {
    * cannot be checked: the error names the socket and the error code.
    */
   readonly isOpen: (alias: string) => Effect.Effect<boolean, ToolError, FileSystem.FileSystem>;
+  /**
+   * After a request through a forward failed: whether the Connection vanished. It did when its control socket is gone,
+   * or when `ssh -O check` finds no master behind it; it is then dropped from the record. In doubt it is false.
+   */
+  readonly vanishedAfterRequest: (alias: string) => Effect.Effect<boolean, never, FileSystem.FileSystem>;
   readonly connect: (request: ConnectRequest) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem | SecureRandom.SecureRandom>;
   readonly run: (host: string, command: string, timeoutMs: number) => Effect.Effect<ToolResult, ToolError, FileSystem.FileSystem>;
   /**
@@ -852,27 +857,40 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         (code) =>
           `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and its control socket ${handle.controlPath} cannot be checked: ${code}. ${unknownOutcome}`,
       );
-      const gone = !there || (yield* masterGone(host, handle, unknownOutcome));
+      const found = there ? yield* checkMaster(handle) : "gone";
+      if (typeof found === "object") {
+        return yield* new ToolError({
+          message: `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and ssh -O check on its control socket ${handle.controlPath} failed: ${found.why}. ${unknownOutcome}`,
+          cause: undefined,
+        });
+      }
+      const gone = found === "gone";
       if (gone && open.get(host)?.handle === handle) yield* forget(host);
       return gone;
     });
 
-  const masterGone = (host: string, handle: ConnectionHandle, unknownOutcome: string) =>
+  const checkMaster = (handle: ConnectionHandle): Effect.Effect<"open" | "gone" | { readonly why: string }> =>
     Effect.gen(function* () {
       const socket = handle.controlPath;
       const check = yield* runProcess(SSH_BIN, checkArgs(handle), { env: sshEnv(options.ssh.env), timeoutMs: CONTROL_TIMEOUT_MS, warn: options.warn });
-      if (!check.timedOut && check.code === 0) return false;
+      if (!check.timedOut && check.code === 0) return "open";
       const line = sshReason(check.stderr);
       const goneLines = [`Control socket connect(${socket}): Connection refused`, `Control socket connect(${socket}): No such file or directory`];
-      if (!check.timedOut && check.code === 255 && goneLines.includes(line)) return true;
+      if (!check.timedOut && check.code === 255 && goneLines.includes(line)) return "gone";
       const why = check.timedOut
         ? `timed out after ${CONTROL_TIMEOUT_MS / 1000} s`
         : line.replace(/\.$/, "") || (check.code === null ? "ssh was stopped by a signal" : `ssh exited with ${check.code}`);
-      return yield* new ToolError({
-        message: `Cannot tell whether the Connection to '${host}' vanished: ssh exited with 255, and ssh -O check on its control socket ${socket} failed: ${why}. ${unknownOutcome}`,
-        cause: undefined,
-      });
+      return { why };
     });
+
+  const vanishedAfterRequest: Connections["vanishedAfterRequest"] = (alias) =>
+    Effect.gen(function* () {
+      const connection = yield* current(alias);
+      if (connection === undefined) return true;
+      const gone = (yield* checkMaster(connection.handle)) === "gone";
+      if (gone && open.get(alias) === connection) yield* forget(alias);
+      return gone;
+    }).pipe(Effect.catchTag("ToolError", () => Effect.succeed(false)));
 
   const vanishedError = (host: string) =>
     new ToolError({
@@ -1019,6 +1037,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
 
   return {
     isOpen: (alias) => current(alias).pipe(Effect.map((connection) => connection !== undefined)),
+    vanishedAfterRequest,
     connect,
     run,
     runSudo,

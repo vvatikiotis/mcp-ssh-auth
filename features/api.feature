@@ -225,43 +225,43 @@ Feature: Calling a REST API
     Given a `client_credentials` profile needs an Access token
     Then the client authenticates with `client_secret_basic` only: `Authorization: Basic base64(urlencode(client_id):urlencode(secret))`, as RFC 6749 section 2.3.1 requires
 
-  @id-api-token-memory-only @approved
+  @id-api-token-memory-only
   Scenario: The Access token stays in memory
     Given the MCP server holds an Access token
     Then it stays in MCP server memory only, is never written to disk, and is never returned to the agent
 
-  @id-api-token-expired @approved
+  @id-api-token-expired
   Scenario: The Access token has expired
     Given a `client_credentials` profile
     When the Access token has expired
     Then the MCP server requests a new one before the call
     And expiry counts from when the token request was sent
 
-  @id-api-token-no-expires-in @approved
+  @id-api-token-no-expires-in
   Scenario: A token response without `expires_in`
     Given a `client_credentials` profile
     And its token response has no `expires_in`
     Then the Access token is used until the API answers 401
 
-  @id-api-token-401-held @approved
+  @id-api-token-401-held
   Scenario: 401 to an Access token held from an earlier call
     Given the API answers 401 to an Access token held from an earlier call
     Then the MCP server requests a new one, once, and repeats the call once
 
-  @id-api-token-401-fresh @approved
+  @id-api-token-401-fresh
   Scenario: 401 to an Access token fetched for this call
     A new Access token would not help.
 
     Given the API answers 401 to an Access token fetched for this call
     Then that 401 is the result
 
-  @id-api-token-request-fails @approved
+  @id-api-token-request-fails
   Scenario: The token request fails
     Given the token request fails
     Then the API call fails with the token endpoint's HTTP status
     And the response body is subject to `features/withheld.feature`
 
-  @id-api-token-no-access-token @approved
+  @id-api-token-no-access-token
   Scenario: A successful token response without a usable `access_token`
     Given the token endpoint answers with success
     And the `access_token` in its response is missing, empty, not text, or holds a space or a character outside printable ASCII
@@ -271,7 +271,7 @@ Feature: Calling a REST API
       The token endpoint of API profile 'example-host-2-keycloak' answered HTTP 200 without a usable access_token; its response is not shown.
       """
 
-  @id-api-token-type-other @approved
+  @id-api-token-type-other
   Scenario: A successful token response with a `token_type` other than Bearer
     Letter case is ignored, and a missing `token_type` counts as Bearer.
 
@@ -283,91 +283,116 @@ Feature: Calling a REST API
       The token endpoint of API profile 'example-host-2-keycloak' answered HTTP 200 with a token_type other than Bearer; its response is not shown.
       """
 
-  @id-api-agent-sets-only @approved
+  @id-api-agent-sets-only
   Scenario: What the agent can set
     Given an `api_get` or `api_write` call
     Then the agent sets only `path` (with its query string), and for `api_write` the method, the body and `Content-Type`
     And it cannot set any other header, so it cannot set, read or replace `Authorization` or `Cookie`
 
-  @id-api-write-body-text @approved
+  @id-api-write-body-text
   Scenario: The body of `api_write` is text only
     Given an `api_write` call with a body
     Then the body is text only; binary request bodies are not supported
 
-  @id-api-write-body-default-type @approved
+  @id-api-write-body-default-type
   Scenario: A body with no `content_type`
     Given an `api_write` call with a body and no `content_type`
     Then `Content-Type` is `application/json`
 
-  @id-api-write-empty-body @approved
+  @id-api-write-empty-body
   Scenario: An empty string is a body
     Given an `api_write` call whose body is an empty string
     Then it is a body
 
-  @id-api-write-content-type-invalid @approved
+  @id-api-write-content-type-invalid
   Scenario: A `content_type` without a body, or outside printable ASCII
     Given an `api_write` call with `content_type` without a body, or with a character outside printable ASCII
     Then the call fails without sending anything
 
-  @id-api-write-method @approved
+  @id-api-write-method
   Scenario: The methods of `api_write`
     Given an `api_write` call
     Then its `method` is exactly `POST`, `PUT`, `PATCH` or `DELETE`
 
-  @id-api-write-method-get @approved
+  @id-api-write-method-get
   Scenario: `api_write` with `GET`
     Given an `api_write` call with the method `GET`
     Then the call fails, saying to use `api_get`
 
-  @id-api-write-method-lower-case @approved
+  @id-api-write-method-lower-case
   Scenario: `api_write` with a method in lower case
     Given an `api_write` call with a method in lower case
     Then it fails, giving the method in capitals
 
-  @id-api-no-redirects @approved
+  @id-api-no-redirects
   Scenario: No redirects
     Given an `api_get` or `api_write` call
     Then the MCP server's HTTP client follows no redirects
 
-  @id-api-http-https-only @approved
+  @id-api-http-https-only
   Scenario: Only `http` and `https` base URLs
     Given an API profile
     Then the MCP server's HTTP client accepts only `http` and `https` base URLs
 
-  @id-api-base-url-bad @approved
+  @id-api-base-url-bad
   Scenario: A `base_url` with a user name, password, query string or fragment
     Given a `base_url` with a user name or password, a query string or a fragment
     Then the profile is bad (see `id-config-bad-profile`)
 
-  @id-api-base-url-path @approved
+  @id-api-base-url-path
   Scenario: A path in `base_url`
     Given a path in `base_url` (for example `http://localhost:8080/api`)
     Then it goes in front of every request's `path`
 
-  @id-api-request-timeout @approved
+  @id-api-request-timeout
   Scenario: The timeout of an HTTP request
     Given an `api_get` or `api_write` call
     Then each HTTP request, including the token request, times out after 15 s
 
-  @id-api-request-aborted @approved
+  @id-api-connection-vanished
+  Scenario: The Connection vanished, and its sockets are still there
+    A killed ssh master leaves its sockets behind. So after a request that failed, the MCP server asks the master with `ssh -O check`, as in `id-tools-exit-255-check`.
+
+    Given an API profile whose forward is open
+    When the ssh master of its Connection is killed, and its sockets stay
+    Then the next `api_get` or `api_write` call on it fails, nothing is sent, and ssh does not log in again
+    And the error on the API profile `example-host-2-app` is:
+      """
+      The Connection to 'example-host-2' vanished; the request to API profile 'example-host-2-app' was not sent, and ssh did not log in again. Call ssh_connect to open a new Connection.
+      """
+    And the Connection no longer counts as open
+    And when the master is killed during the request, the error says `may not have been sent` instead of `was not sent`
+
+  @id-api-timeout-connection-vanished
+  Scenario: A request times out, and its Connection vanished
+    The error does not say that one caused the other: the MCP server cannot know it.
+
+    Given an `api_get` or `api_write` request timed out, and its Connection vanished
+    Then for the API profile `example-host-2-app` at `http://localhost:8080` the error is:
+      """
+      The request to API profile 'example-host-2-app' (http://localhost:8080, as seen from 'example-host-2') timed out after 15 s, and the Connection to 'example-host-2' vanished. ssh did not log in again. Call ssh_connect to open a new Connection.
+      """
+    And for `api_write` it also says that the API may still have applied the change
+
+  @id-api-request-aborted
   Scenario: The tool call is aborted
     Given an `api_get` or `api_write` call
     When the tool call is aborted
     Then the request is cancelled
 
-  @id-api-write-may-have-applied @approved
+  @id-api-write-may-have-applied
   Scenario: An `api_write` request fails after it may have reached the API
     Given an `api_write` request fails after it may have reached the API (it timed out, the connection dropped, or the Connection vanished)
     Then the error says the API may still have applied the change
     And it does not say so when the MCP server is sure that the request was not sent, for example when the check of the API's certificate failed, or when the request timed out or the connection dropped before that check was complete
     And in case of doubt, it says so
 
-  @id-api-write-aborted-warning @approved
+  @id-api-write-aborted-warning
   Scenario: An `api_write` call is aborted
     Given an `api_write` call is aborted
     Then MCP returns no result to the agent, so the tool's description carries the same warning as `id-api-write-may-have-applied`
 
-  @id-api-request-fails-socket-unchecked @approved
+  @id-api-request-fails-socket-unchecked
   Scenario: A request fails, and the control socket cannot be checked
     Given a request fails and the control socket of its Connection cannot be checked
     Then the error gives the request's own failure

@@ -41,9 +41,6 @@
   "test/api-get.test.ts": {
     "effecttsgo(node-builtin-import)": 1
   },
-  "test/api-https.test.ts": {
-    "effecttsgo(node-builtin-import)": 1
-  },
   "test/api-server.ts": {
     "effecttsgo(node-builtin-import)": 1,
     "typescript(consistent-type-assertions)": 1

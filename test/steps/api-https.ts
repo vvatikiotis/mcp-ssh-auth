@@ -84,7 +84,8 @@ export const startHttps = async (world: ScenarioWorld, certificate: ServerCertif
 export const writeFiles = (folder: string, files: Readonly<Record<string, string>>) =>
   onLocal((fs) => Effect.forEach(Object.entries(files), ([name, text]) => fs.writeFileString(join(folder, name), text)));
 
-const withFiles = (files: Readonly<Record<string, string>>): Partial<FixtureOptions> => ({
+/** Options of a server in whose config folder each of `files`, a text by its name, is there from the start. */
+export const withFiles = (files: Readonly<Record<string, string>>): Partial<FixtureOptions> => ({
   beforeStart: async ({ configDir }) => {
     await writeFiles(configDir, files);
   },
@@ -95,7 +96,7 @@ interface Target {
   readonly url: string;
   readonly host: string;
   readonly sni: string | false | undefined;
-  readonly seen: ReadonlyArray<Pick<SeenRequest, "method" | "url" | "headers"> & { readonly servername?: string | false | null }>;
+  readonly seen: ReadonlyArray<SeenRequest>;
 }
 
 Then(/^the request carries the `Host` header \(and, for `https`, the TLS SNI value\) of `base_url`$/, async (world: ApiWorld) => {

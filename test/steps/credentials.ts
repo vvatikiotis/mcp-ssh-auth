@@ -776,9 +776,10 @@ Given("the MCP server reads an entry", async (world: World) => {
   await everyCallReads(world);
 });
 
-When("the tool call is aborted", (world: World) => {
+/** Abort the calls that read an entry. */
+export const abortReads = (world: Pick<World, "abort">) => {
   world.abort();
-});
+};
 
 Then("reading the entry is cancelled", async (world: World) => {
   for (const { name, result } of world.calls) await expect(result, name).rejects.toThrow();
