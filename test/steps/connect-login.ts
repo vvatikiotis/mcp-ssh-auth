@@ -256,7 +256,7 @@ const connectWithUnreadableStores = async (world: World, sshConfig: (user: strin
       unreadable.push({ name: `${login.tool}, ${name}`, code, side, host: HOST, readable, before, result });
     }
   }
-  expect(unreadable).toHaveLength(3 * LOGINS.length);
+  expect(unreadable).toHaveLength(4 * LOGINS.length);
   world.unreadable = unreadable;
 };
 

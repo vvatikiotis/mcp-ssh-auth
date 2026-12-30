@@ -48,11 +48,18 @@ export interface PassCommand {
 
 /**
  * `pass` or `gpg`: the configured path, or else the first program by that name in `folders`. Fails when none is found,
- * or when a candidate cannot be checked: the search never goes on past it.
+ * or when the configured path or a candidate cannot be checked: the search never goes on past it.
  */
 const find = (name: "pass" | "gpg", key: "pass_path" | "gpg_path", configured: string | undefined, folders: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    if (configured !== undefined) return configured;
+    if (configured !== undefined) {
+      const check = yield* Effect.sync(() => checkExecutable(configured));
+      if (check._tag !== "Unchecked") return configured;
+      return yield* new CredentialError({
+        message: `Cannot read Credentials: ${configured}, which ${key} names, cannot be checked (${check.code}). The Operator makes it readable by this OS user, or changes ${key} in the config file.`,
+        cause: check.cause,
+      });
+    }
     for (const folder of folders) {
       const path = join(folder, name);
       const check = yield* Effect.sync(() => checkExecutable(path));

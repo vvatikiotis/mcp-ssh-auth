@@ -719,7 +719,7 @@ Then("each entry it affects says so in its `problem`, naming the `pass` store an
       affected.push({ name: `${host}, ${name}`, code, store: f.passStore, before: entryOf(before, host), after: entryOf(after, host) });
     }
   }
-  expect(affected).toHaveLength(9);
+  expect(affected).toHaveLength(12);
   for (const { name, code, store, before, after } of affected) {
     expect(before, name).not.toHaveProperty("problem");
     expect(after["problem"], name).toBe(

@@ -1,7 +1,6 @@
 /**
  * ssh_get as the Login user, on the Docker sshd: a Linux Host, as `id-transfer-linux-host` requires. `keyuser` logs
- * in with the test key. Tests write the Host's files as `keyuser` with `docker exec`, outside any Connection. The
- * refusals that come before the Host is reached are in transfer.test.ts.
+ * in with the test key. Tests write the Host's files as `keyuser` with `docker exec`, outside any Connection.
  */
 import { createHash } from "node:crypto";
 import { join } from "node:path";

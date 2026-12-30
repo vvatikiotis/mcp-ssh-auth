@@ -1,5 +1,5 @@
 import { Data, Effect, FileSystem } from "effect";
-import { errorCode, nodeError } from "./files.ts";
+import { errorCode, exists, isMissing, nodeError } from "./files.ts";
 import { shellWord } from "./shell.ts";
 
 /** A `pass` command for the Operator to run in a terminal, on the `pass` store `store`. */
@@ -16,13 +16,13 @@ const storeFix = (code: string | undefined) =>
  */
 export class PassStoreError extends Data.TaggedError("PassStoreError")<{ readonly message: string; readonly cause: unknown }> {}
 
-const isMissingFolder = (cause: unknown, folder: string) =>
-  errorCode(cause) === "ENOENT" && cause instanceof Error && "path" in cause && cause.path === folder;
+const mayBeMissing = (cause: unknown, folder: string) =>
+  isMissing(cause) && cause instanceof Error && "path" in cause && cause.path === folder;
 
 /**
  * The SSH/sudo entries of a Host in the `pass` store: every entry named `<alias>/<login-user>` or
- * ending with `/<alias>/<login-user>`. Only file names are read; nothing is decrypted. A store folder that does not
- * exist holds no entries; any other failure to list it is a `PassStoreError`.
+ * ending with `/<alias>/<login-user>`. Only file names are read; nothing is decrypted. A store folder that is missing
+ * (`isMissing`) holds no entries; any other failure to list it is a `PassStoreError`, also when the store is a file.
  */
 export const findPassEntries = (
   store: string,
@@ -41,8 +41,11 @@ export const findPassEntries = (
       });
     }),
     Effect.catchIf(
-      (e) => isMissingFolder(e.cause, store),
-      () => Effect.succeed<ReadonlyArray<string>>([]),
+      (e) => mayBeMissing(e.cause, store),
+      (e) => exists(store).pipe(
+        Effect.mapError(() => e),
+        Effect.flatMap((isThere) => (isThere ? Effect.fail(e) : Effect.succeed<ReadonlyArray<string>>([]))),
+      ),
     ),
     Effect.map((files) => {
       const suffix = `/${alias}/${loginUser}.gpg`;

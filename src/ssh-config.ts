@@ -92,6 +92,16 @@ const resolveError = (alias: string, reason: string, cause: unknown): SshResolve
     cause,
   });
 
+const includedAt = (file: string, line: number) => ` (Include at ${file} line ${line})`;
+
+const unreadableError = (alias: string, file: string, at: string, e: PlatformError.PlatformError): SshResolveError => {
+  const cause = nodeError(e);
+  return new SshResolveError({
+    message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ${file} cannot be read: ${codeOf(cause)}${at}. The Operator makes it readable by this OS user.`,
+    cause,
+  });
+};
+
 const sshVersionLine = /^OpenSSH_[^,]+, /;
 
 const reasonOf = (stderr: string): string =>
@@ -130,6 +140,15 @@ const runSshG = (alias: string, options: SshConfigOptions, stop: AbortSignal) =>
     );
   });
 
+const checkRefusedFile = (alias: string, stderr: string) =>
+  Effect.gen(function* () {
+    const refused = stderr.search(/^(?!debug).* line \d+: Can't open user config file /m);
+    const included = inclusionsOf(stderr.slice(0, Math.max(refused, 0))).at(-1);
+    if (included === undefined) return;
+    const { file, parent, line } = included;
+    yield* readConfigFile(file).pipe(Effect.mapError((e) => unreadableError(alias, file, includedAt(parent, line), e)));
+  });
+
 /**
  * Run `ssh -G` for one alias. With `-vvv` ssh names each file it includes (`debug3: … Including file …`), with the
  * path as ssh expanded it: globs, `~`, paths relative to `~/.ssh`, tokens and environment variables.
@@ -143,6 +162,7 @@ const sshG = (alias: string, options: SshConfigOptions) =>
     );
     const { error, stdout, stderr } = yield* Effect.race(runSshG(alias, options, timeLimit.signal), killAtTimeLimit);
     if (error === null) return { stdout, stderr } satisfies SshGOutput;
+    yield* checkRefusedFile(alias, stderr);
     return yield* resolveError(alias, reasonOf(wholeLines(stderr, error)) || failureOf(error, timeLimit.signal.aborted), error);
   });
 
@@ -186,6 +206,15 @@ const readConfigFile = (file: string): Effect.Effect<string, PlatformError.Platf
   readText(file).pipe(
     Effect.catchTag("PlatformError", (e) => (isMissing(e) || errorCode(e) === "EISDIR" ? Effect.succeed("") : Effect.fail(e))),
   );
+
+const nameExists = (path: string): Effect.Effect<boolean, never, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    return yield* fs.lstat(path).pipe(
+      Effect.as(true),
+      Effect.catchTag("PlatformError", (e) => Effect.succeed(!isMissing(e))),
+    );
+  });
 
 /** A path an `Include` argument names exists, but cannot be checked; `cause` is the Node error. */
 class IncludePathError extends Data.TaggedError("IncludePathError")<{ readonly path: string; readonly cause: unknown }> {}
@@ -380,8 +409,8 @@ const asWritten = (file: string, home: string): string => {
  * included from a block that does not apply to the alias. Fails if an `Include` names an existing path, or a glob
  * matching one, that ssh did not report including, if an `Include` argument is one ssh may expand differently from
  * the check (`mayDiffer`, a glob matched in a folder holding a name outside ASCII, or a plain path or a glob naming a
- * folder), or if the scanned file has an `Include` and ssh's debug output does not name it as read
- * (`scannedFileRead`): then the scan cannot know what ssh read.
+ * folder), if ssh reported a file under a name that does not exist, or if the scanned file has an `Include` and ssh's
+ * debug output does not name it as read (`scannedFileRead`): then the scan cannot know what ssh read.
  */
 const blockSets = (
   home: string,
@@ -442,7 +471,7 @@ const blockSets = (
       for (let inc = inclusions[next]; fromHere(inc); inc = inclusions[next]) {
         next++;
         reported.add(resolve(inc.file));
-        yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly, ` (Include at ${file} line ${line})`);
+        yield* scan(inc.file, depth + 1, inBlock && !inc.parseOnly, inc.parseOnly, includedAt(file, line));
       }
       return reported;
     });
@@ -498,6 +527,13 @@ const blockSets = (
       const args = yield* checkedIncludeArgs(include, file, depth, at);
       const reported = yield* scanReported(file, depth, index + 1, inBlock);
       yield* checkPathsReported(args, reported, at);
+      for (const path of reported) {
+        if (yield* nameExists(path)) continue;
+        return yield* new SshResolveError({
+          message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ssh reports ${path}, which does not exist ${at}. ssh can write a name outside ASCII in another form: give the file, and every folder above it, a name of ASCII characters.`,
+          cause: undefined,
+        });
+      }
     });
   // Every line is scanned, even after the keyword is found, so that every Include is checked.
   const scan = (
@@ -505,19 +541,13 @@ const blockSets = (
     depth: number,
     inherited: boolean,
     parseOnly: boolean,
-    /** Where the `Include` of this file is, as " (Include at <file> line <n>)"; empty for the scanned file. */
-    includedAt: string,
+    /** Where the `Include` of this file is, as `includedAt` says it; empty for the scanned file. */
+    at: string,
   ): Effect.Effect<void, SshResolveError, FileSystem.FileSystem> =>
     Effect.gen(function* () {
       let inBlock = inherited;
       const text = yield* readConfigFile(file).pipe(
-        Effect.mapError((e) => {
-          const cause = nodeError(e);
-          return new SshResolveError({
-            message: `Cannot tell which files ~/.ssh/config includes for '${alias}': ${file} cannot be read: ${codeOf(cause)}${includedAt}. The Operator makes it readable by this OS user.`,
-            cause,
-          });
-        }),
+        Effect.mapError((e) => unreadableError(alias, file, at, e)),
       );
       for (const [index, line] of text.split("\n").entries()) {
         const text = line.replace(/#.*/, "").trim();

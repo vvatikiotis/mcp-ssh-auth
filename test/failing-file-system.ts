@@ -8,7 +8,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { Effect, FileSystem, Layer, PlatformError } from "effect";
 
 /** The operations a test can make fail. */
-export type FailingMethod = "access" | "lstat" | "readDirectory" | "readDirectoryEntries" | "remove" | "makeTempDirectory" | "writeFile" | "rename" | "link";
+export type FailingMethod = "readFile" | "stat" | "access" | "lstat" | "readDirectory" | "readDirectoryEntries" | "remove" | "makeTempDirectory" | "writeFile" | "rename" | "link";
 
 /** The error codes a test can give, or an error that has none, with the `PlatformError` reason Node's `FileSystem` gives each. */
 const REASONS = { "no error code": "Unknown", EACCES: "PermissionDenied", EPERM: "PermissionDenied", EBUSY: "Busy", ENOSPC: "Unknown", ENOENT: "NotFound" } as const;
@@ -49,6 +49,8 @@ export const failingFileSystem = (
       return FileSystem.FileSystem.of({
         ...fs,
         access: (path, options) => fails("access", "access", path, fs.access(path, options)),
+        readFile: (path) => fails("readFile", "open", path, fs.readFile(path)),
+        stat: (path) => fails("stat", "stat", path, fs.stat(path)),
         lstat: (path) => fails("lstat", "lstat", path, fs.lstat(path)),
         readDirectory: (path, options) => fails("readDirectory", "scandir", path, fs.readDirectory(path, options)),
         readDirectoryEntries: (path) => fails("readDirectoryEntries", "scandir", path, fs.readDirectoryEntries(path)),

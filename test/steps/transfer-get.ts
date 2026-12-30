@@ -2,7 +2,7 @@
  * Step definitions of `features/transfer.feature` on what a download makes of the local file, and on what the results of
  * transfers show. The Host and the calls are those of `transfer-files.ts`.
  *
- * `localState` gives every file and folder in the working directory, with its contents, so "unchanged" means that nothing
+ * `localFiles` gives every file and folder in the working directory, with its contents, so "unchanged" means that nothing
  * there differs, and that no partial download is left.
  *
  * What happens "during the download" is a shell command that runs in the local ssh client's place once the real ssh has
@@ -81,7 +81,8 @@ const write = (path: string, text: string) => onLocal((fs) => fs.writeFileString
 
 const read = (path: string) => onLocal((fs) => fs.readFileString(path));
 
-const localState = (folder: string): Promise<ReadonlyArray<LocalFile>> =>
+/** Every file and folder in a local folder, with what a write would change. */
+export const localFiles = (folder: string): Promise<ReadonlyArray<LocalFile>> =>
   onLocal((fs) =>
     Effect.gen(function* () {
       const names = (yield* fs.readDirectory(folder, { recursive: true })).sort();
@@ -127,11 +128,11 @@ const expectDownloaded = async (world: GetWorld, tool: GetTool, { name, localPat
 };
 
 const expectNothingLocal = async (world: GetWorld) => {
-  expect(await localState(world.server.f.workDir)).toEqual(world.localBefore);
+  expect(await localFiles(world.server.f.workDir)).toEqual(world.localBefore);
 };
 
 const rememberLocal = async (world: GetWorld) => {
-  world.localBefore = await localState(world.server.f.workDir);
+  world.localBefore = await localFiles(world.server.f.workDir);
   expect(world.localBefore.map(({ name }) => name)).toContain("upload");
 };
 
@@ -358,7 +359,7 @@ Then(
   "the download replaces the local file with a new one and never writes into the old one, so other hard links to the old file keep their content",
   async (world: GetWorld) => {
     for (const tool of GET_TOOLS) await expectDownloaded(world, tool, await get(world, tool, tool, { overwrite: true }), true);
-    const after = await localState(world.server.f.workDir);
+    const after = await localFiles(world.server.f.workDir);
     expect(after.map(({ name }) => name)).toEqual(world.localBefore.map(({ name }) => name));
     for (const tool of GET_TOOLS) {
       const other = fileIn(world.localBefore, `other-${tool}`);
@@ -382,7 +383,7 @@ Then("the downloaded file gets mode `0600`, also when it replaces one", async (w
     }
     await expectDownloaded(world, tool, await get(world, tool, name, { overwrite: mode !== undefined }), mode !== undefined);
   });
-  const files = (await localState(f.workDir)).filter(({ name }) => name !== "upload");
+  const files = (await localFiles(f.workDir)).filter(({ name }) => name !== "upload");
   expect(files).toHaveLength(GET_TOOLS.length * modes.length);
   for (const { name, mode } of files) expect(mode, name).toBe("600");
 });
@@ -433,7 +434,7 @@ Then(/^the call fails, leaving that file as it is: "(The local file <path> was c
   const { f } = world.server;
   expect(world.downloads).toHaveLength(8);
   for (const one of world.downloads) expectError(one, error.replace("<path>", join(f.workDir, one.localPath)));
-  const files = (await localState(f.workDir)).filter(({ name }) => name !== "upload");
+  const files = (await localFiles(f.workDir)).filter(({ name }) => name !== "upload");
   expect(files.map(({ name }) => name)).toEqual(world.downloads.map(({ localPath }) => localPath).sort());
   for (const file of files) expect(file).toMatchObject({ mode: "640", contents: sha256(MADE), links: 1n });
 });
@@ -481,7 +482,7 @@ const MOVES: ReadonlyArray<Move> = [
 const MOVED_DOWNLOADS = GET_TOOLS.flatMap((tool) => MOVES.flatMap((move) => [true, false].map((overwrite) => ({ tool, move, overwrite }))));
 
 const filesBelow = async (folder: string, seenThroughSymlink: string) =>
-  (await localState(folder)).filter(({ name, type }) => type === "File" && name !== seenThroughSymlink).map(({ name, contents }) => ({ name, contents }));
+  (await localFiles(folder)).filter(({ name, type }) => type === "File" && name !== seenThroughSymlink).map(({ name, contents }) => ({ name, contents }));
 
 const inFolder = (folder: string, commands: string) => `(cd ${shQuote(folder)} && ${commands})`;
 

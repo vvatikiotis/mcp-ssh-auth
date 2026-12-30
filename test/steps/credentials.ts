@@ -53,8 +53,10 @@ interface Reads {
   readonly gpg: string;
 }
 
-interface Call {
+/** A call that needs a Credential, by the name of its tool. */
+export interface Call {
   readonly name: string;
+  /** The entry with the Credential. */
   readonly entry: string;
 }
 
@@ -120,7 +122,8 @@ const callsNeedingACredential = (server: Server, signal?: AbortSignal) => {
   ];
 };
 
-const tryEach = async (server: Server): Promise<(Tried & Call)[]> => {
+/** Call each tool that needs a Credential, after `openWithoutCredential`. */
+export const tryEach = async (server: Server): Promise<(Tried & Call)[]> => {
   const tried: (Tried & Call)[] = [];
   for (const { name, entry, call } of callsNeedingACredential(server)) tried.push({ name, entry, result: await call() });
   return tried;
@@ -685,7 +688,7 @@ Given(
 Then(
   /^every call that needs a Host's entry fails, naming the `pass` store and the error code \("no error code" when the error has none\)$/,
   (world: World) => {
-    expect(world.unreadable).toHaveLength(15);
+    expect(world.unreadable).toHaveLength(20);
     for (const { code, store, ...tried } of world.unreadable) expectFailure(tried, `The pass store '${store}' cannot be read (${code})`);
   },
 );
@@ -695,7 +698,7 @@ Then("it never acts as if the store held no entries", (world: World) => {
 });
 
 Then("`ssh_hosts` does not fail, and reports it as `id-hosts-store-unreadable` says", (world: World) => {
-  expect(world.listings).toHaveLength(3);
+  expect(world.listings).toHaveLength(4);
   for (const { name, result, code, store } of world.listings) {
     expect(result.isError ?? false, name).toBe(false);
     for (const host of ["example-host-2 as example-user", "example-host-5 as keyuser", "example-host-6 as keyuser"]) {

@@ -1,4 +1,5 @@
-import { chmod, mkdtemp, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -8,10 +9,12 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { type Clock, Effect, FileSystem, type Layer } from "effect";
 import type { SecureRandom } from "effect/crypto";
 import { TestClock } from "effect/testing";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { ALIVE_SOCKET } from "../src/control-dir.ts";
 import { GPG_FOLDER } from "../src/credentials.ts";
 import { startMcpServer } from "../src/server.ts";
+
+const { chmod, mkdtemp, mkdir, readdir, realpath, rm, writeFile } = fs.promises;
 
 export interface FixtureOptions {
   /** Contents of config.yaml; `null` leaves the file missing. */
@@ -182,4 +185,40 @@ export const isWaiting = (clock: TestClock.TestClock, ms: number): boolean => {
 export const elapse = async (clock: TestClock.TestClock, ms: number) => {
   await expect.poll(() => isWaiting(clock, ms)).toBe(true);
   await Effect.runPromise(clock.adjust(ms));
+};
+
+/** Node's `realpath` answers for `path` as `resolve` says, until the function that it returns has run. One at a time. */
+export const nodeResolvesAs = (path: string, resolve: () => Promise<string>) => {
+  const { promises } = fs;
+  const resolveInNode = promises.realpath;
+  const spy = vi.spyOn(promises, "realpath").mockImplementation((file, options) => (file === path ? resolve() : resolveInNode(file, options)));
+  return () => {
+    spy.mockRestore();
+  };
+};
+
+/**
+ * Node's `realpath`, `readFileSync` and `statSync` fail for `path` with an error without a code, until the function that it
+ * returns has run. For the calls that the MCP server does not make through its `FileSystem`. One at a time.
+ */
+export const nodeFailsWithoutCode = (path: string) => {
+  const { readFileSync, statSync } = fs;
+  const withoutCode = () => new Error("an error without a code");
+  const resolveAgain = nodeResolvesAs(path, () => Promise.reject(withoutCode()));
+  const spies = [
+    vi.spyOn(fs, "readFileSync").mockImplementation((file, options) => {
+      if (file === path) throw withoutCode();
+      return readFileSync(file, options);
+    }),
+    vi.spyOn(fs, "statSync").mockImplementation((file, options) => {
+      if (file === path) throw withoutCode();
+      return statSync(file, options);
+    }),
+  ];
+  syncBuiltinESMExports();
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+    syncBuiltinESMExports();
+    resolveAgain();
+  };
 };
