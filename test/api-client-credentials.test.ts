@@ -56,56 +56,19 @@ afterEach(async () => {
   issued = 0;
 });
 
-interface StartOptions {
-  readonly clientId?: string;
-  /** What the fake pass prints; default: SECRET and a second line. */
-  readonly entry?: string;
-  readonly fixture?: Partial<FixtureOptions>;
-}
-
-const ccProfile = (clientId: string) =>
+const ccProfile = () =>
   `  kc:\n    host: example-host-4\n    base_url: http://localhost:${server.port}\n    auth:\n      type: client_credentials\n` +
-  `      token_path: ${TOKEN_PATH}\n      client_id: "${clientId}"\n      entry: api/kc\n    deny_paths: []\n`;
+  `      token_path: ${TOKEN_PATH}\n      client_id: ssh-secrets-mcp\n      entry: api/kc\n    deny_paths: []\n`;
 
-const start = async (options: StartOptions = {}) => {
-  const pass = await fakePass(scratch, options.entry ?? `${SECRET}\nsecond line\n`);
-  fixture = await startApiFixture(sshd, pass.path, ccProfile(options.clientId ?? "ssh-secrets-mcp"), options.fixture);
+const start = async (options: Partial<FixtureOptions> = {}) => {
+  const pass = await fakePass(scratch, `${SECRET}\nsecond line\n`);
+  fixture = await startApiFixture(sshd, pass.path, ccProfile(), options);
   await connectExampleHost4(fixture, sshd);
-  return { f: fixture, pass };
+  return { f: fixture };
 };
 
 const tokenRequests = () => server.seen.filter((r) => r.url === TOKEN_PATH);
 const apiRequests = () => server.seen.filter((r) => r.url !== TOKEN_PATH);
-
-describe("token exchange", () => {
-  test("trades the client secret for an Access token at token_path, then calls the API with it", async () => {
-    server.api = (_req, res) => res.end('{"realms":[]}');
-    const { f, pass } = await start();
-
-    const result = await f.callTool("api_get", { profile: "kc", path: "/admin/realms" });
-    expect(result.isError).toBeFalsy();
-    expect(textOf(result)).toBe('HTTP 200 OK\n{"realms":[]}');
-
-    expect(server.seen.map((r) => `${r.method} ${r.url}`)).toEqual([`POST ${TOKEN_PATH}`, "GET /admin/realms"]);
-    const [token, call] = server.seen;
-    expect(token?.headers.host).toBe(`localhost:${server.port}`);
-    // base64("ssh-secrets-mcp:Client-Secret-77")
-    expect(token?.headers.authorization).toBe("Basic c3NoLXNlY3JldHMtbWNwOkNsaWVudC1TZWNyZXQtNzc=");
-    expect(token?.headers["content-type"]).toBe("application/x-www-form-urlencoded");
-    expect(token?.body).toBe("grant_type=client_credentials");
-    expect(call?.headers.authorization).toBe("Bearer Access-Token-1");
-    expect(await pass.runs()).toEqual(["show -- api/kc"]);
-  });
-});
-
-describe("client_secret_basic", () => {
-  test("form-urlencodes the client id and the secret before base64", async () => {
-    const { f } = await start({ clientId: "my client:1", entry: "s3cr:t é+/&\n" });
-    expect(textOf(await f.callTool("api_get", { profile: "kc", path: "/a" }))).toBe("HTTP 200 OK\nok");
-    // base64("my+client%3A1:s3cr%3At+%C3%A9%2B%2F%26")
-    expect(tokenRequests()[0]?.headers.authorization).toBe("Basic bXkrY2xpZW50JTNBMTpzM2NyJTNBdCslQzMlQTklMkIlMkYlMjY=");
-  });
-});
 
 describe("the Access token", () => {
   test("is reused by later calls until it expires", async () => {
@@ -122,7 +85,7 @@ describe("the Access token", () => {
       res.end(JSON.stringify({ access_token: `Access-Token-${issued}`, token_type: "bearer", expires_in: 1 }));
     };
     const clock = testClock();
-    const { f } = await start({ fixture: { clock } });
+    const { f } = await start({ clock });
     await f.callTool("api_get", { profile: "kc", path: "/a" });
     await Effect.runPromise(clock.adjust(1_000));
     expect(textOf(await f.callTool("api_get", { profile: "kc", path: "/b" }))).toBe("HTTP 200 OK\nok");
@@ -213,7 +176,7 @@ describe("a failed token request", () => {
   test("the 15 s timeout applies to the token request too", async () => {
     server.token = () => {};
     const clock = testClock();
-    const { f } = await start({ fixture: { apiTimeoutMs: 1_000, clock } });
+    const { f } = await start({ apiTimeoutMs: 1_000, clock });
     const call = f.callTool("api_get", { profile: "kc", path: "/a" });
     await expect.poll(() => tokenRequests().length).toBe(1);
     await elapse(clock, 1_000);

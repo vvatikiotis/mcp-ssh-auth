@@ -42,6 +42,8 @@ import { localSshd, testApi } from "./servers.ts";
 export interface Account {
   readonly machine: Machine;
   readonly folder: string;
+  /** What the environment of the MCP server holds besides HOME. */
+  readonly env: Readonly<Record<string, string>>;
 }
 
 export interface Process {
@@ -112,13 +114,15 @@ const STOPS_BEFORE_THE_RENAME = importing(`
 
 const list = (folder: string) => onLocal((fs) => fs.readDirectory(folder)).then((names) => names.sort());
 
-const typeOf = (path: string) => onLocal((fs) => Effect.map(fs.lstat(path), ({ type }) => type));
+/** The type of what is at this path, links not followed. */
+export const typeOf = (path: string) => onLocal((fs) => Effect.map(fs.lstat(path), ({ type }) => type));
 
 const modeOf = (path: string) => onLocal((fs) => Effect.map(fs.lstat(path), ({ mode }) => mode & 0o777));
 
 const octal = (digits: number) => Number.parseInt(String(digits), 8);
 
-const answers = (socket: string) =>
+/** Whether something listens on the Unix socket. */
+export const answers = (socket: string) =>
   NodeSocket.makeNet({ path: socket }).pipe(
     Effect.flatMap((client) => Effect.scoped(client.reader)),
     Effect.isSuccess,
@@ -148,13 +152,13 @@ export const accountOf = async (world: ProgramsWorld): Promise<Account> => {
     ".config/ssh-secrets-mcp/config.yaml",
     `hosts:\n  example-host-4: { sudo: false }\npass_path: ${pass}\napi:\n${apiProfile(api.port)}`,
   );
-  return { machine: { accountHome: home, uid, platform: process.platform, sshRuns: join(home, "ssh-runs") }, folder };
+  return { machine: { accountHome: home, uid, platform: process.platform, sshRuns: join(home, "ssh-runs") }, folder, env: {} };
 };
 
 /** Start `src/main.ts` as a harness does, on the account. */
-export const startProcess = async (world: ProgramsWorld, { machine, folder }: Account, nodeArgs: ReadonlyArray<string>): Promise<Process> => {
+export const startProcess = async (world: ProgramsWorld, { machine, folder, env }: Account, nodeArgs: ReadonlyArray<string>): Promise<Process> => {
   const before = (await exists(folder)) ? await list(folder) : [];
-  const server = startHarnessProcess([...onMachine(machine), ...NO_UMASK, ...nodeArgs, MAIN], { HOME: machine.accountHome });
+  const server = startHarnessProcess([...onMachine(machine), ...NO_UMASK, ...nodeArgs, MAIN], { HOME: machine.accountHome, ...env });
   world.context.onTestFinished(server.stop);
   expect(await server.started, server.output.stderr).toBe(true);
   expect(await exists(folder), `${folder} is there`).toBe(true);

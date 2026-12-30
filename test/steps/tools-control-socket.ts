@@ -88,9 +88,13 @@ interface World extends ProgramsWorld {
   mastersBefore: number;
 }
 
+/** The world of a step on the error of a socket that cannot be checked. */
+export type UncheckedSocketWorld = Pick<World, "server" | "socket" | "outcomes">;
+
 const HOST = "example-host-2";
 const SSH = "/usr/bin/ssh";
-const CONTROL_MASTERS = ["none", "no", "yes", "ask", "auto", "autoask"].map((value) => (value === "none" ? "" : `ControlMaster ${value}`));
+/** No `ControlMaster` line, and one with each of its values. */
+export const CONTROL_MASTERS = ["none", "no", "yes", "ask", "auto", "autoask"].map((value) => (value === "none" ? "" : `ControlMaster ${value}`));
 const LOG_LEVELS = ["QUIET", "FATAL", "ERROR", "INFO"].map((value) => `LogLevel ${value}`);
 const REFUSED = "Connection refused";
 const NO_SUCH_FILE = "No such file or directory";
@@ -634,24 +638,22 @@ Then("the MCP server still counts the Connection as open: it never counts as van
   await expectUsable(world);
 });
 
-const withPathsOf = ({ server: { f }, socket }: World, error: DocString) =>
+/** An error of `features/`, with the paths of the MCP server of `f` and its `socket` for the example paths. */
+export const withPathsOf = (f: Fixture, socket: string, error: DocString) =>
   error
     .toString()
-    .replaceAll("/tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56", socket)
+    .replaceAll(/\/tmp\/ssh-secrets-mcp-501\/Ab12Cd34Ef56Gh78\/(ctl-Ij90Kl12Mn34Op56|fwd-Qr78St90Uv12Wx34)/g, socket)
     .replaceAll("/tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78", f.socketDir)
     .replaceAll("/tmp/ssh-secrets-mcp-501", f.controlDir);
 
 const isPut = ({ tool }: Call) => tool === "ssh_put" || tool === "ssh_put_sudo";
 
-const expectExampleError = (world: World, error: DocString) => {
+/** The calls that read nothing from a local file failed with this error of `features/`. */
+export const expectExampleError = (world: UncheckedSocketWorld, error: DocString) => {
   const others = world.outcomes.filter((outcome) => !isPut(outcome));
   expect(others).toHaveLength(6);
-  for (const outcome of others) expect(outcome.text, nameOf(outcome)).toBe(withPathsOf(world, error));
+  for (const outcome of others) expect(outcome.text, nameOf(outcome)).toBe(withPathsOf(world.server.f, world.socket, error));
 };
-
-Then("on example-host-2, with the error code `EACCES`, the error is:", (world: World, error: DocString) => {
-  expectExampleError(world, error);
-});
 
 Then(/^it ends with the sentence on what the Operator checks \(see `id-unreadable-operator-check-sentence`\)$/, (world: World) => {
   const { f } = world.server;

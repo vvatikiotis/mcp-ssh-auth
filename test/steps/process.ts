@@ -617,7 +617,8 @@ const macInetSockets = (pid: number) =>
     .filter(Boolean)
     .map((line) => (/ TCP /.test(line) ? `TCP ${/\((\w+)\)$/.exec(line)?.[1] ?? "?"}` : "UDP"));
 
-const inetSockets = async (pid: number) => (process.platform === "linux" ? await linuxInetSockets(pid) : macInetSockets(pid));
+/** The TCP and UDP sockets of a process, such as `TCP LISTEN`. */
+export const inetSockets = async (pid: number) => (process.platform === "linux" ? await linuxInetSockets(pid) : macInetSockets(pid));
 
 Then("it runs as a local process on the Operator's machine and talks to the harness over stdio", async (world: World) => {
   const session = onlyOne(world.sessions, "sessions");
@@ -1326,7 +1327,8 @@ const filesHolding = (folders: ReadonlyArray<string>, secrets: ReadonlyArray<str
     }),
   );
 
-const hostFilesHolding = (docker: DockerSshd, secrets: ReadonlyArray<string>) =>
+/** The files on the Host that hold one of `secrets`, one on each line. */
+export const hostFilesHolding = (docker: DockerSshd, secrets: ReadonlyArray<string>) =>
   docker.exec(
     `grep -rlFs --devices=skip --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev ${secrets.map((secret) => `-e '${secret}'`).join(" ")} / || true`,
   );

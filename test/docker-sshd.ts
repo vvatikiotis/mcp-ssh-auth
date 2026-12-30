@@ -5,11 +5,12 @@
  * client key logs in as `keyuser`, `root` and `toor` (whose home is `/root`). `pnpm test:image` builds the image from
  * `test/docker/Dockerfile`; tests that need it are skipped without it, but in CI they fail.
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { type ChildProcessByStdio, execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { connect as tcpConnect } from "node:net";
 import { join } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { inject } from "vitest";
 
 declare module "vitest" {
@@ -43,6 +44,8 @@ export interface DockerSshd {
   readonly log: () => string;
   /** Run a shell command in the container as root, outside any Connection; returns its stdout. Throws on a non-zero exit. */
   readonly exec: (command: string) => string;
+  /** Start a shell command in the container as root, which reads the stdin that the caller writes. */
+  readonly start: (command: string) => ChildProcessByStdio<Writable, Readable, null>;
   readonly stop: () => Promise<void>;
 }
 
@@ -147,6 +150,7 @@ export async function startDockerSshd(): Promise<DockerSshd> {
         return r.stdout + r.stderr;
       },
       exec: (command) => execFileSync("docker", ["exec", "-u", "root", id, "sh", "-c", command], { encoding: "utf8" }),
+      start: (command) => spawn("docker", ["exec", "-i", "-u", "root", id, "sh", "-c", command], { stdio: ["pipe", "pipe", "inherit"] }),
       stop: async () => {
         execFileSync("docker", ["stop", "-t", "1", id], { stdio: "ignore" });
         await rm(dir, { recursive: true, force: true });
