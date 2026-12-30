@@ -1,6 +1,6 @@
 /**
- * In CI, each of several jobs runs a part of the scenarios: with FEATURES_PART at `2/3`, `vitest.config.ts` provides
- * `{ part: 2, of: 3 }`, and the second of each three scenarios of a file runs. Without it, every scenario runs.
+ * Several CI jobs, and several Vitest projects in each run, share the scenarios. With `{ part: 2, of: 3 }`, which
+ * `vitest.config.ts` provides, the second of each three scenarios of a file runs. With `{ part: 1, of: 1 }`, all run.
  */
 import { beforeEach, inject } from "vitest";
 
