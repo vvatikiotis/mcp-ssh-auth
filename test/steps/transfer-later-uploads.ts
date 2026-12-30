@@ -17,18 +17,17 @@ import {
   backedUpFiles,
   BACKUPS,
   backupsOf,
-  earlierBackupText,
   eachStop,
+  earlierBackupText,
   expectNothingLeft,
   filledIn,
   firstBackupPath,
   hook,
   idOf,
   type Kind,
-  LIMIT_S,
   NEVER_ABORTED,
-  OPENED,
   openConnectionAt,
+  OPENED,
   type PreparedPut,
   preparePut,
   put,
@@ -39,18 +38,19 @@ import {
   type RemoteFile,
   remoteFile,
   RM_FAILS,
+  runOutOfTime,
   sha256,
   startTransfers,
   type Step,
   step,
   STEPS,
-  stopPuts,
   type StoppedPut,
+  stopPuts,
   type TransferWorld,
   uploadedText,
 } from "./transfer-calls.ts";
 import { valuesOf } from "./transfer-undo-fails.ts";
-import { backupOf, failsToWrite, LIMIT, oldContents, RESTORING_FAILS, temporaryName } from "./transfer-undo.ts";
+import { backupOf, failsToWrite, oldContents, RESTORING_FAILS, temporaryName } from "./transfer-undo.ts";
 
 type Way = "the write fails" | "the checksum does not match" | "the call times out" | "the call is aborted";
 
@@ -101,7 +101,7 @@ const failOnTheHost = async (
 
 const asFailed = (one: StoppedPut): FailedPut => ({ ...one, way: one.how === "abort" ? "the call is aborted" : "the call times out" });
 
-/** With both tools, make an upload of a file of this kind fail in each way, while `faults` strike too. The MCP server has the options LIMIT. */
+/** With both tools, make an upload of a file of this kind fail in each way, while `faults` strike too. */
 export const failEachWay = async (world: TransferWorld, kind: Kind, faults: ReadonlyArray<Step>): Promise<ReadonlyArray<FailedPut>> => {
   const failed: FailedPut[] = [];
   for (const tool of PUT_TOOLS) for (const way of ON_THE_HOST) failed.push(await failOnTheHost(world, tool, kind, way, faults));
@@ -125,7 +125,7 @@ export const failedPutError = ({ way, tool, target, contents }: FailedPut, onThe
     case "the checksum does not match":
       return `${tool} to ${HOST}:${target} failed: ${onTheHost.replace("<why>", `The SHA-256 of ${target} after writing is ${sha256(`${contents}x`)}, not ${sha256(contents)}`)}`;
     case "the call times out":
-      return `${tool} to ${HOST}:${target} timed out after ${LIMIT_S} s. ${undone}`;
+      return `${tool} to ${HOST}:${target} timed out after 120 s. ${undone}`;
     case "the call is aborted":
       return undefined;
   }
@@ -148,7 +148,7 @@ const expectTemporaryKept = ({ docker }: TransferWorld, one: Pick<FailedPut, "na
 };
 
 Given("a later upload of a file on the same Connection", async (world: World) => {
-  await startTransfers(world, LIMIT);
+  await startTransfers(world, {});
 });
 
 When("the write fails, the checksum does not match, the call times out or it is aborted", (world: World) => {
@@ -181,8 +181,11 @@ Then(/^for `ssh_put` to example-host-2:\/srv\/app\.conf that timed out, the erro
   await putWorks(world, "ssh_put", target, "first\n");
   const before = remoteFile(docker, target);
   const held = hook(docker, STEPS.written, target);
-  const result = await put(world, "ssh_put", target, "second\n", NEVER_ABORTED);
+  const call = put(world, "ssh_put", target, "second\n", NEVER_ABORTED);
+  call.catch(() => undefined);
   await held.struck();
+  runOutOfTime(world, 1);
+  const result = await call;
   const values = { YYYY: "2026", MM: "03", DD: "05", random: idOf(world, target) };
   expect(textOf(result)).toBe(filledIn(String(text), values));
   expect(remoteFile(docker, target)).toEqual(before);
@@ -274,10 +277,8 @@ const copyingFails = async (world: TransferWorld, tool: PutTool): Promise<NotDel
 Given("the temporary backup cannot be deleted", async (world: World) => {
   const notDeleted: NotDeleted[] = [];
   for (const tool of PUT_TOOLS) notDeleted.push(await notDeletedAfterSuccess(world, tool), await copyingFails(world, tool));
-  const [failed, beforeTheWrite] = await Promise.all([
-    failEachWay(world, "changed before", [DELETING_FAILS]),
-    stopPuts(world, eachStop("timeout", ["changed before"], STEPS.backupCopied, [DELETING_FAILS]), () => undefined),
-  ]);
+  const failed = await failEachWay(world, "changed before", [DELETING_FAILS]);
+  const beforeTheWrite = await stopPuts(world, eachStop("timeout", ["changed before"], STEPS.backupCopied, [DELETING_FAILS]), () => undefined);
   for (const one of failed) {
     const from = `the temporary backup ${temporaryBackup(one)}; deleting it failed.`;
     const expected = failedPutError(one, `${saidByRm(one)}\n<why>; restored the old file from ${from}`, `Restored ${one.target} from ${from}\n${saidByRm(one)}`);
@@ -295,7 +296,7 @@ const linesOf = (text: string | undefined, start: string) => text?.replace(start
 Then("the result or the error says so, naming it", async (world: World) => {
   expect(world.notDeleted).toHaveLength(7 * PUT_TOOLS.length);
   for (const one of world.notDeleted) {
-    const start = `${one.tool} to ${HOST}:${one.target} timed out after ${LIMIT_S} s. `;
+    const start = `${one.tool} to ${HOST}:${one.target} timed out after 120 s. `;
     expect(linesOf(one.text, start), one.name).toEqual(linesOf(one.expected, start));
     expect(one.after, one.name).toEqual(one.left);
     expectTemporaryKept(world, one);

@@ -11,7 +11,7 @@
  * A held script and the command that undoes it each take a session of the Connection, so the sshd allows 100 of them, not 10.
  *
  * The clock of the MCP server stands still at 0, so a Connection opens at OPENED, unless a step moves the clock. The time
- * limit of one program is on a real clock: it is LIMIT_S where a scenario waits for it.
+ * limit of one program is a real timeout, of the whole TIME_LIMIT_S as that clock stands still: `runOutOfTime` ends it.
  *
  * Undoing after an abort ended when its ssh client did, or when the MCP server wrote a line on it. That line can come after
  * the client's end, as the MCP server first waits up to 0.5 s for the rest of the output: hence WARNS_WITHIN_MS.
@@ -28,6 +28,7 @@ import { type Fixture, onLocal, testClock, textOf } from "../fixture.ts";
 import { type ConnectWorld, HOST, recordCommands, takeCommands } from "./connect-hosts.ts";
 import { reloadSshd, SSHD_CONFIG } from "./connect-login.ts";
 import { connected, type Server, type ServerOptions, startWithOwnPrograms, type Tried } from "./example-hosts.ts";
+import { useEndableTimeouts } from "./fake-time.ts";
 import { addToShellFile, wrapPrograms } from "./sudo.ts";
 import { type Started, watchPrograms } from "./tool-calls.ts";
 
@@ -45,12 +46,19 @@ export interface TransferWorld extends ConnectWorld {
   server: Server;
   /** The clock of the MCP server, at 0 until a step moves it. */
   clock: TestClock.TestClock;
+  /** End at once the timeouts of exactly `ms` that still run; returns how many. */
+  endTimeouts: (ms: number) => number;
   /** How many remote files the scenario made so far. */
   remoteFiles: number;
 }
 
-/** The time limit of a transfer, in seconds, in a scenario that waits for it. */
-export const LIMIT_S = 8;
+/** The time limit of a transfer, in seconds. */
+const TIME_LIMIT_S = 120;
+
+/** The time limit of the `calls` transfers that run runs out now. */
+export const runOutOfTime = ({ endTimeouts }: TransferWorld, calls: number) => {
+  expect(endTimeouts(TIME_LIMIT_S * 1000), "the time limits that ran out").toBe(calls);
+};
 
 /** The name of the backup folder of every Connection: its clock stands at 0. */
 export const OPENED = "1970-01-01T00-00-00-000Z";
@@ -119,6 +127,7 @@ export const setTmpdir = (docker: DockerSshd, folder: string) => {
 /** An MCP server with an open Connection to example-host-2, whose programs can be hooked. Once in a scenario. */
 export const startTransfers = async (world: TransferWorld, options: ServerOptions): Promise<Server> => {
   world.clock = testClock();
+  world.endTimeouts = useEndableTimeouts(world).end;
   const { server } = await startWithOwnPrograms(world, { clock: world.clock, ...options });
   world.server = server;
   world.docker = server.docker;
@@ -502,29 +511,32 @@ export const holdPuts = async <H extends Hold>(world: TransferWorld, holds: Read
 };
 
 /**
- * Hold the script of each upload at its step, run `whileHeld` for it, then stop it: abort it, or wait for its time limit.
+ * Hold the script of each upload at its step, run `whileHeld` for it, then stop it: first abort the ones to abort, then let
+ * the time of the others run out. Returns them in that order.
  * Each script is held until the scenario ends, unless undoing kills it, or its hook is released.
  */
 export const stopPuts = async (world: TransferWorld, stops: ReadonlyArray<Stop>, whileHeld: WhileHeld): Promise<ReadonlyArray<StoppedPut>> => {
   const held = await holdPuts(world, stops);
   for (const one of held) await whileHeld(one);
-  for (const { how, controller } of held) if (how === "abort") controller.abort();
-  return Promise.all(
-    held.map(async (one) => {
+  const stopped = (how: How) =>
+    held.filter((one) => one.how === how).map(async (one) => {
       const error = await errorAfter(world, one, one.call);
       for (const fault of one.faulted) await fault.struck();
       return { ...one, name: `${one.tool}, ${one.kind}, ${one.how}`, error, after: remoteFile(world.docker, one.target) };
-    }),
-  );
+    });
+  for (const { how, controller } of held) if (how === "abort") controller.abort();
+  const aborted = await Promise.all(stopped("abort"));
+  runOutOfTime(world, held.length - aborted.length);
+  return [...aborted, ...(await Promise.all(stopped("timeout")))];
 };
 
 /** Each of these kinds of upload, for both tools, stopped at this step. */
 export const eachStop = (how: How, kinds: ReadonlyArray<Kind>, at: Step, faults: ReadonlyArray<Step>): ReadonlyArray<Stop> =>
   PUT_TOOLS.flatMap((tool) => kinds.map((kind) => ({ tool, kind, how, at, faults })));
 
-/** `text` of a scenario with `values` in place of its `<placeholders>`, and the time limit that the scenario waits for. */
+/** `text` of a scenario with `values` in place of its `<placeholders>`. */
 export const filledIn = (text: string, values: Readonly<Record<string, string>>) =>
-  text.replace(/<([A-Za-z0-9 ]+)>/g, (_, name: string) => String(values[name])).replace("after 120 s", `after ${LIMIT_S} s`);
+  text.replace(/<([A-Za-z0-9 ]+)>/g, (_, name: string) => String(values[name]));
 
 /** Whether the tool uploads. */
 export const isPut = (tool: Tool): tool is PutTool => tool === "ssh_put" || tool === "ssh_put_sudo";

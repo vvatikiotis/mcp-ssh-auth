@@ -12,6 +12,7 @@
     "prepare": "git config core.hooksPath scripts/git-hooks && effect-tsgo patch --typescript --skip-missing --log-level warn",
     "start": "node src/main.ts",
     "test": "FEATURES_SKIP_TAGS=@approved,@proposed vitest run",
+    "test:unit": "vitest run --project unit",
     "test:features": "FEATURES_SKIP_TAGS=@approved,@proposed vitest run --project features",
     "typecheck": "effect-tsgo tsc --noEmit",
     "lint": "node scripts/lint.ts",

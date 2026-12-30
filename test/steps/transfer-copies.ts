@@ -37,7 +37,7 @@ import {
   vanishWrites,
 } from "./transfer-clients.ts";
 import { type UnknownPut, type UnknownWorld, uploadFolderLeft } from "./transfer-undo-fails.ts";
-import { exitsInUndo, groupOf, LIMIT } from "./transfer-undo.ts";
+import { exitsInUndo, groupOf } from "./transfer-undo.ts";
 
 interface World extends UnknownWorld, UncheckableWorld {
   uploadFoldersLeft: ReadonlyArray<UnknownPut>;
@@ -78,7 +78,7 @@ const cannotTellWrites = async (world: World, tool: PutTool) => {
 
 Given(/^the error of (`id-transfer-.*`) for `(ssh_put|ssh_put_sudo)`$/, async (world: World, scenarios: string, name: string) => {
   const tool = onlyOne(PUT_TOOLS.filter((one) => one === name), name);
-  const { docker } = await startTransfers(world, { ...optionsWithUncheckableSocket(world), ...LIMIT });
+  const { docker } = await startTransfers(world, optionsWithUncheckableSocket(world));
   setTmpdir(docker, LOGIN_USERS_TMPDIR);
   if (tool === "ssh_put_sudo") await setTmpdirOfSudo(world);
   const errors = new Map([

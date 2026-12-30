@@ -28,13 +28,13 @@ import {
   GET_TOOLS,
   HOLD,
   hook,
-  LIMIT_S,
   NEVER_ABORTED,
   OPENED,
   preparePut,
   put,
   PUT_TOOLS,
   readLocal,
+  runOutOfTime,
   startTransfers,
   step,
   STEPS,
@@ -50,7 +50,7 @@ interface TimedOutTransfer {
   readonly tool: Tool;
   readonly target: string;
   readonly result: CallToolResult;
-  /** What the error says after "timed out after 8 s. ", on its first line. */
+  /** What the error says after "timed out after 120 s. ", on its first line. */
   readonly rest: string;
 }
 
@@ -117,7 +117,7 @@ const MASTER_GONE: Way = {
 const start = async (world: World) => {
   world.uncheckable = false;
   const fileSystem = failingFileSystem((method, path) => (method === "access" && world.uncheckable && path === world.socket ? "EACCES" : undefined));
-  const { f } = await startTransfers(world, { fileSystem, transferTimeoutMs: LIMIT_S * 1000 });
+  const { f } = await startTransfers(world, { fileSystem });
   world.context.onTestFinished(() => {
     signalMasters(world, "SIGKILL");
   });
@@ -144,6 +144,7 @@ const runUntilTimeout = async (world: World, way: Way): Promise<ReadonlyArray<Tr
     await expect.poll(runs, { timeout: 10_000, message: `${tool} runs` }).toBe(true);
   }
   await way.breaks(world);
+  expect(world.endTimeouts(RUN_LIMIT_S * 1000), "the timeouts that ran out").toBe(calls.length);
   const tried: Tried[] = [];
   for (const { tool, call } of calls) tried.push({ name: `${tool}, ${way.name}`, result: await call });
   watch.replace(() => undefined);
@@ -223,6 +224,7 @@ When(
     for (const way of [UNCHECKABLE, NO_ANSWER, SOCKET_GONE]) {
       const held = [...(way === NO_ANSWER ? [] : await holdUploads(world, way)), ...(await holdDownloads(world))];
       await way.breaks(world);
+      runOutOfTime(world, held.length);
       for (const { call, ...one } of held) ended.push({ ...one, name: `${one.tool}, ${way.name}`, result: await call });
       await way.heals(world);
     }
@@ -236,7 +238,7 @@ Then("the error is the one after a timeout, never the one of a lost Connection",
   expect(world.timedOut).toHaveLength(2 * 3 + 3 * GET_TOOLS.length);
   for (const one of world.timedOut) {
     expect(one.result.isError, one.name).toBe(true);
-    expect(textOf(one.result), one.name).toContain(` ${HOST}:${one.target} timed out after ${LIMIT_S} s. `);
+    expect(textOf(one.result), one.name).toContain(` ${HOST}:${one.target} timed out after 120 s. `);
     expect(textOf(one.result), one.name).not.toMatch(/vanished|Cannot tell/);
   }
 });
@@ -245,7 +247,7 @@ Then("after an upload it says what undoing did, or that undoing failed \\(see `i
   const uploads = world.timedOut.filter((one) => !isDownload(one));
   expect(uploads).toHaveLength(2 * 3);
   for (const { name, tool, target, result, rest } of uploads) {
-    const start = `${tool} to ${HOST}:${target} timed out after ${LIMIT_S} s. ${rest}`;
+    const start = `${tool} to ${HOST}:${target} timed out after 120 s. ${rest}`;
     expect(textOf(result).slice(0, start.length), name).toBe(start);
   }
 });

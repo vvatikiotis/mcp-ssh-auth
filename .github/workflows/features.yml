@@ -6,8 +6,25 @@ on:
   pull_request:
 
 jobs:
-  features:
+  tests:
+    # Together these jobs run what `pnpm test` runs: the unit tests, and each scenario in one of the parts.
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: unit tests
+            script: test:unit
+          - name: scenarios 1/3
+            script: test:features
+            part: 1/3
+          - name: scenarios 2/3
+            script: test:features
+            part: 2/3
+          - name: scenarios 3/3
+            script: test:features
+            part: 3/3
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -28,5 +45,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server pass
       - name: Build the Docker sshd image
         run: pnpm test:image
-      - name: Run the unit tests and the scenarios
-        run: pnpm test
+      - name: Run the tests
+        run: pnpm ${{ matrix.script }}
+        env:
+          FEATURES_PART: ${{ matrix.part || '1/1' }}
+
+  features:
+    # One check for all the jobs above.
+    needs: tests
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.tests.result }}" = success

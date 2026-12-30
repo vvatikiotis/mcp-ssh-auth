@@ -72,6 +72,9 @@ export interface Fixture {
   readonly close: () => Promise<void>;
 }
 
+/** How long the MCP client waits for a result: longer than each limit of the MCP server, as a test may move the timers past one. */
+const CLIENT_TIMEOUT_MS = 600_000;
+
 /** Run `use` with the local machine's file system. */
 export const onLocal = <A, E>(use: (fs: FileSystem.FileSystem) => Effect.Effect<A, E>): Promise<A> =>
   Effect.runPromise(Effect.flatMap(FileSystem.FileSystem, use).pipe(Effect.provide(NodeFileSystem.layer)));
@@ -146,7 +149,7 @@ export async function startFixture(options: FixtureOptions): Promise<Fixture> {
     client,
     warnings,
     callTool: async (name, args = {}, signal) =>
-      (await client.callTool({ name, arguments: args }, undefined, signal ? { signal } : undefined)) as CallToolResult,
+      (await client.callTool({ name, arguments: args }, undefined, { timeout: CLIENT_TIMEOUT_MS, ...(signal ? { signal } : {}) })) as CallToolResult,
     close: async () => {
       await client.close();
       await server.close();
