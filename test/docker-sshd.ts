@@ -4,14 +4,23 @@
  * `keyuser` key-only, and `toor`, user id 0 but not named root), started with `--rm` on a random 127.0.0.1 port. The
  * client key logs in as `keyuser`, `root` and `toor` (whose home is `/root`). `pnpm test:image` builds the image from
  * `test/docker/Dockerfile`; tests that need it are skipped without it, but in CI they fail.
+ *
+ * `exec` sends every command through one shell that stays open in the container: a new `docker exec` for each takes about
+ * 35 ms, and the scenarios on transfers run thousands. The shell calls no program but `setsid`, `sh` and `tee`, as tests
+ * replace others, such as `cat`. The test waits for the output without giving up its thread, so the pipes are FIFOs.
+ * The stdout of a command goes through `tee`, which ends only when no process holds it: a process that a command leaves
+ * behind cannot print into the output of the next one.
  */
 import { type ChildProcessByStdio, execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { closeSync, openSync, promises, readSync, writeSync } from "node:fs";
 import { connect as tcpConnect } from "node:net";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { inject } from "vitest";
+import { shQuote } from "../src/shell.ts";
+
+const { chmod, mkdtemp, rm, writeFile } = promises;
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -42,7 +51,10 @@ export interface DockerSshd {
   readonly hostBlock: (alias: string, user: string, extra?: string) => string;
   /** The sshd's log lines so far. */
   readonly log: () => string;
-  /** Run a shell command in the container as root, outside any Connection; returns its stdout. Throws on a non-zero exit. */
+  /**
+   * Run a shell command in the container as root, outside any Connection; returns its stdout. Throws on a non-zero exit.
+   * Also waits until no process that the command leaves behind holds its stdout or stderr.
+   */
   readonly exec: (command: string) => string;
   /** Start a shell command in the container as root, which reads the stdin that the caller writes. */
   readonly start: (command: string) => ChildProcessByStdio<Writable, Readable, null>;
@@ -100,6 +112,55 @@ const runContainer = (dir: string): string => {
   }
 };
 
+const openFifo = (path: string, own: "r" | "w") => {
+  execFileSync("mkfifo", ["-m", "0600", path]);
+  // Opening one end alone would block until the other is open.
+  const both = openSync(path, "r+");
+  const ends = { own: openSync(path, own), child: openSync(path, own === "r" ? "w" : "r") };
+  closeSync(both);
+  return ends;
+};
+
+const openShell = (id: string, dir: string) => {
+  const commands = openFifo(join(dir, "commands"), "w");
+  const output = openFifo(join(dir, "output"), "r");
+  spawn("docker", ["exec", "-i", "-u", "root", id, "sh"], { stdio: [commands.child, output.child, "inherit"] }).unref();
+  closeSync(commands.child);
+  closeSync(output.child);
+
+  const [afterStdout, afterStderr] = [randomBytes(16).toString("hex"), randomBytes(16).toString("hex")];
+  let closed = false;
+  const chunk = Buffer.alloc(65_536);
+  const readUntil = (end: string) => {
+    let read = Buffer.alloc(0);
+    while (!read.subarray(-end.length).equals(Buffer.from(end))) {
+      const size = readSync(output.own, chunk);
+      if (size === 0) throw new Error(`the open shell in the container ${id} ended`);
+      read = Buffer.concat([read, chunk.subarray(0, size)]);
+    }
+    return read.subarray(0, -end.length);
+  };
+
+  return {
+    exec: (command: string) => {
+      if (closed) throw new Error(`the Docker sshd is stopped, so it cannot run: ${command}`);
+      const run = `stderr=$(setsid sh -c ${shQuote(command)} 2>&1 >&3 3>&- 4>&- 5>&- </dev/null)`;
+      const statusAndStderr = `$({ { ${run}; printf '%s %s' "$?" "$stderr" >&4; } 3>&1 | tee >&5; } 4>&1)`;
+      writeSync(commands.own, `{ rest=${statusAndStderr}; } 5>&1; printf '%s%s%s' ${afterStdout} "$rest" ${afterStderr}\n`);
+      const read = readUntil(afterStderr);
+      const stdoutEnd = read.lastIndexOf(afterStdout);
+      const [, status, stderr] = /^(\d+) ([^]*)$/.exec(read.subarray(stdoutEnd + afterStdout.length).toString()) ?? [];
+      if (status !== "0") throw new Error(`Command failed on the Docker sshd with exit code ${status}: ${command}\n${stderr}`);
+      return read.subarray(0, stdoutEnd).toString();
+    },
+    close: () => {
+      closed = true;
+      closeSync(commands.own);
+      closeSync(output.own);
+    },
+  };
+};
+
 /** Installs the copied client key for `root` (and so `toor`) and `keyuser`, owned as sshd requires. */
 const AUTHORIZE_CLIENT_KEY =
   "install -o root -g root -m 0644 /tmp/clientkey.pub /root/.ssh/authorized_keys && " +
@@ -129,6 +190,7 @@ export async function startDockerSshd(): Promise<DockerSshd> {
     const [type, key] = docker("exec", id, "cat", "/etc/ssh/ssh_host_ed25519_key.pub").split(" ");
     const knownHosts = join(dir, "known_hosts");
     await writeFile(knownHosts, `[127.0.0.1]:${port} ${type} ${key}\n`);
+    const shell = openShell(id, dir);
     return {
       port,
       address: `127.0.0.1:${port}`,
@@ -149,9 +211,10 @@ export async function startDockerSshd(): Promise<DockerSshd> {
         const r = spawnSync("docker", ["logs", id], { encoding: "utf8" });
         return r.stdout + r.stderr;
       },
-      exec: (command) => execFileSync("docker", ["exec", "-u", "root", id, "sh", "-c", command], { encoding: "utf8" }),
+      exec: shell.exec,
       start: (command) => spawn("docker", ["exec", "-i", "-u", "root", id, "sh", "-c", command], { stdio: ["pipe", "pipe", "inherit"] }),
       stop: async () => {
+        shell.close();
         execFileSync("docker", ["stop", "-t", "1", id], { stdio: "ignore" });
         await rm(dir, { recursive: true, force: true });
       },
