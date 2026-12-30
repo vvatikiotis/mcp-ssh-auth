@@ -30,7 +30,8 @@ export interface FakePrograms {
 const SET_BY_THE_SHELL = ["PWD", "OLDPWD", "SHLVL", "_"];
 
 const script = (dir: string) => `#!/bin/sh
-n=1
+n=0
+for run in "${dir}/runs"/*; do n=$((n + 1)); done
 while ! /bin/mkdir "${dir}/runs/$n" 2>/dev/null; do n=$((n + 1)); done
 run="${dir}/runs/$n"
 /usr/bin/env > "$run/env"

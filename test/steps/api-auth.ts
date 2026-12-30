@@ -87,7 +87,7 @@ Given("a `basic` profile whose `user` contains `:`", (world: BadProfilesWorld) =
   world.badProfiles = ["svc:reader", ":reader", "svc:", ":"].map((user) => badAuth(`{ type: basic, user: "${user}", entry: api/bad }`, "user", "must not contain ':'"));
 });
 
-const NOT_IN_A_HEADER = ["\u0000", "\u0001", "\u0008", "\r", "\u001b", "\u007f", "€"];
+const NOT_IN_A_HEADER = ["\u0000", "\u0001", "\u0008", "\r", "\u001b", "\u007f", "\u0080", "ä", "ÿ", "€"];
 
 const ENCODED = [
   { profile: "by-basic", auth: `{ type: basic, user: svc, entry: ${EXAMPLE_ENTRY} }` },
@@ -101,7 +101,7 @@ const basicPair = ({ headers: { authorization } }: SeenRequest) => {
 };
 
 Given(
-  "a `bearer` or `header` profile whose Credential holds a character that an HTTP header cannot carry, such as a control character",
+  "a `bearer` or `header` profile whose Credential holds a character that an HTTP header cannot carry, such as a control character or a character outside ASCII",
   async (world: AuthWorld) => {
     const programs = await programsOf(world);
     const { port } = await testApi();
@@ -137,7 +137,7 @@ Then("the call fails and nothing is sent", async (world: AuthWorld) => {
   const [read, written, tokenRequest, ...withToken] = api.seen;
   if (read === undefined || written === undefined || tokenRequest === undefined) throw new Error("three requests with the Credential");
   expect([read, written].map(basicPair)).toEqual([`svc:${credential}`, `svc:${credential}`]);
-  expect(basicPair(tokenRequest)).toBe("example-client:Cred%00%01%08%0D%1B%7F%E2%82%ACential");
+  expect(basicPair(tokenRequest)).toBe("example-client:Cred%00%01%08%0D%1B%7F%C2%80%C3%A4%C3%BF%E2%82%ACential");
   expect(withToken).toHaveLength(2);
 });
 

@@ -425,16 +425,24 @@ Then("on example-host-2, for a command that is too long for the operating system
   for (const { result } of world.tried) expect(result.isError).toBe(true);
 });
 
-const linesUpTo = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `${from + i}\n`).join("");
+/** The numbers `from` to `to`, one in a line. */
+export const linesUpTo = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `${from + i}\n`).join("");
 
-const notice = (shown: string, of: string) => `[Output truncated: showing the last ${shown}${of}]\n`;
+/** The numbers `from` to `to`, each in a line of 101 bytes. */
+export const longLines = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `${String(from + i).padStart(100, "0")}\n`).join("");
 
-const KEPT_1_MB = "; the MCP server kept only the last 1 MB of the output";
+/** The line that says that output was cut: what the agent gets, and of how much. */
+export const notice = (shown: string, of: string) => `[Output truncated: showing the last ${shown}${of}]\n`;
+
+/** The end of `notice` when the output was more than 1 MB. */
+export const KEPT_1_MB = "; the MCP server kept only the last 1 MB of the output";
 
 const bytesOf = (count: number) => `head -c ${count} /dev/zero | tr '\\0' y`;
 
-const KB_50 = 51_200;
-const MB_1 = 1_048_576;
+/** The most bytes of output that the agent gets. */
+export const KB_50 = 51_200;
+/** The most bytes of output that the MCP server keeps. */
+export const MB_1 = 1_048_576;
 
 interface Cut {
   readonly name: string;
@@ -443,7 +451,6 @@ interface Cut {
 }
 
 Then("the agent gets the last 2000 lines or the last 50 KB of the output, whichever is smaller", async (world: World) => {
-  const longLines = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `${String(from + i).padStart(100, "0")}\n`).join("");
   const last50Kb = (text: string) => text.slice(-KB_50);
   const cases: ReadonlyArray<Cut> = [
     { name: "2000 lines", command: "seq 1 2000", text: linesUpTo(1, 2000) },
@@ -469,7 +476,8 @@ Then("the agent gets the last 2000 lines or the last 50 KB of the output, whiche
   for (const { name, command, text } of cases) expectResult(await run(world, command, {}), `${text}[exit 0]`, false, name);
 });
 
-const mostBufferMemoryDuring = async (call: Promise<unknown>) => {
+/** The most memory that the buffers of this process, so of the MCP server too, take until `call` ends. */
+export const mostBufferMemoryDuring = async (call: Promise<unknown>) => {
   let most = 0;
   let ended = false;
   const watched = call.finally(() => (ended = true));

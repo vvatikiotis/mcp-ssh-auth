@@ -8,6 +8,7 @@
  *   reap a killed child that is in the group, and then starts another process in the group.
  * - The script marks that the write starts with a file in its work folder. A FIFO in its place holds the script there, after
  *   it recorded its backup.
+ * - A script that is held starts one short `sleep` after another. These children of the held program end by themselves.
  * - OUTPUT_STAYS_OPEN: a process outside the group holds the error output open, so the local ssh client outlives the script.
  */
 import { Given, Then, When } from "quickpickle";
@@ -360,12 +361,12 @@ sleep 0.3; hold`;
 /** The processes of this group of the Host. */
 export const processesIn = (docker: DockerSshd, group: number) =>
   docker
-    .exec(`ps -ww -eo pid=,pgid=,user:32=,args= | awk '$2 == ${group}'`)
+    .exec(`ps -ww -eo pid=,pgid=,ppid=,user:32=,args= | awk '$2 == ${group}'`)
     .split("\n")
     .filter(Boolean)
     .map((line) => {
-      const [pid = "", , user = "", ...args] = line.trim().split(/ +/);
-      return { pid: Number(pid), user, args: args.join(" ") };
+      const [pid = "", , parent = "", user = "", ...args] = line.trim().split(/ +/);
+      return { pid: Number(pid), parent: Number(parent), user, args: args.join(" ") };
     });
 
 /** The process group of this process of the Host. */
@@ -469,7 +470,7 @@ Then(
     const giveOutAgain = (held: HeldPut & Stop) => {
       const leader = held.at === ownGroup ? groupOf(docker, held.pid) : startBystander(docker, held.tool);
       expect(groupOf(docker, leader), "it leads its group").toBe(leader);
-      for (const { pid, args } of processesIn(docker, leader)) if (args !== "sleep 0.05") spared.push({ name: `${held.tool}, ${held.how}: ${args}`, pid });
+      for (const { pid, parent, args } of processesIn(docker, leader)) if (parent !== held.pid) spared.push({ name: `${held.tool}, ${held.how}: ${args}`, pid });
       damageRecord(docker, held, `${leader} ${Number(startOf(docker, leader)) - 1}`);
     };
     const both = (how: How) => [ownGroup, otherGroup].flatMap((at) => eachStop(how, ["existing"], at, []));

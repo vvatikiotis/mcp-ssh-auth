@@ -42,8 +42,7 @@ export interface TestApi extends RecordedApi {
   readonly stop: () => Promise<void>;
 }
 
-/** Answers every request with 200 and `ok`. */
-export const answerOk: Respond = (_req, res) => res.end("ok");
+const answerOk: Respond = (_req, res) => res.end("ok");
 
 /** An API that no server listens for yet: `listener` is for an HTTP or HTTPS server. */
 export const recordRequests = (defaultRespond: Respond) => {

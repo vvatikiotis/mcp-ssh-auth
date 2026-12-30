@@ -14,7 +14,8 @@ import { expectText } from "./example-hosts.ts";
 
 type Args = Readonly<Record<string, unknown>>;
 
-interface Refusal {
+/** A call that must fail before anything is sent, and the whole text of its error. */
+export interface Refusal {
   readonly tool: ApiTool;
   readonly args: Args;
   readonly text: string;
@@ -27,14 +28,20 @@ const startAlone = (world: ApiWorld) => startApi(world, "", {});
 
 const call = ({ server: { f } }: ApiWorld, tool: ApiTool, args: Args) => f.callTool(tool, { profile: GOOD_PROFILE, path: "/a", ...args });
 
-const tryRefusals = async (world: ApiWorld, refusals: ReadonlyArray<Refusal>) => {
-  await startAlone(world);
+/** Make these calls, for `expectUnsent`. */
+export const makeRefusedCalls = async (world: ApiWorld, refusals: ReadonlyArray<Refusal>) => {
   const unsent = [];
   for (const { tool, args, text } of refusals) unsent.push({ name: `${tool} ${JSON.stringify(args)}`, text, result: await call(world, tool, args) });
   world.unsent = unsent;
 };
 
-const expectRefused = async (world: ApiWorld, refusals: ReadonlyArray<Refusal>) => {
+const tryRefusals = async (world: ApiWorld, refusals: ReadonlyArray<Refusal>) => {
+  await startAlone(world);
+  await makeRefusedCalls(world, refusals);
+};
+
+/** Each of these calls fails with its text, with no request, no run of `pass` and no new forward. */
+export const expectRefused = async (world: ApiWorld, refusals: ReadonlyArray<Refusal>) => {
   const state = async () => ({ requests: world.server.api.seen.length, reads: await passRuns(world), forwards: await forwardSockets(world.server) });
   const before = await state();
   expect(refusals.length).toBeGreaterThan(0);
@@ -48,7 +55,8 @@ const expectRefused = async (world: ApiWorld, refusals: ReadonlyArray<Refusal>) 
 
 const headersOf = ({ headers }: SeenRequest) => Object.fromEntries(Object.entries(headers).filter(([name]) => name !== "connection"));
 
-const send = async (world: ApiWorld, tool: ApiTool, args: Args) => {
+/** Make a call that works, and give its only request, as the API got it. `args` replace the profile GOOD_PROFILE and the path. */
+export const send = async (world: ApiWorld, tool: ApiTool, args: Args) => {
   const { api } = world.server;
   api.seen.length = 0;
   expectText([{ name: `${tool} ${JSON.stringify(args)}`, result: await call(world, tool, args) }], OK);
@@ -97,7 +105,8 @@ Then("the agent sets only `path` \\(with its query string), and for `api_write` 
 });
 
 const NOT_ASCII = "content_type must hold only printable ASCII characters. Nothing was sent.";
-const NOT_A_PATH = "path must not contain a control character or a space. Nothing was sent.";
+/** The error on a path that holds a control character or a space. */
+export const NOT_A_PATH = "path must not contain a control character or a space. Nothing was sent.";
 
 Then("it cannot set any other header, so it cannot set, read or replace `Authorization` or `Cookie`", async (world: ApiWorld) => {
   const lines = ["Authorization: Bearer mine", "Cookie: session=mine", "X-Extra: 1"];

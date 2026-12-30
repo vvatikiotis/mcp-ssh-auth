@@ -35,18 +35,12 @@
   "src/transfer.ts": {
     "effecttsgo(node-builtin-import)": 2
   },
-  "test/api-client-credentials.test.ts": {
-    "effecttsgo(node-builtin-import)": 1
-  },
   "test/api-get.test.ts": {
     "effecttsgo(node-builtin-import)": 1
   },
   "test/api-server.ts": {
     "effecttsgo(node-builtin-import)": 1,
     "typescript(consistent-type-assertions)": 1
-  },
-  "test/api-write.test.ts": {
-    "effecttsgo(node-builtin-import)": 1
   },
   "test/askpass.test.ts": {
     "effecttsgo(node-builtin-import)": 1

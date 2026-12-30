@@ -63,16 +63,16 @@ export const checkPath = (
     return refuse("path must not contain an encoded '/' (%2F) or '\\' (%5C); web servers disagree on what these mean.");
   }
   if (climbsAboveRoot(path)) return refuse(climbReason(baseUrl, baseUrlAsWritten, path));
-  // The URL parser resolves `.` and `..` segments, plain or percent-encoded, and reads `\` as `/`. Repeated `/` are
-  // then merged, as many web servers do, so what is matched is what the server sees.
-  const url = URL.parse(baseUrl.origin + path);
+  // Each `\` becomes `/` and repeated `/` are merged, as many web servers do, before the URL parser resolves the `.` and
+  // `..` segments, plain or percent-encoded: so what is matched is what the server sees.
+  const merged = path.replace(/^[^?#]+/u, (pathPart) => pathPart.replace(/[/\\]+/gu, "/"));
+  const url = URL.parse(baseUrl.origin + merged);
   // A backstop: once `path` starts with `/`, no known input changes the scheme, host or port.
   if (url === null || url.protocol !== baseUrl.protocol || url.hostname !== baseUrl.hostname || url.port !== baseUrl.port) {
     return refuse("path would send the request to another scheme, host or port than base_url.");
   }
-  const pathname = url.pathname.replace(/\/{2,}/g, "/");
-  const decoded = segmentsOf(percentDecode(pathname));
+  const decoded = segmentsOf(percentDecode(url.pathname));
   const denied = denyPaths.find((pattern) => matchSegments(segmentsOf(pattern), decoded));
-  if (denied !== undefined) return refuse(`path '${pathname}' is blocked by deny_paths entry '${denied}'.`);
-  return { ok: true, path: pathname + url.search };
+  if (denied !== undefined) return refuse(`path '${url.pathname}' is blocked by deny_paths entry '${denied}'.`);
+  return { ok: true, path: url.pathname + url.search };
 };

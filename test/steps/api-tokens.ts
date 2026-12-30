@@ -20,6 +20,7 @@ import { type ApiWorld, CLIENT_CREDENTIALS, issueTokens, OK, onExampleHost2, rec
 import { API_TOOLS, type ApiTool, callApi, callsOn, EXAMPLE_PROFILE } from "./config.ts";
 import { CREDENTIAL, type DocString, expectText, temporaryFolder, type Tried } from "./example-hosts.ts";
 import { filesHolding, keepingRemoved, ownTemporaryFolder } from "./process.ts";
+import { notice } from "./run.ts";
 import { testApi } from "./servers.ts";
 import { watchPrograms } from "./tool-calls.ts";
 import { bodyCutBefore } from "./withheld.ts";
@@ -34,14 +35,17 @@ interface Answered extends AnswerCase {
   readonly tried: ReadonlyArray<Tried>;
 }
 
-interface TokenWorld extends ApiWorld {
+/** The world of the steps on the Access token. */
+export interface TokenWorld extends ApiWorld {
   clock: TestClock.TestClock;
   disk: { readonly folders: ReadonlyArray<string>; readonly notKept: ReadonlyArray<string> };
   messages: ReadonlyArray<unknown>;
   answered: ReadonlyArray<Answered>;
+  lives: ReadonlyArray<unknown>;
 }
 
-const KEYCLOAK = "example-host-2-keycloak";
+/** The `client_credentials` profile in the error texts of `features/`. */
+export const KEYCLOAK = "example-host-2-keycloak";
 const HOUR_MS = 3_600_000;
 const TOKEN_REQUEST = `POST ${TOKEN_PATH}`;
 const REQUESTS: Readonly<Record<ApiTool, string>> = { api_get: "GET /a", api_write: "POST /a" };
@@ -59,13 +63,15 @@ const linesOf = (requests: ReadonlyArray<SeenRequest>) => requests.map(({ method
 
 const tokensUsed = ({ server: { api } }: ApiWorld) => api.seen.filter(({ url }) => url !== TOKEN_PATH).map(({ headers }) => headers.authorization);
 
-const seenDuring = async <A>({ server: { api } }: ApiWorld, use: () => Promise<A>) => {
+/** What `use` gives, and the requests that the API got in the meantime. */
+export const seenDuring = async <A>({ server: { api } }: ApiWorld, use: () => Promise<A>) => {
   const before = api.seen.length;
   const result = await use();
   return { result, seen: api.seen.slice(before) };
 };
 
-const profileFor = (name: string, tool: ApiTool) => `${name}-${tool.replace("_", "-")}`;
+/** The name of the profile that only `tool` calls in the case `name`. */
+export const profileFor = (name: string, tool: ApiTool) => `${name}-${tool.replace("_", "-")}`;
 
 const forEachTool = (name: string) => API_TOOLS.map((tool) => ({ tool, profile: profileFor(name, tool) }));
 
@@ -76,22 +82,25 @@ const bearerOf = ({ headers: { authorization } }: SeenRequest) => {
   return authorization.replace(/^Bearer /, "");
 };
 
-interface Leak {
+/** An answer that holds a Credential or Access token, and the text that the agent must get for it. */
+export interface Leak {
   readonly name: string;
   readonly text: (profile: string) => string;
-  readonly answer: (token: string, res: Parameters<Respond>[1]) => void;
+  readonly answer: (leaked: string, res: Parameters<Respond>[1]) => void;
 }
 
-const withheldText = (profile: string) =>
+/** The error of a call on `profile` whose result was withheld. */
+export const withheldText = (profile: string) =>
   `Output withheld: it contained a Credential or Access token used in this call. API profile '${profile}' is now blocked until the MCP server restarts; the Connection to 'example-host-2' stays open.`;
 
-const LEAKS: ReadonlyArray<Leak> = [
-  { name: "body", text: withheldText, answer: (token, res) => res.end(`{"token":"${token}"}`) },
-  { name: "error-body", text: withheldText, answer: (token, res) => res.writeHead(403).end(`no rights: ${token}`) },
-  { name: "status-text", text: withheldText, answer: (token, res) => res.writeHead(200, `Hello ${token}`).end("ok") },
-  { name: "binary-body", text: withheldText, answer: (token, res) => res.end(`\u0000${token}`) },
-  { name: "cut-body", text: withheldText, answer: (token, res) => res.end(bodyCutBefore(token.slice(-4))) },
-  { name: "header", text: () => OK, answer: (token, res) => res.writeHead(200, { "X-Token": token, "Set-Cookie": `token=${token}` }).end("ok") },
+/** Each place where an answer can hold a Credential or Access token. */
+export const LEAKS: ReadonlyArray<Leak> = [
+  { name: "body", text: withheldText, answer: (leaked, res) => res.end(`{"token":"${leaked}"}`) },
+  { name: "error-body", text: withheldText, answer: (leaked, res) => res.writeHead(403).end(`no rights: ${leaked}`) },
+  { name: "status-text", text: withheldText, answer: (leaked, res) => res.writeHead(200, `Hello ${leaked}`).end("ok") },
+  { name: "binary-body", text: withheldText, answer: (leaked, res) => res.end(`\u0000${leaked}`) },
+  { name: "cut-body", text: withheldText, answer: (leaked, res) => res.end(bodyCutBefore(leaked.slice(-4))) },
+  { name: "header", text: () => OK, answer: (leaked, res) => res.writeHead(200, { "X-Token": leaked, "Set-Cookie": `token=${leaked}` }).end("ok") },
 ];
 
 Given("the MCP server holds an Access token", async (world: TokenWorld) => {
@@ -164,14 +173,18 @@ When("the Access token has expired", async (world: TokenWorld) => {
 });
 
 Then("the MCP server requests a new one before the call", async (world: TokenWorld) => {
-  const { f } = world.server;
-  for (const tool of API_TOOLS) {
-    const { result, seen } = await seenDuring(world, () => callApi(f, tool, EXAMPLE_PROFILE));
-    expectText([result], OK);
-    expect(linesOf(seen)).toEqual([TOKEN_REQUEST, REQUESTS[tool]]);
-    await pass(world, LIFE_MS);
+  const { f, api } = world.server;
+  for (const life of [LIFE_S, String(LIFE_S)]) {
+    api.respond = issueTokens({ expires_in: life });
+    api.seen.length = 0;
+    for (const tool of API_TOOLS) {
+      const { result, seen } = await seenDuring(world, () => callApi(f, tool, EXAMPLE_PROFILE));
+      expectText([result], OK);
+      expect(linesOf(seen), JSON.stringify(life)).toEqual([TOKEN_REQUEST, REQUESTS[tool]]);
+      await pass(world, LIFE_MS);
+    }
+    expect(tokensUsed(world)).toEqual(["Bearer Access-Token-1", "Bearer Access-Token-2"]);
   }
-  expect(tokensUsed(world)).toEqual(["Bearer Access-Token-1", "Bearer Access-Token-1", "Bearer Access-Token-2", "Bearer Access-Token-3"]);
 });
 
 Then("expiry counts from when the token request was sent", async (world: TokenWorld) => {
@@ -209,24 +222,40 @@ const refusing =
 
 const REFUSED = "HTTP 401 Unauthorized\nnot valid";
 
-Given("its token response has no `expires_in`", ({ server }: TokenWorld) => {
-  server.api.respond = issueTokens({ expires_in: undefined });
+Given("its token response has no `expires_in`", (world: TokenWorld) => {
+  world.lives = [undefined];
 });
 
-Then("the Access token is used until the API answers 401", async (world: TokenWorld) => {
+Given("its token response has an `expires_in` that is 0, negative or not a number", (world: TokenWorld) => {
+  world.lives = [0, -1, "soon", "", null, true];
+});
+
+const expectUsedUntil401 = async (world: TokenWorld, profile: string, life: unknown) => {
   const { f, api } = world.server;
+  const name = `expires_in: ${JSON.stringify(life)}`;
+  const answer = issueTokens({ expires_in: life });
+  api.respond = answer;
+  const before = api.seen.length;
   for (const wait of [0, HOUR_MS, 24 * 365 * HOUR_MS]) {
     await pass(world, wait);
-    expectText(await callsOn(f, EXAMPLE_PROFILE), OK);
+    expectText(await callsOn(f, profile), OK);
   }
-  expect(linesOf(api.seen)).toEqual([TOKEN_REQUEST, "GET /a", "POST /a", "GET /a", "POST /a", "GET /a", "POST /a"]);
-  expect(new Set(tokensUsed(world))).toEqual(new Set(["Bearer Access-Token-1"]));
+  const used = api.seen.slice(before);
+  expect(linesOf(used), name).toEqual([TOKEN_REQUEST, "GET /a", "POST /a", "GET /a", "POST /a", "GET /a", "POST /a"]);
+  expect(new Set(used.slice(1).map(bearerOf)), name).toEqual(new Set(["Access-Token-1"]));
 
-  api.respond = refusing(api.respond, (token) => token === "Access-Token-1");
-  const { result, seen } = await seenDuring(world, () => callsOn(f, EXAMPLE_PROFILE));
+  api.respond = refusing(answer, (token) => token === "Access-Token-1");
+  const { result, seen } = await seenDuring(world, () => callsOn(f, profile));
   expectText(result, OK);
-  expect(linesOf(seen)).toEqual(["GET /a", TOKEN_REQUEST, "GET /a", "POST /a"]);
-  expect(seen.filter(({ url }) => url === "/a").map(bearerOf)).toEqual(["Access-Token-1", "Access-Token-2", "Access-Token-2"]);
+  expect(linesOf(seen), name).toEqual(["GET /a", TOKEN_REQUEST, "GET /a", "POST /a"]);
+  expect(seen.filter(({ url }) => url === "/a").map(bearerOf), name).toEqual(["Access-Token-1", "Access-Token-2", "Access-Token-2"]);
+};
+
+Then("the Access token is used until the API answers 401", async (world: TokenWorld) => {
+  expect(world.lives.length).toBeGreaterThan(0);
+  const profiles = world.lives.map((life, n) => ({ profile: `life-${n}`, life }));
+  await startWithTokens(world, profiles.map(({ profile }) => profile), {});
+  for (const { profile, life } of profiles) await expectUsedUntil401(world, profile, life);
 });
 
 const PATCH = { method: "PATCH", path: "/b?x=1", body: '{"x":1}', content_type: "application/merge-patch+json" };
@@ -306,7 +335,8 @@ const TOKEN_FAILURES = [
   { name: "HTTP 503 Service Unavailable", status: 503, body: "down\nfor now\n" },
 ];
 
-const BASIC_FORM = "ZXhhbXBsZS1jbGllbnQ6UHctVGVzdC0xMjM=";
+/** `base64(urlencode(client_id):urlencode(secret))` of CLIENT_CREDENTIALS, whose client secret is CREDENTIAL. */
+export const BASIC_FORM = "ZXhhbXBsZS1jbGllbnQ6UHctVGVzdC0xMjM=";
 
 const FAILED_LEAKS = [
   { name: "secret", leaked: CREDENTIAL, body: `secret was ${CREDENTIAL}` },
@@ -315,22 +345,37 @@ const FAILED_LEAKS = [
   { name: "cut-basic-form", leaked: BASIC_FORM.slice(-4), body: bodyCutBefore(BASIC_FORM.slice(-4)) },
 ];
 
-const tokenFailure = (profile: string, status: string, body: string) => `The token request to API profile '${profile}' failed: ${status}\n${body}`;
+/** The error of a call on `profile` whose token request the API answered with `status`. */
+export const tokenFailure = (profile: string, status: string, body: string) => `The token request to API profile '${profile}' failed: ${status}\n${body}`;
 
-Given("the token request fails", async (world: TokenWorld) => {
+/** Make calls whose token request fails: the API answers it with each status of TOKEN_FAILURES. */
+export const failTokenRequests = async (world: TokenWorld) => {
   await startWithTokens(world, [EXAMPLE_PROFILE, ...profilesFor([...FAILED_LEAKS.map(({ name }) => name), "held-token"])], {});
   await answerTokenRequests(world, EXAMPLE_PROFILE, TOKEN_FAILURES);
-});
+};
 
-Then("the API call fails with the token endpoint's HTTP status", ({ answered }: TokenWorld) => {
+Given("the token request fails", failTokenRequests);
+
+/** Each of these calls gives the status and body of the failed token response. */
+export const expectTokenFailures = ({ answered }: TokenWorld) => {
   expect(answered).toHaveLength(6);
   for (const { name, body, tried } of answered) {
     for (const { result } of tried) expect(result.isError, name).toBe(true);
     expectText(tried, tokenFailure(EXAMPLE_PROFILE, name, body));
   }
-});
+};
 
-Then("the response body is subject to `features\\/withheld.feature`", async (world: TokenWorld) => {
+Then("the API call fails with the token endpoint's HTTP status", expectTokenFailures);
+
+/** What `bodyCutBefore(suffix)` gives when it is not withheld. */
+export const shownBodyCutBefore = (suffix: string) => {
+  const cut = bodyCutBefore(suffix);
+  const shown = cut.replace("cut away\n", "");
+  return notice(`2000 lines (${Buffer.byteLength(shown)} bytes)`, ` of 2001 lines (${Buffer.byteLength(cut)} bytes)`) + shown;
+};
+
+/** After `failTokenRequests`: a failed token response that holds a form of the client secret or of a held Access token is withheld. */
+export const expectTokenFailuresChecked = async (world: TokenWorld) => {
   const { f, api } = world.server;
   for (const { name, body } of FAILED_LEAKS) {
     api.respond = (_req, res) => res.writeHead(400).end(body);
@@ -356,12 +401,11 @@ Then("the response body is subject to `features\\/withheld.feature`", async (wor
   }
 
   const short = CREDENTIAL.slice(-3);
-  const cut = bodyCutBefore(short);
-  api.respond = (_req, res) => res.writeHead(400).end(cut);
-  const shown = cut.replace("cut away\n", "");
-  const notice = `[Output truncated: showing the last 2000 lines (${shown.length} bytes) of 2001 lines (${cut.length} bytes)]\n`;
-  expectText(await callsOn(f, EXAMPLE_PROFILE), tokenFailure(EXAMPLE_PROFILE, "HTTP 400 Bad Request", notice + shown));
-});
+  api.respond = (_req, res) => res.writeHead(400).end(bodyCutBefore(short));
+  expectText(await callsOn(f, EXAMPLE_PROFILE), tokenFailure(EXAMPLE_PROFILE, "HTTP 400 Bad Request", shownBodyCutBefore(short)));
+};
+
+Then("the response body is subject to `features\\/withheld.feature`", expectTokenFailuresChecked);
 
 const startOnKeycloak = async (world: TokenWorld) => {
   await startWithTokens(world, [KEYCLOAK], {});
