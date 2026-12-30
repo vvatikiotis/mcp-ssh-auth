@@ -28,11 +28,11 @@ import {
   expectNothingLeft,
   filledIn,
   HOLD,
-  hook,
   type Kind,
+  hook,
   NEVER_ABORTED,
-  type PreparedPut,
   preparePut,
+  type PreparedPut,
   put,
   type RemoteFile,
   remoteFile,
@@ -131,16 +131,15 @@ export const sudoPut = async (
 
 const nothingDone = () => Promise.resolve();
 
-/** Upload with `ssh_put_sudo` while each of `faults` strikes on the Host, and run `during` meanwhile. */
+/** Upload with `ssh_put_sudo` while each of `faults` strikes on the Host. */
 export const sudoPutWith = async (
   world: TransferWorld,
   name: string,
   what: Pick<PreparedPut, "target" | "contents">,
   faults: ReadonlyArray<Step>,
-  during: () => Promise<void> = nothingDone,
 ): Promise<SudoPut> => {
   const hooks = faults.map((fault) => hook(world.docker, fault, what.target));
-  const upload = await sudoPut(world, name, what, during);
+  const upload = await sudoPut(world, name, what, nothingDone);
   for (const { struck } of hooks) await struck();
   return upload;
 };
@@ -373,14 +372,16 @@ Given(
       const upload = await whileUnchecked(world, () => sudoPutWith(world, `no check of the socket: ${action}`, what, [UPLOAD_STEPS.beforeScript(action)]));
       outcomes.push({ ...upload, expected: start, checks: ` ${operatorChecks}` });
     }
-    const answered = async (name: string, script: (args: ReadonlyArray<string>) => string, what: Pick<PreparedPut, "target" | "contents">, action: string, during = nothingDone) => {
+    const answered = async (name: string, script: (args: ReadonlyArray<string>) => string, what: Pick<PreparedPut, "target" | "contents">, action: string, during: () => Promise<void>) => {
       watch.replace((args) => (args.includes("-O") ? script(args) : undefined));
-      const upload = await sudoPutWith(world, name, what, [UPLOAD_STEPS.beforeScript(action)], during);
+      const ending = hook(world.docker, UPLOAD_STEPS.beforeScript(action), what.target);
+      const upload = await sudoPut(world, name, what, during);
+      await ending.struck();
       watch.replace(() => undefined);
       return upload;
     };
     for (const { script, why } of otherAnswers(world.socket)) {
-      const upload = await answered(why, script, await prepareSudoPut(world, "existing"), AFTER_THE_STEP);
+      const upload = await answered(why, script, await prepareSudoPut(world, "existing"), AFTER_THE_STEP, nothingDone);
       outcomes.push({ ...upload, expected: failedCheck(world.socket, why), checks: "" });
     }
     const from = watch.started.length;
@@ -447,10 +448,12 @@ const abortInUploadStep = async (world: World) => {
 const timeOutInUploadStep = async (world: World) => {
   const what = await prepareSudoPut(world, "existing");
   const held = hook(world.docker, UPLOAD_STEPS.receiving(HOLD), what.target);
-  const upload = await sudoPutWith(world, "timed out", what, [REMOVAL_FAILS], async () => {
+  const removal = hook(world.docker, REMOVAL_FAILS, what.target);
+  const upload = await sudoPut(world, "timed out", what, async () => {
     await held.struck();
     runOutOfTime(world, 1);
   });
+  await removal.struck();
   expect(uploadFolderOf(world, upload)?.type, "timed out, before the Host's script goes on").toBe("directory");
   held.release();
   await isRemoved(world, upload);
