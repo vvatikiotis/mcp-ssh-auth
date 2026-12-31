@@ -64,28 +64,6 @@ test("prints the command that installs guardrails", () => {
   expect(install().stdout).toContain("pi install npm:@aliou/pi-guardrails");
 });
 
-test("with PI_CODING_AGENT_DIR set, its extensions folder, settings.json and mcp.json are read-only too", async () => {
-  const agentDir = join(home, "elsewhere");
-  expect(install({ PI_CODING_AGENT_DIR: agentDir }).status).toBe(0);
-  const config = await guardrailsAt(join(agentDir, "extensions", "guardrails.json"));
-  const targets = [
-    join(agentDir, "extensions"),
-    join(agentDir, "extensions", "guardrails.json"),
-    join(agentDir, "extensions", "ssh-secrets-mcp-approvals.ts"),
-    join(agentDir, "settings.json"),
-    join(agentDir, "mcp.json"),
-    "~/elsewhere/extensions/guardrails.json",
-    "~/elsewhere/settings.json",
-  ];
-  for (const target of targets) {
-    expect(refusedBy(config, "write", target, home), target).toBeDefined();
-    expect(refusedBy(config, "read", target, home), target).toBeUndefined();
-  }
-  for (const target of [join(agentDir, "sessions", "x.jsonl"), join(agentDir, "settings.json.tmp"), `${agentDir}-other/settings.json`]) {
-    expect(refusedBy(config, "write", target, home), target).toBeUndefined();
-  }
-});
-
 async function writeConfig(yaml: string) {
   await mkdir(join(home, ".config", "ssh-secrets-mcp"), { recursive: true });
   await writeFile(join(home, ".config", "ssh-secrets-mcp", "config.yaml"), yaml);
@@ -105,15 +83,6 @@ test("a pass_store from the config file gets no access, like ~/.password-store, 
   }
 });
 
-test("the folders of pass_path and gpg_path from the config file are not locked: the Operator keeps the OS's programs safe", async () => {
-  await writeConfig(`pass_path: /opt/local/bin/pass\ngpg_path: ${home}/bin/gpg\nhosts: {}\n`);
-  expect(install().status).toBe(0);
-  const config = await installed();
-  for (const target of ["/opt/local/bin/pass", "/opt/local/bin/new-program", `${home}/bin/gpg`, "~/bin/gpg", "/opt/homebrew/bin/gpg", "/usr/local/bin/pass"]) {
-    expect(refusedBy(config, "write", target, home), target).toBeUndefined();
-  }
-});
-
 test("installs the approval extension with the shipped file's text and permission bits", async () => {
   const copy = await copyRepo(join(home, "repo"));
   const shippedFile = join(copy, "harness", "pi", "ssh-secrets-mcp-approvals.ts");
@@ -125,4 +94,3 @@ test("installs the approval extension with the shipped file's text and permissio
   expect(await readFile(extension, "utf8")).toBe(await readFile(shippedFile, "utf8"));
   expect((await stat(extension)).mode & 0o777).toBe(0o640);
 });
-

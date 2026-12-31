@@ -10,7 +10,7 @@ What it sets:
 - `sandbox.failIfUnavailable: true`: Bash fails rather than running without the sandbox when it cannot start.
 - `sandbox.filesystem.denyRead` on `~/.password-store`, `~/.gnupg` and all of `~/.ssh`; `Read` and `Edit` deny rules on the same places, which Claude Code also applies to file paths in Bash commands. Nothing under `~/.ssh`, `~/.ssh/config` included, reaches the agent; it learns the Hosts from `ssh_hosts`.
 - `sandbox.filesystem.denyWrite` and `Edit` deny rules on `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`.
-- No rule on `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path`: keeping the OS and its programs safe, `pass` and `gpg` included, is up to you (ADR 0007).
+- No rule on `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path`: keeping the OS and its programs safe, `pass` and `gpg` included, is up to you (ADR 0007). Claude Code's own sandbox still blocks Bash there. To let the agent run `brew install` or `npm install -g`, add the folder to `sandbox.filesystem.allowWrite`.
 - `Edit` deny rules on the control socket folder, `/tmp/ssh-secrets-mcp-*` and macOS's `/private/tmp/ssh-secrets-mcp-*`, so the file tools cannot add a program to the private folder of `gpg` links there. Its name holds the uid, so the installer adds your own folder, in both spellings, to `sandbox.filesystem.denyWrite`.
 - No `sandbox.network.allowUnixSockets` or `allowAllUnixSockets`: Unix sockets stay blocked, so the harness's tools cannot reach the MCP server's control sockets.
 

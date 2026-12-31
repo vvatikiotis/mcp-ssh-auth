@@ -98,12 +98,17 @@
   "permissionGate": {
     "autoDenyPatterns": [
       {
-        "pattern": "(^|[\\n;&|\\x60]|\\$\\(|(?<=(?:^|[\\n;&|])\\s*)\\(|\\b(sh|bash|zsh)\\s+-[a-zA-Z]*c\\s+['\"])\\s*(((\\S*/)?(env|command(?!\\s+-[vV]\\b)|exec|xargs|nohup|time|sudo)|\\w+=\\S*)(\\s+-\\S+)*\\s+)*(\\S*/)?pass(\\s|$|[;&|)\\x60'\"])",
+        "pattern": "(^|[\\n;&|\\x60]|[$<>]\\((?!\\([^()]*\\)\\))|\\s-(exec|ok)(dir)?(?=[ \\t])|(?<![\\w-])(ba|z|da|k)?sh([ \\t]+-\\S+)*?[ \\t]+-[a-zA-Z]*c[ \\t]+['\"]|\\beval[ \\t]+['\"])[ \\t]*(\\([ \\t]*|\\w+[ \\t]*\\(\\)[ \\t]*|([{!]|if|then|elif|else|while|until|do|(?!-|\\w+=|\\d*[<>])([^\\s/;&|()\\x60]*/)*(env|command(?![ \\t]+-[vV]\\b)|builtin|exec|eval|xargs|nohup|nice|time|timeout|sudo|caffeinate|setsid|watch|(ba|z|da|k)?sh)([ \\t]+((-[uIs]|--user|--signal)[ \\t]+(?!([^\\s/;&|()\\x60]*/)*pass\\b)[^-\\d\\s]\\S*|-(?!([uIs]|-user|-signal)[ \\t]+(?!([^\\s/;&|()\\x60]*/)*pass\\b)[^-\\d\\s]\\S*)\\S+|\\d[^\\s=<>]*))*|\\d*(<|>>?)&?[ \\t]*[^\\s<>;&|()]+|\\w+=(\"[^\"\\n]*\"|'[^'\\n]*'|\\$\\([^()\\n]*\\)|\\\\.|[^\\s\"';&|()\\\\])*)[ \\t]+)*(\\\\|[\"'])?([^\\s/;&|()\\x60]*/)*pass(?=$|[\\s;&|)}<>\\x60'\"])",
         "regex": true,
         "description": "ssh-secrets-mcp: runs pass, which decrypts Credentials"
       },
       {
-        "pattern": "\\bgpg2?\\b[^\\n;&|]*(\\s-[a-zA-Z]*d|--decrypt)",
+        "pattern": "\\bgpg2?\\b((?!\\bgpg2?\\b)[^\\n;&|])*(\\s-[a-zA-Z]*d|--decrypt)",
+        "regex": true,
+        "description": "ssh-secrets-mcp: decrypts with gpg"
+      },
+      {
+        "pattern": "(^|[\\n;&|\\x60]|[$<>]\\((?!\\([^()]*\\)\\))|\\s-(exec|ok)(dir)?(?=[ \\t])|(?<![\\w-])(ba|z|da|k)?sh([ \\t]+-\\S+)*?[ \\t]+-[a-zA-Z]*c[ \\t]+['\"]|\\beval[ \\t]+['\"])[ \\t]*(\\([ \\t]*|\\w+[ \\t]*\\(\\)[ \\t]*|([{!]|if|then|elif|else|while|until|do|(?!-|\\w+=|\\d*[<>])([^\\s/;&|()\\x60]*/)*(env|command(?![ \\t]+-[vV]\\b)|builtin|exec|eval|xargs|nohup|nice|time|timeout|sudo|caffeinate|setsid|watch|(ba|z|da|k)?sh)([ \\t]+((-[uIs]|--user|--signal)[ \\t]+(?!([^\\s/;&|()\\x60]*/)*pass\\b)[^-\\d\\s]\\S*|-(?!([uIs]|-user|-signal)[ \\t]+(?!([^\\s/;&|()\\x60]*/)*pass\\b)[^-\\d\\s]\\S*)\\S+|\\d[^\\s=<>]*))*|\\d*(<|>>?)&?[ \\t]*[^\\s<>;&|()]+|\\w+=(\"[^\"\\n]*\"|'[^'\\n]*'|\\$\\([^()\\n]*\\)|\\\\.|[^\\s\"';&|()\\\\])*)[ \\t]+)*(\\\\|[\"'])?([^\\s/;&|()\\x60]*/)*gpg2?[\"']?([ \\t]+((-o|-u|--output|--homedir|--pinentry-mode|--passphrase|--passphrase-file|--passphrase-fd|--local-user|--options|--keyring|--status-fd|--logger-file)[ \\t]+[^\\s;&|]+|--(output|homedir|pinentry-mode|passphrase|passphrase-file|passphrase-fd|local-user|options|keyring|status-fd|logger-file)=\\S+|-o[^\\s;&|]+|-[aqv]+|--(batch|quiet|verbose|yes|armor|no-tty|always-trust|use-agent|ignore-mdc-error)|--?(?=$|[\\s;&|)}])|\\d*(<|>>?)&?[ \\t]*[^\\s<>;&|()]+))*([ \\t]*($|[\\n;&|)}\\x60]|[<>])|[ \\t]+\"[^\"\\n]*\"|[ \\t]+'[^'\\n]*'|[ \\t]+(?!-)[^\\s\"';&|()<>]*[./~$*{])",
         "regex": true,
         "description": "ssh-secrets-mcp: decrypts with gpg"
       },

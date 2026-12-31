@@ -15,41 +15,42 @@ Feature: Harness setup
     Given the shipped settings are installed
     Then they are installed at user level (`~/.claude/settings.json`, and pi's global settings), never in a project, so they apply in every working directory
 
-  @id-harness-setup-pi-approval-extension @approved
+  @id-harness-setup-pi-approval-extension
   Scenario: pi's approvals come from this project's extension
     Given the shipped settings for pi
     Then approvals come from a small pi extension of this project (no third-party permission package)
 
-  @id-harness-setup-pi-tool-names @approved
+  @id-harness-setup-pi-tool-names
   Scenario: The approval extension uses pi's names for the tools
-    Given the approval extension of the shipped pi settings
-    Then pi names the tools `mcp__ssh_secrets_mcp__<tool>` (each `-` in the MCP server's name becomes `_`)
-    And the extension uses that form
+    In pi's name for a tool, each `-` in the MCP server's name becomes `_`.
 
-  @id-harness-setup-pi-asks @approved
+    Given the approval extension of the shipped pi settings
+    Then the extension knows the MCP server's tools by the names `mcp__ssh_secrets_mcp__<tool>`
+
+  @id-harness-setup-pi-asks
   Scenario: The approval extension asks the Operator
     Given the approval extension of the shipped pi settings
     Then its `tool_call` handler asks the Operator, showing the tool arguments, before every tool marked "ask" in `id-tools-list`, and before any of the MCP server's tools not marked "allow", including tools added later
 
-  @id-harness-setup-pi-choices @approved
+  @id-harness-setup-pi-choices
   Scenario: The choices of the approval prompt
     Given the approval extension of the shipped pi settings asks the Operator before a tool other than those of `id-harness-setup-pi-choices-no-session`
     Then the choices are: allow once; allow this tool for this session (kept in memory only, until pi exits, which is also the MCP server's lifetime, or until `/reload`); deny
 
-  @id-harness-setup-pi-choices-no-session @approved
+  @id-harness-setup-pi-choices-no-session
   Scenario: The choices of the approval prompt for the `_sudo` tools and `ssh_connect_root`
     See `id-tools-pi-session-allow`.
 
     Given the approval extension of the shipped pi settings asks the Operator before `ssh_run_sudo`, `ssh_put_sudo`, `ssh_get_sudo` or `ssh_connect_root`
     Then the choices are: allow once; deny
 
-  @id-harness-setup-pi-no-screen @approved
+  @id-harness-setup-pi-no-screen
   Scenario: pi runs with no interactive screen
     Given the approval extension of the shipped pi settings
     And pi runs with no interactive screen (print or JSON mode)
     Then every tool that would ask is blocked
 
-  @id-harness-setup-pi-root-warning @approved
+  @id-harness-setup-pi-root-warning
   Scenario: The prompt for `ssh_connect_root`
     Given the approval extension of the shipped pi settings asks before `ssh_connect_root`
     Then the prompt starts with a prominent warning:
@@ -57,7 +58,7 @@ Feature: Harness setup
       ROOT LOGIN: every ssh_run on this Connection runs as root without a prompt.
       """
 
-  @id-harness-setup-claude-code-approvals @approved
+  @id-harness-setup-claude-code-approvals
   Scenario: Claude Code's approvals
     Given the shipped settings for Claude Code
     Then approvals are `permissions` rules in `settings.json` (`allow`/`ask` per `mcp__ssh-secrets-mcp__<tool>`, with the MCP server registered in Claude Code under the name `ssh-secrets-mcp`)
@@ -211,32 +212,33 @@ Feature: Harness setup
     Given the Claude Code installer runs where Node gives no uid
     Then it stops, saying it needs a POSIX system
 
-  @id-harness-setup-claude-code-sandbox @approved
+  @id-harness-setup-claude-code-sandbox
   Scenario: Claude Code: the sandbox is on
+    With these settings the agent cannot ask to run a Bash command outside the sandbox (see `id-harness-guarantees-claude-code-outside-sandbox`), and Bash fails rather than running without the sandbox when it cannot start (see `id-harness-guarantees-claude-code-sandbox-cannot-start`).
+
     The installer stops when the Operator's existing settings set either one otherwise (see `id-harness-setup-claude-code-undo-shipped-rule`).
 
     Known limit: Claude Code runs the commands in `sandbox.excludedCommands` outside the sandbox. The installer stops when the user settings have entries there. It does not read the settings of a project, which can also have entries.
 
     Given the shipped settings for Claude Code are installed
-    Then the sandbox is on, with `sandbox.allowUnsandboxedCommands: false`, so the agent cannot ask to run a Bash command outside the sandbox
-    And `sandbox.failIfUnavailable: true`, so Bash fails rather than running without the sandbox when it cannot start
+    Then the sandbox is on, with `sandbox.allowUnsandboxedCommands: false`
+    And `sandbox.failIfUnavailable: true`
 
-  @id-harness-setup-claude-code-deny-read @approved
+  @id-harness-setup-claude-code-deny-read
   Scenario: Claude Code: what the harness's tools cannot read
-    This keeps private SSH keys away from the agent, as in pi.
+    This keeps private SSH keys away from the agent, as in pi. Claude Code also applies the `Read`/`Edit` deny rules to the file paths in a Bash command. So nothing under `~/.ssh` (`~/.ssh/config`, public keys and certificates included) reaches the agent, neither from the shell nor with the Read tool: the agent learns the Hosts from `ssh_hosts`. See `id-harness-guarantees-read-private-key` and `id-harness-guarantees-claude-code-read-ssh-config`.
 
     Given the shipped settings for Claude Code are installed
     Then `sandbox.filesystem.denyRead` covers the `pass` store, `~/.gnupg` and all of `~/.ssh`, `~/.ssh/config` included
     And Unix sockets are blocked, by leaving `sandbox.network.allowUnixSockets` and `sandbox.network.allowAllUnixSockets` unset
-    And `Read`/`Edit` deny rules cover the same places, which Claude Code also applies to the file paths in a Bash command
-    And so nothing under `~/.ssh` (`~/.ssh/config`, public keys and certificates included) reaches the agent, neither from the shell nor with the Read tool: the agent learns the Hosts from `ssh_hosts`
+    And `Read`/`Edit` deny rules cover the same places
 
-  @id-harness-setup-pi-guardrails @approved
+  @id-harness-setup-pi-guardrails
   Scenario: pi: what the harness's tools cannot reach
     Given the shipped settings for pi are installed
-    Then the guardrails rules give no access to the `pass` store, `~/.gnupg` and `~/.ssh`, except reading `~/.ssh/config` with pi's `read` tool
+    Then the guardrails rules give no access to the `pass` store, `~/.gnupg` and `~/.ssh`, except reading `~/.ssh/config` with pi's `read`, `ls`, `find` and `grep` tools
 
-  @id-harness-setup-pi-ssh-config-bash @approved
+  @id-harness-setup-pi-ssh-config-bash
   Scenario: pi: a bash command naming `~/.ssh/config`
     Guardrails cannot tell a read from a write in a bash command.
 
@@ -244,38 +246,38 @@ Feature: Harness setup
     And a bash command names `~/.ssh/config` (even `cat ~/.ssh/config`)
     Then it is refused, which keeps the file read-only
 
-  @id-harness-setup-pi-auto-deny @approved
+  @id-harness-setup-pi-auto-deny
   Scenario: pi: the auto-deny patterns
     Known gap in pi: guardrails matches text, so a script assembled at run time can still ask gpg-agent to decrypt. Running the MCP server as a separate OS user would close it; deferred.
 
     Given the shipped settings for pi are installed
     Then bash commands that run `pass`, decrypt with `gpg`, or whose text matches the regex `ssh-secrets-mcp-[0-9]` are denied automatically (the control socket folder `/tmp/ssh-secrets-mcp-<uid>`; unanchored, so it also matches the macOS `/private/tmp` path, but not `~/.ssh-secrets-mcp-backups`)
 
-  @id-harness-setup-control-socket-folder-read-only @approved
+  @id-harness-setup-control-socket-folder-read-only
   Scenario: The control socket folder is read-only for the harness's tools
     Given the shipped settings for either harness are installed
     Then the control socket folder, which holds the private folder of `gpg` links (see `id-credentials-private-gpg-folder`), is read-only for the harness's tools, in both its spellings, `/tmp/ssh-secrets-mcp-<uid>` and macOS's `/private/tmp/ssh-secrets-mcp-<uid>`
 
-  @id-harness-setup-pi-control-socket-read-only @approved
+  @id-harness-setup-pi-control-socket-read-only
   Scenario: pi: the read-only rule of the control socket folder
     Given the shipped settings for pi are installed
     Then guardrails `readOnly` rules make the control socket folder read-only, with the regex `^(/private)?/tmp/ssh-secrets-mcp-[0-9]+(/|$)`
 
-  @id-harness-setup-claude-code-control-socket-read-only @approved
+  @id-harness-setup-claude-code-control-socket-read-only
   Scenario: Claude Code: the read-only rules of the control socket folder
     Given the shipped settings for Claude Code are installed
     Then `sandbox.filesystem.denyWrite` blocks writes from Bash, and `Edit` deny rules block the file tools, which the sandbox does not cover
     And the shipped `Edit` deny rules are `Edit(//tmp/ssh-secrets-mcp-*/**)` and `Edit(//private/tmp/ssh-secrets-mcp-*/**)`, which cover every uid
     And the installer adds the Operator's own folder, in both spellings, to `sandbox.filesystem.denyWrite`
 
-  @id-harness-setup-control-socket-folder-readable @approved
+  @id-harness-setup-control-socket-folder-readable
   Scenario: Reading the control socket folder is not blocked
     It holds sockets and links, nothing secret.
 
     Given the shipped settings for either harness are installed
     Then reading the control socket folder is not blocked by these rules (pi's `read`, `ls`, `find` and `grep` tools, Claude Code's Read tool)
 
-  @id-harness-setup-pi-control-socket-bash @approved
+  @id-harness-setup-pi-control-socket-bash
   Scenario: pi: a bash command naming the control socket folder
     Guardrails cannot tell a read from a write in a bash command.
 
@@ -283,12 +285,12 @@ Feature: Harness setup
     And a bash command names the control socket folder
     Then it is refused: by the read-only rule of `id-harness-setup-pi-control-socket-read-only` when it names it as a path, otherwise by the auto-deny of `id-harness-setup-pi-auto-deny`
 
-  @id-harness-setup-install-folders-not-locked @approved
+  @id-harness-setup-install-folders-not-locked
   Scenario: The install folders are not locked
-    What the MCP server's own file transfer tools do is the MCP server's to decide.
+    In pi the agent can install programs there (`brew install`, `npm install -g`). Claude Code's own sandbox still blocks Bash there, unless the Operator adds the folder to `sandbox.filesystem.allowWrite`. What the MCP server's own file transfer tools do is the MCP server's to decide.
 
     Given the shipped settings for either harness are installed
-    Then `/opt/homebrew`, `/usr/local` and the folders of `pass_path` and `gpg_path` are not locked (see ADR 0007), so the agent can install programs there (`brew install`, `npm install -g`)
+    Then no shipped rule locks `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path` (see ADR 0007)
     And the MCP server's own file transfer tools still refuse local paths there (see `id-transfer-local-path-places`)
 
   @id-harness-setup-earlier-lock-removed
@@ -305,7 +307,7 @@ Feature: Harness setup
     Then `~/.pi/agent/extensions/` (this project's approval extension and `guardrails.json`), `~/.pi/agent/settings.json`, `~/.pi/agent/mcp.json` (where the MCP server is registered) and every `.pi/` folder under the working directory are read-only for pi's tools (guardrails `readOnly` rules)
     And so the agent cannot switch off the approval prompts or the rules, or override a rule by its id from a project's `.pi/extensions/guardrails.json`
 
-  @id-harness-setup-pi-dir-env @approved
+  @id-harness-setup-pi-dir-env
   Scenario: pi: `PI_CODING_AGENT_DIR` is set
     The Operator changes them by hand.
 
@@ -313,7 +315,7 @@ Feature: Harness setup
     And `PI_CODING_AGENT_DIR` is set
     Then the same files in that folder are read-only too
 
-  @id-harness-setup-config-read-only @approved
+  @id-harness-setup-config-read-only
   Scenario: The config folder and `~/.ssh/config` are read-only for the harness's tools
     Given the shipped settings for either harness are installed
     Then the folder `~/.config/ssh-secrets-mcp/` (the config file and any `ca_file`) and `~/.ssh/config` are read-only for the harness's tools (guardrails `readOnly` rules; Claude Code `Edit` deny rules and `sandbox.filesystem.denyWrite`)

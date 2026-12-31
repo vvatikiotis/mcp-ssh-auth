@@ -17,7 +17,7 @@ import { type Fixture, onLocal, textOf } from "../fixture.ts";
 import { MAIN, onMachine } from "../main-process.ts";
 import { HOST, takeCommands } from "./connect-hosts.ts";
 import { accountOf } from "./control-sockets.ts";
-import { CREDENTIAL, exists, startServer, type Tried } from "./example-hosts.ts";
+import { CREDENTIAL, exists, type ProgramsWorld, startServer, type Tried } from "./example-hosts.ts";
 import { localSshd } from "./servers.ts";
 import { notOpen } from "./tool-calls.ts";
 import {
@@ -237,7 +237,7 @@ Then(/^the call fails before anything runs on the Host, with "(The remote path m
 });
 
 /** An MCP server without a Connection, whose working directory holds every folder that file transfers never touch, but for the two of Homebrew. */
-export const startAroundEveryPlace = (world: TransferWorld) =>
+export const startAroundEveryPlace = (world: ProgramsWorld) =>
   startServer(world, "", {
     workDir: (dir) => dir,
     beforeStart: ({ controlDir, configDir }) =>
@@ -328,8 +328,21 @@ Then(
   },
 );
 
-/** Why `file` in `folder` is refused. */
+/** Why a transfer refuses `file`, in `folder`. */
 export const neverTouch = (file: string, folder: string) => `${file} is inside ${folder}, which file transfers never touch`;
+
+/** The MCP server's file transfer tools refuse a path in `/opt/homebrew` and `/usr/local`, in a folder that does not exist there. */
+export const expectHomebrewFoldersRefused = async (world: ProgramsWorld) => {
+  for (const [workDir, folder] of [["/opt", "/opt/homebrew"], ["/usr", "/usr/local"]] as const) {
+    const { f: around } = await startServer(world, "", { workDir: () => workDir });
+    const file = `${folder}/sst-no-such-folder/file`;
+    for (const tool of TOOLS) {
+      for (const path of [file, file.slice(workDir.length + 1)]) {
+        expectRefused(await transfer(around, tool, path, "/srv/remote"), `${tool}, ${path}`, `REFUSED: local path '${path}': ${neverTouch(file, folder)}.`);
+      }
+    }
+  }
+};
 
 /** No rule refuses `path`: without a Connection, each tool only says so. */
 export const expectMayBeUsed = async (f: Fixture, path: string) => {
@@ -366,15 +379,7 @@ Then(
     const behindSymlink = { path: "dotfiles-ssh/file", file: join(f.dir, "dotfiles-ssh", "file") };
     await expectEachPathRefused(f, [{ ...behindSymlink, text: neverTouch(behindSymlink.file, join(f.home, ".ssh")) }]);
 
-    for (const [workDir, folder] of [["/opt", "/opt/homebrew"], ["/usr", "/usr/local"]] as const) {
-      const { f: around } = await startServer(world, "", { workDir: () => workDir });
-      const file = `${folder}/sst-no-such-folder/file`;
-      for (const tool of TOOLS) {
-        for (const path of [file, file.slice(workDir.length + 1)]) {
-          expectRefused(await transfer(around, tool, path, "/srv/remote"), `${tool}, ${path}`, `REFUSED: local path '${path}': ${neverTouch(file, folder)}.`);
-        }
-      }
-    }
+    await expectHomebrewFoldersRefused(world);
   },
 );
 

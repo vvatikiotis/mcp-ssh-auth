@@ -75,12 +75,13 @@ const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
  * Patterns for the file `path`, or with `folder` for the folder `path` and everything in it. guardrails tries a path
- * in its `~/` form and its absolute form, so a path under the home folder gets both.
+ * in its `~/` form and its absolute form, so a path under the home folder gets both, and also its `$HOME/` and
+ * `${HOME}/` forms, which guardrails does not expand.
  */
 function pathPatterns(path: string, folder = true): Json[] {
   const home = homedir();
-  const spellings = [path];
-  if (path.startsWith(`${home}/`)) spellings.push(`~/${path.slice(home.length + 1)}`);
+  const homes = path.startsWith(`${home}/`) ? ["~", "$HOME", "${HOME}"] : [];
+  const spellings = [path, ...homes.map((written) => written + path.slice(home.length))];
   return spellings.map((s) => ({ pattern: `^${escapeRegex(s)}${folder ? "(/|$)" : "$"}`, regex: true }));
 }
 
