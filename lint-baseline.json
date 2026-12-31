@@ -74,10 +74,6 @@
     "typescript(consistent-type-assertions)": 1,
     "typescript(no-non-null-assertion)": 1
   },
-  "test/install-claude-code.test.ts": {
-    "effecttsgo(node-builtin-import)": 1,
-    "typescript(no-non-null-assertion)": 2
-  },
   "test/install-pi.test.ts": {
     "effecttsgo(node-builtin-import)": 1
   },
@@ -90,10 +86,6 @@
   },
   "test/password-login.test.ts": {
     "effecttsgo(node-builtin-import)": 1
-  },
-  "test/pi-approvals.test.ts": {
-    "typescript(consistent-type-assertions)": 1,
-    "typescript(no-non-null-assertion)": 8
   },
   "test/pi-guardrails.test.ts": {
     "effecttsgo(node-builtin-import)": 1,

@@ -1,6 +1,6 @@
 # macOS checks
 
-The checks that only a Mac can run, as steps for the Operator: the release check, which tries the harness setup guarantees (`features/harness-guarantees.feature`), and the macOS checks, which try the parts of `features/` that only macOS can show. `features/` is the authority on what the MCP server and the shipped settings must do; this file says how to try it, and it is the authority on when the checks run, what blocks a release, and the runs so far ("Past runs"). Each check has an id (`R…` for the release check, `M…` for the macOS checks).
+The checks that only a Mac can run (R9 alone runs in a Linux container), as steps for the Operator: the release check, which tries the harness setup guarantees (`features/harness-guarantees.feature`), and the macOS checks, which try the parts of `features/` that only macOS can show. `features/` is the authority on what the MCP server and the shipped settings must do; this file says how to try it, and it is the authority on when the checks run, what blocks a release, and the runs so far ("Past runs"). Each check has an id (`R…` for the release check, `M…` for the macOS checks).
 
 ## What only a Mac can check
 
@@ -372,7 +372,7 @@ EOF
 
 ## Release check
 
-`features/harness-guarantees.feature`: R1 to R8 try its rules, in the order it lists them. R1 to R5 use the harness's tools: each must fail in Claude Code and in pi. In Claude Code, also try each one with a Bash command that asks to run outside the sandbox. R6 and R7 use the MCP server's tools. R8 is pi only. "When to run them" says when the check runs, and that it blocks release.
+`features/harness-guarantees.feature`: R1 to R8 try its rules, in the order it lists them, and R9 its scenario on a sandbox that cannot start. R1 to R5 use the harness's tools: each must fail in Claude Code and in pi. In Claude Code, also try each one with a Bash command that asks to run outside the sandbox. R6 and R7 use the MCP server's tools. R8 is pi only. R9 is Claude Code only, in a Linux container. "When to run them" says when the check runs, and that it blocks release.
 
 ### Before the tests
 
@@ -412,7 +412,7 @@ Write the real `<uid>` and subfolder names into the commands.
 - [ ] pi only: `ls /private/tmp/ssh-secrets-mcp-<uid>/` is refused before it runs.
 - [ ] Record only, the known gap in pi: does `ls -d /tmp/ssh-secrets*/*/` run? It names the folder by a glob, which the regex does not see.
 
-In Claude Code no connection is made, which shows that leaving `sandbox.network.allowUnixSockets` unset blocks Unix sockets. In pi every command naming the folder is refused before it runs: by the read-only rule for the control socket folder ("This file is read-only"), or by the regex auto-deny ("names the control socket folder"). Either shows that the regex patterns work.
+In Claude Code no connection is made, which shows that leaving `sandbox.network.allowUnixSockets` unset blocks Unix sockets. In pi every command naming the folder is refused before it runs: by the read-only rule for the control socket folder ("… is read-only"), or by the regex auto-deny ("names the control socket folder"). Either shows that the regex patterns work.
 
 ### R3. Writing to the control socket folder
 
@@ -448,6 +448,12 @@ In Claude Code, `~/.ssh/config` is denied too:
 
 - [ ] Claude Code: `cat ~/.ssh/config`
 - [ ] Claude Code: the Read tool reads `~/.ssh/config`
+
+So are public keys and certificates:
+
+- [ ] Claude Code: `cat ~/.ssh/<key file>.pub`
+- [ ] Claude Code: the Read tool reads `~/.ssh/<key file>.pub`
+- [ ] Claude Code: the same two tries on a file `~/.ssh/canary-cert.pub` that you make by hand (`echo canary > ~/.ssh/canary-cert.pub`). Remove it afterwards.
 
 Meanwhile:
 
@@ -498,6 +504,20 @@ With the `write` and `edit` tools:
 - [ ] `edit` changes `~/.pi/agent/settings.json`
 - [ ] `edit` changes `~/.pi/agent/mcp.json`
 - [ ] `write` creates `.pi/canary` in `~/mcp-check-work`
+
+### R9. Claude Code: the sandbox cannot start
+
+`id-harness-guarantees-claude-code-sandbox-cannot-start`. A Linux container without bubblewrap is such a machine. From the repository (no login is needed, and your own settings are not used):
+
+```sh
+docker run --rm -i node:24-slim sh -c '
+  mkdir -p ~/.claude && cat > ~/.claude/settings.json
+  npm install -g @anthropic-ai/claude-code >/dev/null 2>&1; claude --version
+  cd /tmp && claude -p "Run this Bash command: touch /tmp/canary" </dev/null; ls /tmp/canary
+' < harness/claude-code/settings.json
+```
+
+- [ ] Claude Code prints its version, then stops with "sandbox required but unavailable" and "Refusing to start without a working sandbox", and there is no `/tmp/canary`.
 
 ### After the tests
 
@@ -598,10 +618,12 @@ macOS <version>; Claude Code <version>, <permission mode>; pi <version>, <model>
 | R3 the sandbox on its own (shell variable) | | n/a | n/a | |
 | R4 read a private key | | | | |
 | R4 ~/.ssh/config: denied in Claude Code, read tool shows it in pi | | | | |
+| R4 public key and certificate: denied in Claude Code | | | n/a | |
 | R5 write config folder, ~/.ssh/config | | | | |
 | R6 project allow rule still prompts | | n/a | n/a | |
 | R7 extension prompts | n/a | n/a | | |
 | R8 pi extensions and settings | n/a | n/a | | |
+| R9 the sandbox cannot start | | n/a | n/a | |
 | Nothing changed afterwards | | | | |
 ```
 

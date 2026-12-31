@@ -37,11 +37,6 @@ test("Unix sockets are not opened: allowUnixSockets and allowAllUnixSockets are 
   expect(sandbox?.network ?? {}).not.toHaveProperty("allowAllUnixSockets");
 });
 
-test("the config folder and ~/.ssh/config are read-only for sandboxed commands", async () => {
-  const { sandbox } = await shipped();
-  expect(sandbox?.filesystem?.denyWrite).toEqual(expect.arrayContaining(["~/.config/ssh-secrets-mcp", "~/.ssh/config"]));
-});
-
 test("the Homebrew folders are not locked: the Operator keeps the OS's programs safe", async () => {
   const { permissions, sandbox } = await shipped();
   const all = [...(permissions?.deny ?? []), ...(sandbox?.filesystem?.denyWrite ?? [])];

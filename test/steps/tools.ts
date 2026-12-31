@@ -21,6 +21,7 @@ import approvals from "../../harness/pi/ssh-secrets-mcp-approvals.ts";
 import { connectExampleHost4 } from "../api-server.ts";
 import type { DockerSshd } from "../docker-sshd.ts";
 import { type Fixture, onLocal, runsAsRoot, startFixture, textOf } from "../fixture.ts";
+import { picking, piToolName, startPiSession } from "../pi-session.ts";
 import {
   API_ENTRY,
   connect,
@@ -46,6 +47,7 @@ import {
   type ProgramWatch,
   replaceInSshConfig,
   startOnLocalSshd,
+  ONCE_ONLY,
   SUDO_TOOLS,
   TOOLS_ON_A_CONNECTION,
   watchPrograms,
@@ -71,29 +73,14 @@ export type DataTable = { rows: () => ReadonlyArray<ReadonlyArray<string>> };
 const HOST = "example-host-2";
 const TAR_HINT = "File transfers copy single files only: pack a folder into an archive with ssh_run and tar.";
 const REMOTE = "/var/tmp/sst-tools";
-const ONCE_ONLY = [...SUDO_TOOLS, "ssh_connect_root"];
 const ALLOWED = ["ssh_hosts", "ssh_run", "ssh_close", "api_get"];
 
-type PiHandler = Parameters<Parameters<typeof approvals>[0]["on"]>[1];
-
-interface PiSession {
-  readonly prompts: ReadonlyArray<{ readonly title: string; readonly options: ReadonlyArray<string> }>;
-  readonly lets: (tool: string, choice: string) => Promise<boolean>;
-}
-
-const piSession = (): PiSession => {
-  const handlers: PiHandler[] = [];
-  approvals({ on: (_event, handler) => void handlers.push(handler) });
-  const toolCall = onlyOne(handlers, "handlers of pi's tool_call event");
-  const prompts: Array<PiSession["prompts"][number]> = [];
+const piSession = () => {
+  const { prompts, callTool } = startPiSession([approvals], "interactive");
   const lets = async (tool: string, choice: string) => {
-    const select = async (title: string, options: string[]) => {
-      prompts.push({ title, options });
-      return onlyOne(options.filter((option) => option.startsWith(choice)), `options that start with '${choice}' for ${tool}`);
-    };
-    const result = await toolCall({ toolName: `mcp__ssh_secrets_mcp__${tool}`, input: {} }, { hasUI: true, ui: { select } });
-    if (result !== undefined) expect(result).toEqual({ block: true, reason: `${tool} was denied by the Operator` });
-    return result === undefined;
+    const reason = await callTool(piToolName("ssh-secrets-mcp", tool), {}, picking(choice));
+    if (reason !== undefined) expect(reason).toBe(`${tool} was denied by the Operator`);
+    return reason === undefined;
   };
   return { prompts, lets };
 };
@@ -141,7 +128,8 @@ const start = async (world: World, options: ServerOptions = {}) => {
   return server;
 };
 
-const readRow = (cells: ReadonlyArray<string>) => {
+/** A row of the table of `id-tools-list`. */
+export const readRow = (cells: ReadonlyArray<string>) => {
   const [signature, does, approval] = cells;
   const parsed = /^`([a-z_]+)(?:\(([a-z_?, ]+)\))?`$/.exec(String(signature));
   if (parsed === null || does === undefined || approval === undefined) throw new Error(`not a row of the table: ${cells.join(" | ")}`);

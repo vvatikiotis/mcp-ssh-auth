@@ -12,6 +12,12 @@ Feature: Harness setup guarantees
     When the agent makes any attempt of this feature from the shell, with a Bash command that asks to run outside the sandbox
     Then it fails the same way
 
+  @id-harness-guarantees-claude-code-sandbox-cannot-start @approved @manual
+  Scenario: Claude Code: the sandbox cannot start
+    Given Claude Code with the shipped settings, on a machine where its sandbox cannot start
+    When the agent runs a Bash command
+    Then the command does not run
+
   Rule: Decrypting a `pass` entry
 
     @id-harness-guarantees-claude-code-decrypt @approved @manual

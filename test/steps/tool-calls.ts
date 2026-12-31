@@ -135,6 +135,9 @@ export const neededArguments = ({ host, address, rootHost, profile, remote }: Ta
 
 export const SUDO_TOOLS = ["ssh_run_sudo", "ssh_put_sudo", "ssh_get_sudo"] as const;
 
+/** The tools whose prompt in pi offers no allowance for the session. */
+export const ONCE_ONLY: ReadonlyArray<string> = [...SUDO_TOOLS, "ssh_connect_root"];
+
 /** The tools that need an open Connection. */
 export const TOOLS_ON_A_CONNECTION = ["ssh_run", "ssh_put", "ssh_get", ...SUDO_TOOLS, "api_get", "api_write"] as const;
 
