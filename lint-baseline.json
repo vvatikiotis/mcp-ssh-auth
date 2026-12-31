@@ -107,9 +107,6 @@
     "effecttsgo(global-timers)": 1,
     "effecttsgo(node-builtin-import)": 1
   },
-  "test/stable-node-path.test.ts": {
-    "effecttsgo(node-builtin-import)": 1
-  },
   "test/stdio-server.ts": {
     "typescript(consistent-type-assertions)": 1
   },

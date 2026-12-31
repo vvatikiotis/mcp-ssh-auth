@@ -1,6 +1,6 @@
 /** What both harness installers share: JSON values, refusals, reading the config file's `pass` keys, safe writes. */
-import { chmod, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { join, normalize } from "node:path";
+import { chmod, mkdir, open, readFile, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { parse } from "yaml";
 import { checkPassKeyPaths, unknownConfigKey } from "../src/config.ts";
 import { errorCode } from "../src/files.ts";
@@ -9,6 +9,12 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export type JsonObject = { [key: string]: Json };
 
 export const isObject = (v: Json | undefined): v is JsonObject => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The object at `key` of `v`; empty when there is none. */
+export const objectAt = (v: Json | undefined, key: string): JsonObject => {
+  const child = isObject(v) ? v[key] : undefined;
+  return isObject(child) ? child : {};
+};
 
 /** The installer refuses: nothing is installed, and the Operator gets `message`. */
 export class InstallError extends Error {}
@@ -32,18 +38,43 @@ function refusal(path: string, step: "read" | "created" | "written", e: unknown)
 }
 
 /** Creates the folder `dir` and any missing parents; refuses when it cannot. */
-export async function createFolder(dir: string) {
+async function createFolder(dir: string) {
   await mkdir(dir, { recursive: true }).catch((e: unknown) => {
     throw refusal(dir, "created", e);
   });
 }
 
-/** Writes `current`, the text `file` had, to `<file>.bak`; nothing when there was no file. Refuses when it cannot. */
-export async function backUp(file: string, current: string | undefined) {
-  if (current === undefined) return;
-  await writeFile(`${file}.bak`, current).catch((e: unknown) => {
-    throw refusal(`${file}.bak`, "written", e);
-  });
+/** A settings file of the Operator, which an installer adds to. */
+export interface SettingsFile {
+  /** The file to write: the settings file, or the file it leads to when it is a link. */
+  readonly path: string;
+  /** Undefined when there is none. */
+  readonly existing: { readonly text: string; readonly mode: number } | undefined;
+}
+
+/** The settings file `file`, with its text and permission bits (`mode & 0o777`); refuses one that exists but cannot be read. */
+export async function readSettings(file: string): Promise<SettingsFile> {
+  const text = await readIfExists(file);
+  const target = await readlink(file).catch(() => undefined);
+  const path = target === undefined ? file : await realPlace(isAbsolute(target) ? target : join(await realPlace(dirname(file)), target));
+  return { path, existing: text === undefined ? undefined : { text, mode: (await stat(file)).mode & 0o777 } };
+}
+
+/**
+ * Writes `text` to the settings file, after its earlier text to `<path>.bak` when there was one; both get the
+ * permission bits that it had. Creates its folder. Refuses when it cannot.
+ */
+export async function replaceSettings({ path, existing }: SettingsFile, text: string) {
+  await createFolder(dirname(path));
+  if (existing !== undefined) {
+    try {
+      await writeFile(`${path}.bak`, existing.text, { mode: existing.mode });
+      await chmod(`${path}.bak`, existing.mode);
+    } catch (e) {
+      throw refusal(`${path}.bak`, "written", e);
+    }
+  }
+  await writeAtomically(path, text, existing?.mode);
 }
 
 /** The JSON in `text`, or undefined when it is not valid JSON. */
@@ -63,11 +94,21 @@ export function parseJsonFile(file: string, text: string): JsonObject {
   return json;
 }
 
+/** `path` as one word of a shell command: in single quotes when it holds a character that a shell can read otherwise. */
+export const shellWord = (path: string): string => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`);
+
+/** Where `path` really is, with the links followed in the part of it that exists. */
+export async function realPlace(path: string): Promise<string> {
+  const real = await realpath(path).catch(() => undefined);
+  if (real !== undefined || path === dirname(path)) return real ?? path;
+  return join(await realPlace(dirname(path)), basename(path));
+}
+
 /** The refusal for `file`, at `repo`/`file` a file this repository ships: names `problem` and how to restore the file. */
 function shippedRefusal(repo: string, file: string, problem: string, cause: unknown): InstallError {
   return new InstallError(
     `${join(repo, file)}: ${problem}. This repository ships that file, so this checkout is incomplete or changed. ` +
-      `Restore it with "git -C ${repo} checkout -- ${file}" ("git -C ${repo} status" shows what else changed) and run this again.`,
+      `Restore it with "git -C ${shellWord(repo)} checkout -- ${file}" ("git -C ${shellWord(repo)} status" shows what else changed) and run this again.`,
     { cause },
   );
 }
@@ -153,11 +194,11 @@ async function replaceAtomically(file: string, fill: (temp: string) => Promise<v
 
 /**
  * Writes `text` to `file` atomically (see `replaceAtomically`). With `mode`, `file` gets those permission bits,
- * whatever the umask; without it, the umask sets them.
+ * whatever the umask; when it is undefined, the umask sets them.
  */
-export const writeAtomically = (file: string, text: string, mode?: number) =>
+export const writeAtomically = (file: string, text: string, mode: number | undefined) =>
   replaceAtomically(file, async (temp) => {
-    await writeFile(temp, text);
+    await writeFile(temp, text, mode === undefined ? {} : { mode });
     if (mode !== undefined) await chmod(temp, mode);
   });
 

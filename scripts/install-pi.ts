@@ -12,19 +12,20 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  backUp,
-  createFolder,
   InstallError,
   isObject,
   type Json,
   type JsonObject,
+  objectAt,
   type PassKeys,
   parseJsonFile,
-  readIfExists,
   readPassKeys,
+  readSettings,
   readShipped,
   readShippedObject,
+  replaceSettings,
   type ShippedFile,
+  shellWord,
   stableNodePath,
   writeAtomically,
 } from "./install-shared.ts";
@@ -34,10 +35,6 @@ const repo = join(import.meta.dirname, "..");
 const shippedDir = join("harness", "pi");
 const EXTENSION = "ssh-secrets-mcp-approvals.ts";
 
-const objectAt = (v: Json | undefined, key: string): JsonObject => {
-  const child = isObject(v) ? v[key] : undefined;
-  return isObject(child) ? child : {};
-};
 const arrayAt = (v: Json | undefined, key: string): Json[] => {
   const child = isObject(v) ? v[key] : undefined;
   return Array.isArray(child) ? child : [];
@@ -112,14 +109,15 @@ function withLocalPaths(shipped: JsonObject, keys: PassKeys, piDir: string | und
 }
 
 /**
- * Throws if the merged settings undo the auto-deny patterns: guardrails lets a command that matches an allowed
+ * Throws if the merged settings undo the auto-deny patterns: guardrails can let a command that matches an allowed
  * pattern through before it looks at them, and a pattern is a substring by default, so `git` would let
  * `git status; pass show x` run.
  */
 function check(file: string, settings: JsonObject) {
-  if (arrayAt(objectAt(settings, "permissionGate"), "allowedPatterns").length > 0) {
+  const allowed = objectAt(settings, "permissionGate")["allowedPatterns"];
+  if (allowed !== undefined && !(Array.isArray(allowed) && allowed.length === 0)) {
     throw new InstallError(
-      `${file}: permissionGate.allowedPatterns must be empty: a command that matches one skips the auto-deny patterns that refuse running pass, decrypting with gpg and naming the control socket folder. Remove them and run this again.`,
+      `${file}: permissionGate.allowedPatterns must be empty: a command that matches one can skip the auto-deny patterns that refuse running pass, decrypting with gpg and naming the control socket folder. Remove them and run this again.`,
     );
   }
 }
@@ -155,18 +153,16 @@ async function main() {
   const extension = await readShipped(repo, join(shippedDir, EXTENSION));
   const shipped = withLocalPaths(raw, keys, process.env["PI_CODING_AGENT_DIR"]);
   const target = join(extensions, "guardrails.json");
-  const current = await readIfExists(target);
-  const merged = merge(current === undefined ? undefined : parseJsonFile(target, current), shipped);
+  const settings = await readSettings(target);
+  const merged = merge(settings.existing && parseJsonFile(target, settings.existing.text), shipped);
   check(target, merged);
-  await createFolder(extensions);
-  await backUp(target, current);
-  await writeAtomically(target, `${JSON.stringify(merged, null, 2)}\n`);
+  await replaceSettings(settings, `${JSON.stringify(merged, null, 2)}\n`);
   await installExtension(extensions, target, extension);
   console.log(`Installed the ssh-secrets-mcp approval extension and guardrails rules in ${extensions}.`);
   console.log("Install the guardrails package, if pi does not have it yet (once):");
   console.log("  pi install npm:@aliou/pi-guardrails");
   console.log("Register the MCP server at user level (once):");
-  console.log(`  pi mcp add ssh-secrets-mcp -- ${await stableNodePath(process.execPath)} ${join(repo, "src", "main.ts")}`);
+  console.log(`  pi mcp add ssh-secrets-mcp -- ${shellWord(await stableNodePath(process.execPath))} ${shellWord(join(repo, "src", "main.ts"))}`);
   console.log("Then restart pi, or run /reload in it.");
 }
 

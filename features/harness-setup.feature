@@ -10,7 +10,7 @@ Feature: Harness setup
 
   The shipped settings keep the harness's tools away from Credentials, private SSH keys and the MCP server's sockets: the scenarios from `id-harness-setup-claude-code-sandbox` to `id-harness-setup-pi-dir-env`.
 
-  @id-harness-setup-user-level @approved
+  @id-harness-setup-user-level
   Scenario: The shipped settings are installed at user level
     Given the shipped settings are installed
     Then they are installed at user level (`~/.claude/settings.json`, and pi's global settings), never in a project, so they apply in every working directory
@@ -62,18 +62,20 @@ Feature: Harness setup
     Given the shipped settings for Claude Code
     Then approvals are `permissions` rules in `settings.json` (`allow`/`ask` per `mcp__ssh-secrets-mcp__<tool>`, with the MCP server registered in Claude Code under the name `ssh-secrets-mcp`)
 
-  @id-harness-setup-installers-add @approved
+  @id-harness-setup-installers-add
   Scenario: The installers add the shipped settings
     Given the installers (`pnpm setup:claude-code`, `pnpm setup:pi`) run
     Then they add the shipped settings to the Operator's existing ones, after saving a `.bak` copy
+    And the settings file and its `.bak` copy get the permission bits that the file had
+    And when the settings file is a link, the file that it leads to is changed, the `.bak` copy is next to that file, and the link stays
 
-  @id-harness-setup-installers-no-register @approved
+  @id-harness-setup-installers-no-register
   Scenario: The installers never register the MCP server
     Given an installer runs
     Then it never registers the MCP server in the harness
     And it prints the command for the Operator to run
 
-  @id-harness-setup-register-command-homebrew @approved
+  @id-harness-setup-register-command-homebrew
   Scenario: The command names a node path that survives `brew upgrade`
     The command names the node that ran the installer by a path that survives `brew upgrade`.
 
@@ -81,34 +83,34 @@ Feature: Harness setup
     And the node that ran it is a versioned Homebrew path, `<prefix>/Cellar/<formula>/<version>/bin/node`
     Then the command names `<prefix>/bin/node` if that leads to the same file, else `<prefix>/opt/<formula>/bin/node` if that does (a keg-only formula such as `node@22`), else the versioned path
 
-  @id-harness-setup-register-command-other-node @approved
+  @id-harness-setup-register-command-other-node
   Scenario: Any other node path
     Given an installer runs
     And the node that ran it is not a versioned Homebrew path
     Then the command names that node path as it is
 
-  @id-harness-setup-claude-code-installer-only-adds @approved
+  @id-harness-setup-claude-code-installer-only-adds
   Scenario: The Claude Code installer only adds rules
     Given the Claude Code installer runs
     Then it only adds rules: a rule for an earlier `pass_store` stays until the Operator removes it
 
-  @id-harness-setup-pi-installer-replaces-own @approved
+  @id-harness-setup-pi-installer-replaces-own
   Scenario: The pi installer replaces its own rules
     Given the pi installer runs
     Then it replaces its own rules and auto-deny patterns (those whose id or description starts with `ssh-secrets-mcp`), so a rule for an earlier path goes
     And it keeps the Operator's others
 
-  @id-harness-setup-claude-code-undo-shipped-rule @approved
+  @id-harness-setup-claude-code-undo-shipped-rule
   Scenario: Claude Code settings that would undo a shipped rule
     Given the Claude Code installer runs
-    And the existing settings would undo a shipped rule: Unix-socket options, an `allowRead` that re-opens a denied place (an `allowRead` of `~/.ssh/config`, which earlier versions shipped, included), entries in `sandbox.excludedCommands`, or `sandbox.allowUnsandboxedCommands` or `sandbox.failIfUnavailable` set otherwise
+    And the existing settings would undo a shipped rule: Unix-socket options, an `allowRead` that re-opens a denied place (an `allowRead` of `~/.ssh/config`, which earlier versions shipped, included), entries in `sandbox.excludedCommands`, `sandbox.allowUnsandboxedCommands` or `sandbox.failIfUnavailable` set otherwise, or a setting that switches off the sandbox's file rules or lets a Bash command use programs or services outside the sandbox (`sandbox.filesystem.disabled`, `sandbox.allowAppleEvents`, `sandbox.network.allowMachLookup`)
     Then the installer stops and names the entry
     And for entries in `sandbox.excludedCommands` the error is:
       """
       Nothing installed. /Users/example-user/.claude/settings.json: sandbox.excludedCommands must be empty: Claude Code runs the commands in it outside the sandbox. Remove its entries and run this again.
       """
 
-  @id-harness-setup-pi-undo-shipped-rule @approved
+  @id-harness-setup-pi-undo-shipped-rule
   Scenario: pi settings that would undo a shipped rule
     `permissionGate.allowedPatterns` patterns match anywhere in a command.
 
@@ -116,7 +118,7 @@ Feature: Harness setup
     And the existing settings would undo a shipped rule: `permissionGate.allowedPatterns`
     Then the installer stops and names the entry
 
-  @id-harness-setup-installer-unknown-key @approved
+  @id-harness-setup-installer-unknown-key
   Scenario: The config file has a key the MCP server does not know
     So the installers never protect a default folder while the file means another.
 
@@ -124,7 +126,7 @@ Feature: Harness setup
     And the config file has a key the MCP server does not know (see `id-config-unknown-key`)
     Then the installer stops too, naming the key
 
-  @id-harness-setup-installer-config-not-yaml @approved
+  @id-harness-setup-installer-config-not-yaml
   Scenario: The config file is not valid YAML, or not a mapping
     An empty config file is accepted.
 
@@ -137,7 +139,7 @@ Feature: Harness setup
       Nothing installed. /Users/example-user/.config/ssh-secrets-mcp/config.yaml: the file must be a YAML mapping. Fix the file and run this again.
       """
 
-  @id-harness-setup-installer-settings-not-json @approved
+  @id-harness-setup-installer-settings-not-json
   Scenario: The harness's settings are not valid JSON, or not an object
     Given an installer runs
     And the settings file it adds to (`~/.claude/settings.json`, or pi's `guardrails.json`) is not valid JSON, or it is not a JSON object (for example a list)
@@ -151,7 +153,7 @@ Feature: Harness setup
       Nothing installed. /Users/example-user/.claude/settings.json: not a JSON object. Fix the file and run this again.
       """
 
-  @id-harness-setup-installer-path-not-absolute @approved
+  @id-harness-setup-installer-path-not-absolute
   Scenario: `pass_store`, `pass_path` or `gpg_path` is not an absolute path
     Only `pass_store` changes what the installers install, but a bad config file fails at install time, not later in the MCP server.
 
@@ -159,7 +161,7 @@ Feature: Harness setup
     And `pass_store`, `pass_path` or `gpg_path` is not an absolute path
     Then the installer stops too, naming the key
 
-  @id-harness-setup-installer-check-bug @approved
+  @id-harness-setup-installer-check-bug
   Scenario: The check of the keys fails without naming a problem
     Given an installer runs
     And the check of `id-harness-setup-installer-path-not-absolute` fails without naming a problem (a bug, not a problem in the file)
@@ -170,14 +172,14 @@ Feature: Harness setup
       Nothing installed. /Users/example-user/.config/ssh-secrets-mcp/config.yaml: pass_store, pass_path, gpg_path: could not be checked, so nothing was installed. This is a bug, not a problem in the file: report it
       """
 
-  @id-harness-setup-installer-unreadable @approved
+  @id-harness-setup-installer-unreadable
   Scenario: A file the installers read or write cannot be used
     Given an installer runs
     And a file it reads exists but cannot be read, or a folder or file it writes cannot be created or written
     Then it stops, naming it and the error code, and changes none of the Operator's settings
     And there is one exception: when only the write of the approval extension fails, the guardrails rules stay installed (see `id-harness-setup-pi-installer-extension-write-fails`)
 
-  @id-harness-setup-installer-shipped-file-missing @approved
+  @id-harness-setup-installer-shipped-file-missing
   Scenario: A file that this repository ships for the installer is missing or bad
     Given an installer runs
     And a file this repository ships for the installer (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` or the approval extension) is missing, cannot be read, or for the JSON files is not a valid JSON object
@@ -188,12 +190,12 @@ Feature: Harness setup
       Nothing installed. /private/tmp/ssh-secrets-mcp/harness/pi/guardrails.json: cannot be read (ENOENT). This repository ships that file, so this checkout is incomplete or changed. Restore it with "git -C /private/tmp/ssh-secrets-mcp checkout -- harness/pi/guardrails.json" ("git -C /private/tmp/ssh-secrets-mcp status" shows what else changed) and run this again.
       """
 
-  @id-harness-setup-pi-installer-extension-last @approved
+  @id-harness-setup-pi-installer-extension-last
   Scenario: The pi installer writes the approval extension last
     Given the pi installer runs
     Then it writes the approval extension last, after `guardrails.json` is written, from the text it read before writing anything
 
-  @id-harness-setup-pi-installer-extension-write-fails @approved
+  @id-harness-setup-pi-installer-extension-write-fails
   Scenario: Only the write of the approval extension fails
     Without the extension pi does not ask the Operator before the MCP server's tools run.
 
@@ -202,7 +204,7 @@ Feature: Harness setup
     Then it says that the guardrails rules are installed and the approval extension is not
     And it says that the Operator must not register or use the MCP server in pi until a rerun succeeds
 
-  @id-harness-setup-claude-code-installer-no-uid @approved
+  @id-harness-setup-claude-code-installer-no-uid
   Scenario: The Claude Code installer runs where Node gives no uid
     The uid names the control socket folder that the installer adds to `sandbox.filesystem.denyWrite`.
 
@@ -289,7 +291,7 @@ Feature: Harness setup
     Then `/opt/homebrew`, `/usr/local` and the folders of `pass_path` and `gpg_path` are not locked (see ADR 0007), so the agent can install programs there (`brew install`, `npm install -g`)
     And the MCP server's own file transfer tools still refuse local paths there (see `id-transfer-local-path-places`)
 
-  @id-harness-setup-earlier-lock-removed @approved
+  @id-harness-setup-earlier-lock-removed
   Scenario: Settings of an earlier version lock the install folders
     Given settings that an earlier version installed lock `/opt/homebrew`, `/usr/local` or the folders of `pass_path` and `gpg_path`
     Then running the pi installer again drops those rules
