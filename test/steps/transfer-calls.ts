@@ -8,6 +8,9 @@
  * Login user's ~/.bashrc, which bash reads before each command that ssh sends, looks for a hook too: there the text is
  * `shell` and that command. A hook strikes once.
  *
+ * At the end, the folder of the hooks is renamed before the scripts are killed: a script that writes in it while it is
+ * deleted could leave a part of it, and then no wrapper could run its program any more.
+ *
  * A held script and the command that undoes it each take a session of the Connection, so the sshd allows 100 of them, not 10.
  *
  * The clock of the MCP server stands still at 0, so a Connection opens at OPENED, unless a step moves the clock. The time
@@ -99,8 +102,8 @@ const PROCESSES_OF_TRANSFERS = "[s]sh-secrets-mcp-(put|up)-|^/bin/sh /usr/bin/|^
 
 const cleanUp = (docker: DockerSshd) => {
   docker.exec(
-    `rm.real -rf ${HOOKS}; pkill -KILL -f '${PROCESSES_OF_TRANSFERS}'; pkill -KILL -x "sleep|perl"; ` +
-      `rm.real -rf ${REMOTE} ${Object.values(BACKUPS).join(" ")} /tmp/ssh-secrets-mcp-* /srv/app.conf`,
+    `mv.real ${HOOKS} ${HOOKS}.old; pkill -KILL -f '${PROCESSES_OF_TRANSFERS}'; pkill -KILL -x "sleep|perl"; ` +
+      `rm.real -rf ${HOOKS}.old ${REMOTE} ${Object.values(BACKUPS).join(" ")} /tmp/ssh-secrets-mcp-* /srv/app.conf`,
   );
 };
 
