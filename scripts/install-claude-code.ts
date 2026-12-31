@@ -9,21 +9,22 @@
  */
 
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, normalize } from "node:path";
+import { isAbsolute, join, normalize } from "node:path";
 import {
-  backUp,
-  createFolder,
   InstallError,
   isObject,
   type Json,
   type JsonObject,
+  objectAt,
   type PassKeys,
   parseJsonFile,
-  readIfExists,
   readPassKeys,
+  readSettings,
   readShippedObject,
+  realPlace,
+  replaceSettings,
+  shellWord,
   stableNodePath,
-  writeAtomically,
 } from "./install-shared.ts";
 import { controlDirPath } from "../src/control-dir.ts";
 
@@ -70,35 +71,71 @@ function sandboxPath(path: string): string {
   return isAbsolute(path) ? normalize(path) : join(home, ".claude", path);
 }
 
-const overlaps = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+const comparable = (path: string) => path.replace(/^\/System\/Volumes\/Data(?=\/)/, "").toLowerCase();
 
-/**
- * Throws if the merged settings undo what the shipped ones keep away from the harness's tools: an opened Unix
- * socket, or an allowRead that re-opens a denied read place.
- */
-function check(file: string, settings: Json) {
-  const sandbox = isObject(settings) ? settings["sandbox"] : undefined;
-  const network = isObject(sandbox) ? sandbox["network"] : undefined;
-  const filesystem = isObject(sandbox) ? sandbox["filesystem"] : undefined;
-  for (const key of ["allowUnixSockets", "allowAllUnixSockets"]) {
-    if (isObject(network) && key in network) {
-      throw new InstallError(`${file}: sandbox.network.${key} must be unset: it would let the harness's tools reach the MCP server's sockets. Remove it and run this again.`);
-    }
+const asFolder = (path: string) => path.replace(/\/*$/, "/");
+
+const spellingsOf = async (path: string) => [path, await realPlace(path)].map(comparable);
+
+async function reOpens(allowed: string, denied: string): Promise<boolean> {
+  const beforeGlob = /^[^*?[]*/.exec(allowed)?.[0] ?? "";
+  const isPartOfName = beforeGlob !== allowed && !beforeGlob.endsWith("/");
+  const deniedFolders = (await spellingsOf(denied)).map(asFolder);
+  const allowedStarts = (await spellingsOf(sandboxPath(beforeGlob))).map((path) => (isPartOfName ? path : asFolder(path)));
+  return allowedStarts.some((start) => deniedFolders.some((folder) => folder.startsWith(start) || start.startsWith(folder)));
+}
+
+const denyReadOf = (settings: Json): string[] => {
+  const denyRead = objectAt(objectAt(settings, "sandbox"), "filesystem")["denyRead"];
+  return Array.isArray(denyRead) ? denyRead.filter((entry) => typeof entry === "string") : [];
+};
+
+async function checkAllowRead(file: string, allowRead: Json | undefined, denyRead: ReadonlyArray<string>) {
+  if (allowRead === undefined) return;
+  if (!Array.isArray(allowRead) || !allowRead.every((entry) => typeof entry === "string")) {
+    throw new InstallError(`${file}: sandbox.filesystem.allowRead must be a list of paths. Change it and run this again.`);
   }
-  const strings = (v: Json | undefined) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
-  const denied = strings(isObject(filesystem) ? filesystem["denyRead"] : undefined).map(sandboxPath);
-  for (const allowed of strings(isObject(filesystem) ? filesystem["allowRead"] : undefined)) {
-    const place = denied.find((d) => overlaps(sandboxPath(allowed), d));
-    if (place !== undefined) {
+  for (const allowed of allowRead) {
+    for (const place of denyRead.map(sandboxPath)) {
+      if (!(await reOpens(allowed, place))) continue;
       throw new InstallError(`${file}: sandbox.filesystem.allowRead entry "${allowed}" re-opens ${place}, which must stay unreadable. Remove it and run this again.`);
     }
   }
+}
+
+/** The `sandbox.network` settings that must be unset, with what each would let happen. */
+const networkOpenings = [
+  ["allowUnixSockets", "the harness's tools reach the MCP server's sockets"],
+  ["allowAllUnixSockets", "the harness's tools reach the MCP server's sockets"],
+  ["allowMachLookup", "a sandboxed command use services outside the sandbox"],
+] as const;
+
+/**
+ * Throws if the merged settings undo what the shipped ones keep away from the harness's tools: an opened Unix
+ * socket or service, file rules that are switched off, or an allowRead that re-opens a place of `shippedDenyRead`. That
+ * is the place itself, a folder above it or a path in it, in any letter case, through a link, or by a glob whose text
+ * before its first `*`, `?` or `[` can lead there.
+ */
+async function check(file: string, settings: Json, shippedDenyRead: ReadonlyArray<string>) {
+  const sandbox = objectAt(settings, "sandbox");
+  const network = objectAt(sandbox, "network");
+  const { disabled = false, allowRead } = objectAt(sandbox, "filesystem");
+  for (const [key, effect] of networkOpenings) {
+    if (key in network) {
+      throw new InstallError(`${file}: sandbox.network.${key} must be unset: it would let ${effect}. Remove it and run this again.`);
+    }
+  }
+  if (disabled !== false) {
+    throw new InstallError(`${file}: sandbox.filesystem.disabled must be false, so that the sandbox's file rules apply. Change it and run this again.`);
+  }
+  await checkAllowRead(file, allowRead, shippedDenyRead);
 }
 
 /** The shipped sandbox settings that the Operator's settings may leave unset but never set otherwise. */
 const sandboxLocks = [
   ["allowUnsandboxedCommands", false, "so that the agent cannot ask to run a Bash command outside the sandbox"],
   ["failIfUnavailable", true, "so that Bash fails rather than running without the sandbox when it cannot start"],
+  ["allowAppleEvents", false, "so that a sandboxed command cannot control programs outside the sandbox"],
 ] as const;
 
 /**
@@ -114,7 +151,7 @@ function checkExisting(file: string, existing: JsonObject | undefined) {
     }
   }
   const excluded = sandbox["excludedCommands"];
-  if (Array.isArray(excluded) && excluded.length > 0) {
+  if (excluded !== undefined && !(Array.isArray(excluded) && excluded.length === 0)) {
     throw new InstallError(
       `${file}: sandbox.excludedCommands must be empty: Claude Code runs the commands in it outside the sandbox. Remove its entries and run this again.`,
     );
@@ -124,20 +161,19 @@ function checkExisting(file: string, existing: JsonObject | undefined) {
 async function main() {
   const shipped = await readShippedObject(repo, join("harness", "claude-code", "settings.json"));
   const target = join(homedir(), ".claude", "settings.json");
-  const current = await readIfExists(target);
+  const settings = await readSettings(target);
   const keys = await readPassKeys(join(homedir(), ".config", "ssh-secrets-mcp", "config.yaml"));
-  const existing = current === undefined ? undefined : parseJsonFile(target, current);
+  const existing = settings.existing && parseJsonFile(target, settings.existing.text);
   checkExisting(target, existing);
   const uid = process.getuid?.();
   if (uid === undefined) throw new InstallError("ssh-secrets-mcp needs a POSIX system (macOS).");
-  const merged = merge(merge(existing, shipped), settingsFor(keys, uid));
-  check(target, merged);
-  await createFolder(dirname(target));
-  await backUp(target, current);
-  await writeAtomically(target, `${JSON.stringify(merged, null, 2)}\n`);
+  const added = merge(shipped, settingsFor(keys, uid));
+  const merged = merge(existing, added);
+  await check(target, merged, denyReadOf(added));
+  await replaceSettings(settings, `${JSON.stringify(merged, null, 2)}\n`);
   console.log(`Installed the ssh-secrets-mcp settings in ${target}.`);
   console.log("Register the MCP server at user level (once):");
-  console.log(`  claude mcp add --scope user ssh-secrets-mcp -- ${await stableNodePath(process.execPath)} ${join(repo, "src", "main.ts")}`);
+  console.log(`  claude mcp add --scope user ssh-secrets-mcp -- ${shellWord(await stableNodePath(process.execPath))} ${shellWord(join(repo, "src", "main.ts"))}`);
 }
 
 try {

@@ -188,14 +188,17 @@ const runOne = async (world: World, one: Case): Promise<Run> => {
   return run;
 };
 
-const runEach = (world: World, cases: ReadonlyArray<Case>): Promise<Run[]> =>
+/** `use` on each case, four at a time; the results are in the order of the cases. */
+export const fourAtATime = <A extends { readonly name: string }, B>(cases: ReadonlyArray<A>, use: (one: A) => Promise<B>): Promise<B[]> =>
   Effect.runPromise(
     Effect.forEach(
       cases,
-      (one) => Effect.tryPromise({ try: () => runOne(world, one), catch: (cause) => new Cause.UnknownError(cause, `${one.name}: it could not be run`) }),
+      (one) => Effect.tryPromise({ try: () => use(one), catch: (cause) => new Cause.UnknownError(cause, `${one.name}: it could not be run`) }),
       { concurrency: 4 },
     ),
   );
+
+const runEach = (world: World, cases: ReadonlyArray<Case>) => fourAtATime(cases, (one) => runOne(world, one));
 
 const sameHome = (home: string) => ({ home, accountHome: home });
 

@@ -91,7 +91,13 @@ export interface BadProfilesWorld extends ProgramsWorld {
   refused: ReadonlyArray<Refused>;
 }
 
-interface World extends BadProfilesWorld {
+/** The errors that the step "the error is:" compares with its text. */
+export interface ErrorsWorld extends ScenarioWorld {
+  /** Each with the config file that it names. */
+  errors: ReadonlyArray<{ readonly name: string; readonly file: string; readonly text: string }>;
+}
+
+interface World extends BadProfilesWorld, ErrorsWorld {
   changes: ReadonlyArray<Change>;
   badFiles: ReadonlyArray<BadFile>;
   apiSections: ReadonlyArray<string>;
@@ -203,6 +209,8 @@ const expectProblem = ({ file, ...tried }: Refused, { field, problem }: Problem)
   else expect(found, tried.name).toMatch(problem);
 };
 
+const errorsOf = (refused: ReadonlyArray<Refused>) => refused.map(({ name, file, result }) => ({ name, file, text: textOf(result) }));
+
 const refusedByEveryTool = async (world: World, name: string, config: string | null): Promise<Refused[]> => {
   const f = await start(world, { config });
   const tried = await callEveryTool(f);
@@ -219,6 +227,7 @@ const expectBadFiles = async (world: World) => {
     refused.push(...byEveryTool);
   }
   world.refused = refused;
+  world.errors = errorsOf(refused);
 };
 
 const HOSTS = "hosts:\n  example-host-2: { sudo: true }\n";
@@ -304,9 +313,9 @@ Given(
 
 Then("only the first problem found is reported", expectBadFiles);
 
-Then("the error is:", (world: World, error: DocString) => {
-  expect(world.refused.length).toBeGreaterThan(0);
-  for (const { file, ...tried } of world.refused) expectText([tried], error.toString().replace(EXAMPLE_CONFIG_FILE, file));
+Then("the error is:", ({ errors }: ErrorsWorld, example: DocString) => {
+  expect(errors.length).toBeGreaterThan(0);
+  for (const { name, file, text } of errors) expect(text, name).toBe(example.toString().replace(EXAMPLE_CONFIG_FILE, file));
 });
 
 Given(
@@ -601,6 +610,7 @@ Then("the SSH tools work as usual, and every API call fails with one error namin
   }
   for (const one of refused) expectProblem(one, { name: one.name, field: "api", problem: "must be a mapping" });
   world.refused = refused;
+  world.errors = errorsOf(refused);
 });
 
 const FAILS_THE_CHECK = "X-Fails-The-Check";
