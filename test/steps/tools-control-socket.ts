@@ -91,6 +91,9 @@ interface World extends ProgramsWorld {
 /** The world of a step on the error of a socket that cannot be checked. */
 export type UncheckedSocketWorld = Pick<World, "server" | "socket" | "outcomes">;
 
+/** The world of a step on a Connection that must still work. */
+export type UsableWorld = Pick<World, "server" | "openedNow" | "logins">;
+
 const HOST = "example-host-2";
 const SSH = "/usr/bin/ssh";
 /** No `ControlMaster` line, and one with each of its values. */
@@ -461,7 +464,8 @@ export const expectStillOpen = async ({ server: { f } }: Pick<World, "server">) 
   expect(entry).toMatchObject({ host: HOST, connection_open: true });
 };
 
-const expectUsable = async (world: World) => {
+/** The Connection to example-host-2 is open and works, and ssh did not log in again. */
+export const expectUsable = async (world: UsableWorld) => {
   await expectStillOpen(world);
   const { f } = world.server;
   expect(textOf(await f.callTool("ssh_run", { host: HOST, command: "echo ran" }))).toBe("ran\n[exit 0]");
@@ -476,7 +480,7 @@ const expectForgotten = async ({ server: { f } }: World) => {
   expect(textOf(await f.callTool("ssh_run", { host: HOST, command: "true" }))).toBe(notOpen(HOST));
 };
 
-const expectNoOtherLogin = async (world: World) => {
+const expectNoOtherLogin = async (world: UsableWorld) => {
   const { docker } = world.server;
   await expect.poll(() => loginsSeen(docker) - world.logins, { timeout: 10_000 }).toBe(world.openedNow);
 };
@@ -655,9 +659,12 @@ export const expectExampleError = (world: UncheckedSocketWorld, error: DocString
   for (const outcome of others) expect(outcome.text, nameOf(outcome)).toBe(withPathsOf(world.server.f, world.socket, error));
 };
 
+/** The end of an error that names a socket that cannot be checked. */
+export const operatorSentence = (f: Fixture) =>
+  ` The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${f.controlDir} ${f.socketDir}' (Operator-Guide.md, "A control socket cannot be checked").`;
+
 Then(/^it ends with the sentence on what the Operator checks \(see `id-unreadable-operator-check-sentence`\)$/, (world: World) => {
-  const { f } = world.server;
-  const sentence = ` The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${f.controlDir} ${f.socketDir}' (Operator-Guide.md, "A control socket cannot be checked").`;
+  const sentence = operatorSentence(world.server.f);
   for (const outcome of world.outcomes) expect(outcome.text.split("\n")[0]?.endsWith(sentence), nameOf(outcome)).toBe(true);
 });
 
@@ -885,10 +892,6 @@ Given("`ssh -O check` gives any other answer, or none within 10 s", async (world
   expect(accepted).toHaveLength(TOOLS_ON_A_CONNECTION.length);
   world.watch.replace(() => undefined);
   clearHook(world);
-});
-
-Then("the MCP server still counts the Connection as open", async (world: World) => {
-  await expectUsable(world);
 });
 
 Then("the error has no sentence on what to do next", (world: World) => {

@@ -61,24 +61,6 @@ describe("control socket folder", () => {
   });
 });
 
-describe("the subfolder of one MCP server process", () => {
-  test("of a process that ended, which cannot be listed, writes one line to stderr; the process still starts", async () => {
-    const path = join(base, "control");
-    await mkdir(path, { mode: 0o700 });
-    // A process that ended before its alive socket existed. Locking the folder would hide that it ended (its alive
-    // socket could not be checked either), so only the listing fails.
-    const gone = join(path, "goneProcessName03");
-    await mkdir(gone, { mode: 0o700 });
-    const warnings: string[] = [];
-    const dir = await make(path, {
-      warnings,
-      fileSystem: failingFileSystem((method, p) => (method === "readDirectoryEntries" && p === gone ? "EACCES" : undefined)),
-    });
-    expect((await stat(join(dir.subfolder, ALIVE_SOCKET))).isSocket()).toBe(true);
-    expect(warnings).toEqual([`ssh-secrets-mcp: could not list ${gone}: EACCES`]);
-  });
-});
-
 describe("processes that start at the same time", () => {
   test("never take each other's subfolder for one of a process that ended", async () => {
     const path = join(base, "control");

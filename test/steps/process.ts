@@ -767,6 +767,15 @@ Given(
   },
 );
 
+Given("its subfolder cannot be listed", async ({ context, endedSessions }: World) => {
+  context.skip(runsAsRoot, "root can list every folder");
+  for (const { subfolder } of endedSessions) {
+    const setMode = (mode: number) => onLocal((fs) => fs.chmod(subfolder, mode));
+    context.onTestFinished(() => setMode(0o700));
+    await setMode(0o300);
+  }
+});
+
 When("an MCP server process next starts", async (world: World) => {
   const { account } = world.running;
   const { machine } = account;
@@ -811,6 +820,19 @@ Then("the socket is still removed, and the MCP server still starts", async ({ ne
   for (const { subfolder } of endedSessions) expect(await exists(subfolder), subfolder).toBe(false);
   expect((await next.client.listTools()).tools).not.toEqual([]);
 });
+
+Then(
+  "it leaves that subfolder alone, writes one line to stderr naming the path and the error code, and still starts",
+  async (world: World) => {
+    const { endedSessions, endedSockets, next } = world;
+    expect(endedSessions).toHaveLength(2);
+    const lines = endedSessions.map(({ subfolder }) => `ssh-secrets-mcp: could not list ${subfolder}: EACCES`);
+    expect(next.output.stderr.trimEnd().split("\n").toSorted()).toEqual(lines.toSorted());
+    expect(await sshRunsAtNextStart(world)).toEqual([]);
+    for (const socket of endedSockets) expect(masterAnswers(socket), socket).toBe(true);
+    expect((await next.client.listTools()).tools).not.toEqual([]);
+  },
+);
 
 const sshRunsAtNextStart = async ({ running: { account } }: World) => {
   const lines = (await onLocal((fs) => fs.readFileString(account.machine.sshRuns))).split("\n");

@@ -97,21 +97,12 @@ describe("login rules", () => {
   });
 });
 
-const hostsEntry = async (f: Fixture, host = "example-host-4") => {
-  const hosts = JSON.parse(textOf(await f.callTool("ssh_hosts"))) as Array<{ host: string; connection_open: boolean; problem?: string }>;
-  return hosts.find((h) => h.host === host);
-};
-
 /** The master's control socket: the only socket in the MCP server's subfolder of the control socket folder. */
 const controlSocket = async (f: Fixture) => {
   const names = await f.sockets();
   expect(names).toHaveLength(1);
   return join(f.socketDir, names[0]!);
 };
-
-/** Whether a master answers on the socket, asked from outside the MCP server. */
-const masterAnswers = (socket: string) =>
-  spawnSync("/usr/bin/ssh", ["-F", "/dev/null", "-O", "check", "-o", `ControlPath=${socket}`, "x"]).status === 0;
 
 describe("Connection lifetime", () => {
   test.each([
@@ -169,39 +160,6 @@ describe("vanished Connection", () => {
       "The Connection to 'example-host-4' vanished; the command may not have run, and ssh did not log in again. Call ssh_connect to open a new Connection.",
     );
     expect(f.warnings).toEqual([`ssh-secrets-mcp: could not remove ${socket}: EACCES`]);
-  });
-});
-
-describe("a control socket that exists but cannot be checked", () => {
-  const fix = (f: Fixture) =>
-    `The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld ${f.controlDir} ${f.socketDir}' (Operator-Guide.md, "A control socket cannot be checked").`;
-
-  test("a call on the Connection fails, naming the socket and the code; the Connection stays recorded and usable once the check passes", async () => {
-    let failing = "";
-    const f = await start({ fileSystem: failingFileSystem((method, p) => (method === "access" && p === failing ? "EACCES" : undefined)) });
-    try {
-      await connect(f);
-      const socket = await controlSocket(f);
-      failing = socket;
-      const expected = `Cannot tell whether the Connection to 'example-host-4' is still open: its control socket ${socket} cannot be checked: EACCES. Nothing was done on 'example-host-4'. ${fix(f)}`;
-
-      const ran = await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" });
-      expect(ran.isError).toBe(true);
-      expect(textOf(ran)).toBe(expected);
-      // ssh_connect opens no second master, and ssh_close does not drop the Connection while it may be open.
-      expect(textOf(await connect(f))).toBe(expected);
-      const closed = await f.callTool("ssh_close", { host: "example-host-4" });
-      expect(closed.isError).toBe(true);
-      expect(textOf(closed)).toBe(expected);
-      expect(await hostsEntry(f)).toMatchObject({ connection_open: true, problem: expected });
-      expect(masterAnswers(socket)).toBe(true);
-      expect(await f.sockets()).toHaveLength(1);
-
-      failing = "";
-      expect(textOf(await f.callTool("ssh_run", { host: "example-host-4", command: "echo ran" }))).toBe("ran\n[exit 0]");
-    } finally {
-      spawnSync("/usr/bin/pkill", ["-f", "--", f.controlDir]);
-    }
   });
 });
 

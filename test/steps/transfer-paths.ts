@@ -17,7 +17,7 @@ import { type Fixture, onLocal, textOf } from "../fixture.ts";
 import { MAIN, onMachine } from "../main-process.ts";
 import { HOST, takeCommands } from "./connect-hosts.ts";
 import { accountOf } from "./control-sockets.ts";
-import { exists, startServer, type Tried } from "./example-hosts.ts";
+import { CREDENTIAL, exists, startServer, type Tried } from "./example-hosts.ts";
 import { localSshd } from "./servers.ts";
 import { notOpen } from "./tool-calls.ts";
 import {
@@ -236,7 +236,8 @@ Then(/^the call fails before anything runs on the Host, with "(The remote path m
   }
 });
 
-const startAroundEveryPlace = (world: World) =>
+/** An MCP server without a Connection, whose working directory holds every folder that file transfers never touch, but for the two of Homebrew. */
+export const startAroundEveryPlace = (world: TransferWorld) =>
   startServer(world, "", {
     workDir: (dir) => dir,
     beforeStart: ({ controlDir, configDir }) =>
@@ -245,14 +246,15 @@ const startAroundEveryPlace = (world: World) =>
           const [pass, gpg] = [join(dirname(controlDir), "pass-bin", "pass"), join(dirname(controlDir), "gpg-bin", "gpg")];
           for (const program of [pass, gpg]) {
             yield* fs.makeDirectory(dirname(program));
-            yield* fs.writeFileString(program, "#!/bin/sh\n", { mode: 0o755 });
+            yield* fs.writeFileString(program, `#!/bin/sh\necho '${CREDENTIAL}'\n`, { mode: 0o755 });
           }
           yield* fs.writeFileString(join(configDir, "config.yaml"), `pass_path: ${pass}\ngpg_path: ${gpg}\n`, { flag: "a" });
         }),
       ),
   });
 
-const expectEachPathRefused = async (f: Fixture, cases: ReadonlyArray<{ readonly path: string; readonly file: string; readonly text: string }>) => {
+/** No tool transfers to or from any of these paths, which lead to `file`. */
+export const expectEachPathRefused = async (f: Fixture, cases: ReadonlyArray<{ readonly path: string; readonly file: string; readonly text: string }>) => {
   expect(cases.length).toBeGreaterThan(0);
   for (const { path, file, text } of cases) {
     if (!(await exists(file))) await writeLocal(file, "kept");
@@ -326,21 +328,31 @@ Then(
   },
 );
 
-const neverTouch = (file: string, folder: string) => `${file} is inside ${folder}, which file transfers never touch`;
+/** Why `file` in `folder` is refused. */
+export const neverTouch = (file: string, folder: string) => `${file} is inside ${folder}, which file transfers never touch`;
 
-const expectMayBeUsed = async (f: Fixture, path: string) => {
+/** No rule refuses `path`: without a Connection, each tool only says so. */
+export const expectMayBeUsed = async (f: Fixture, path: string) => {
   await writeLocal(join(f.workDir, path), "allowed");
   for (const tool of TOOLS) expectRefused(await transfer(f, tool, path, "/srv/remote"), `${tool}, ${path}`, notOpen(HOST));
 };
+
+/** The folders that file transfers never touch, on a server of `startAroundEveryPlace`: all but the two of Homebrew. */
+export const placesIn = (f: Fixture) => [
+  ...[".ssh", ".gnupg", ".config/ssh-secrets-mcp"].map((name) => join(f.home, name)),
+  f.passStore,
+  f.controlDir,
+  dirname(f.configFile),
+  join(f.dir, "pass-bin"),
+  join(f.dir, "gpg-bin"),
+];
 
 Then(
   /^never inside the `pass` store, `~\/\.ssh`, `~\/\.gnupg`, the control socket folder, `~\/\.config\/ssh-secrets-mcp\/`, `\/opt\/homebrew`, `\/usr\/local`, or the folders of `pass_path` and `gpg_path` if set$/,
   async (world: World) => {
     const { f } = await startAroundEveryPlace(world);
     await expectMayBeUsed(f, "home/project/file");
-    const homeFolders = [".ssh", ".gnupg", ".config/ssh-secrets-mcp"].map((name) => join(f.home, name));
-    const others = [f.passStore, f.controlDir, dirname(f.configFile), join(f.dir, "pass-bin"), join(f.dir, "gpg-bin")];
-    for (const [n, folder] of [...homeFolders, ...others].entries()) {
+    for (const [n, folder] of placesIn(f).entries()) {
       await onLocal((fs) => fs.symlink(folder, join(f.dir, `link-${n}`)));
       const paths = [`${folder.slice(f.dir.length + 1)}/file`, `${folder.slice(f.dir.length + 1)}/deeper/file`, join(folder, "file")];
       const direct = paths.map((path) => ({ path, file: join(folder, path.includes("/deeper/") ? "deeper/file" : "file") }));

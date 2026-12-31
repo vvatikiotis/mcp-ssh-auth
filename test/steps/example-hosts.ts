@@ -77,6 +77,15 @@ export const temporaryFolder = async (world: ScenarioWorld, prefix: string) => {
   return folder;
 };
 
+/** Take every permission on the folder `path` away, until the function that it returns has run, or the scenario ends. */
+export const lock = async (world: ScenarioWorld, path: string) => {
+  const { mode } = await onLocal((fs) => fs.stat(path));
+  const unlock = () => onLocal((fs) => fs.chmod(path, mode & 0o777));
+  world.context.onTestFinished(unlock);
+  await onLocal((fs) => fs.chmod(path, 0o000));
+  return unlock;
+};
+
 export const programsOf = async (world: ProgramsWorld): Promise<FakePrograms> => {
   if (world.programs !== undefined) return world.programs;
   const programs = await startFakePrograms();
@@ -189,13 +198,17 @@ interface UnreadableStore {
  */
 export const unreadableStores = (world: ScenarioWorld) => {
   let failsWith: FailingCode | undefined;
-  const lock = (folder: string) => {
-    world.context.onTestFinished(() => onLocal((fs) => fs.chmod(folder, 0o700)));
-    return onLocal((fs) => fs.chmod(folder, 0o000));
+  const lockFolder = async (folder: string) => {
+    await lock(world, folder);
   };
   const cases: ReadonlyArray<UnreadableStore> = [
-    { name: "its permissions refuse it", code: "EACCES", make: lock },
-    { name: "a folder inside it cannot be read", code: "EACCES", make: (store) => lock(join(store, dirname(LOGIN_ENTRY))) },
+    { name: "its permissions refuse it", code: "EACCES", make: lockFolder },
+    { name: "a folder inside it cannot be read", code: "EACCES", make: (store) => lockFolder(join(store, dirname(LOGIN_ENTRY))) },
+    {
+      name: "it is a file",
+      code: "ENOTDIR",
+      make: (store) => onLocal((fs) => Effect.andThen(fs.remove(store, { recursive: true }), fs.writeFileString(store, ""))),
+    },
     {
       name: "an error without a code",
       code: "no error code",

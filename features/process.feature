@@ -155,6 +155,15 @@ Feature: Process and lifetime
     Then it writes the same line to stderr as `id-process-close-client-not-started`
     And the socket is still removed, and the MCP server still starts
 
+  @id-process-clean-up-ended-unlisted
+  Scenario: The next MCP server process cannot list the subfolder of an ended one
+    The Connections of the ended process then stay open until their idle limit (see `id-connect-idle-close`).
+
+    Given an MCP server process ended without closing its Connections (it was killed with `SIGKILL`, or crashed)
+    And its subfolder cannot be listed
+    When an MCP server process next starts
+    Then it leaves that subfolder alone, writes one line to stderr naming the path and the error code, and still starts
+
   @id-process-liveness-refused-thrice
   Scenario: A refused check is tried 3 times
     While it runs, each MCP server process listens on a socket in its subfolder of the control socket folder. On macOS a running process refuses the check when that socket's listen queue is full, so one refusal is not enough.

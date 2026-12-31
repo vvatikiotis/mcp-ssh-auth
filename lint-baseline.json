@@ -52,7 +52,7 @@
   "test/connection.test.ts": {
     "effecttsgo(global-timers)": 2,
     "effecttsgo(node-builtin-import)": 1,
-    "typescript(consistent-type-assertions)": 2,
+    "typescript(consistent-type-assertions)": 1,
     "typescript(no-non-null-assertion)": 1
   },
   "test/control-dir.test.ts": {
@@ -118,9 +118,6 @@
     "typescript(consistent-type-assertions)": 3
   },
   "test/transfer-sudo.test.ts": {
-    "effecttsgo(node-builtin-import)": 2
-  },
-  "test/transfer.test.ts": {
     "effecttsgo(node-builtin-import)": 2
   }
 }

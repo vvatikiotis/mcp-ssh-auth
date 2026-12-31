@@ -102,6 +102,16 @@ Feature: Config file
     Then the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes
     And it never treats the Host as if the file were not there
 
+  @id-config-include-reported-missing
+  Scenario: ssh reports an included file under a name that does not exist
+    ssh can write a file name outside ASCII in another form: `café.conf` becomes `caf\303\251.conf` on Linux, and on macOS without a UTF-8 locale.
+    For example, `Include ${NAME}.conf`, with `NAME=café` and no UTF-8 locale: the check fails, naming `~/.ssh/caf\303\251.conf`.
+
+    Given the check of whether a Host's own block sets `User` or `IdentityFile` reads `~/.ssh/config` and the files it includes
+    And ssh reports an included file under a name that does not exist
+    Then the check fails for that Host, saying it cannot tell which files `~/.ssh/config` includes
+    And it never treats the Host as if the file were not there
+
   @id-config-debug-format-changed
   Scenario: ssh's debug output no longer names `~/.ssh/config`
     `ssh -vvv -G` names the config file it reads (OpenSSH 10.2 prints `debug1: Reading configuration data <file>`).

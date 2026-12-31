@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { Effect } from "effect";
 import { Given, Then } from "quickpickle";
 import { expect, vi } from "vitest";
-import { type Fixture, onLocal, startFixture, textOf } from "../fixture.ts";
+import { type Fixture, type FixtureOptions, onLocal, startFixture, textOf } from "../fixture.ts";
 import { expectFailure, listHosts, onlyOne, type ProgramsWorld, programsOf, temporaryFolder } from "./example-hosts.ts";
 import { localSshd, type ScenarioWorld } from "./servers.ts";
 
@@ -24,6 +24,7 @@ interface Setup {
   readonly links?: Files;
   readonly nameInBytes?: string;
   readonly sshGBin?: string;
+  readonly fileSystem?: NonNullable<FixtureOptions["fileSystem"]>;
 }
 
 interface Refused extends Omit<Setup, "sshConfig"> {
@@ -57,14 +58,23 @@ interface World extends ProgramsWorld {
   checked: ReadonlyArray<Checked>;
 }
 
+/** The world of the steps on `~/.ssh/config`. */
+export type IncludeWorld = World;
+
 const ME = userInfo().username;
 const HOST = "example-host-2";
 const ADDRESS = "192.0.2.10:22";
 const BLOCK = `Host ${HOST}\n  HostName 192.0.2.10\n`;
-const WITH_USER = `${BLOCK}  User ${ME}\n`;
+/** A block of example-host-2 that sets `User`. */
+export const WITH_USER = `${BLOCK}  User ${ME}\n`;
 const USER = `User ${ME}\n`;
-const KEY = "IdentityFile ~/.ssh/id_example-host-2\n";
-const CANNOT_TELL = `Cannot tell which files ~/.ssh/config includes for '${HOST}': `;
+/** A line that makes a Host key-only when its own block has it. */
+export const KEY = "IdentityFile ~/.ssh/id_example-host-2\n";
+/** The start of each error of the check. */
+export const CANNOT_TELL = `Cannot tell which files ~/.ssh/config includes for '${HOST}': `;
+
+const ALIAS_VARIABLE = "SST_ALIAS";
+const VARIABLE = `\${${ALIAS_VARIABLE}}`;
 
 const includeLine = (include: string) => (include.startsWith("=") ? `Include${include}` : `Include ${include}`);
 
@@ -72,7 +82,11 @@ const includeLine = (include: string) => (include.startsWith("=") ? `Include${in
 export const write = (path: string, text: string) =>
   onLocal((fs) => Effect.andThen(fs.makeDirectory(dirname(path), { recursive: true }), fs.writeFileString(path, text)));
 
-const start = async (world: World, { sshConfig, files = {}, links = {}, nameInBytes, sshGBin }: Setup): Promise<Fixture> => {
+/** An MCP server with only example-host-2, these files, and a home folder of its own, for which `<home>` stands in `sshConfig`. */
+export const startWithFiles = async (
+  world: ScenarioWorld,
+  { sshConfig, files = {}, links = {}, nameInBytes, sshGBin, fileSystem }: Setup,
+): Promise<Fixture> => {
   const home = await temporaryFolder(world, "sst-home-");
   const ssh = join(home, ".ssh");
   await onLocal((fs) => fs.makeDirectory(ssh));
@@ -85,6 +99,7 @@ const start = async (world: World, { sshConfig, files = {}, links = {}, nameInBy
     passEntries: [`${HOST}/${ME}`],
     home,
     ...(sshGBin === undefined ? {} : { sshGBin }),
+    ...(fileSystem === undefined ? {} : { fileSystem }),
   });
   world.context.onTestFinished(() => f.close());
   return f;
@@ -105,9 +120,11 @@ const sshWithDebugOutput = (world: World, ...edits: string[]) => {
 /** The file that plays `~/.ssh/config`. */
 export const configOf = (f: Fixture) => join(f.dir, "ssh_config");
 
-const listed = async (f: Fixture) => onlyOne(await listHosts(f), "Hosts");
+/** The only Host that `ssh_hosts` lists. */
+export const listed = async (f: Fixture) => onlyOne(await listHosts(f), "Hosts");
 
-const expectAccepted = async (f: Fixture, { name, user, keyOnlyFrom }: Omit<Followed, "sshConfig">) => {
+/** The check found a `User` or not, and an `IdentityFile` in `keyOnlyFrom` or in no file. */
+export const expectAccepted = async (f: Fixture, { name, user, keyOnlyFrom }: Omit<Followed, "sshConfig">) => {
   const entry = await listed(f);
   if (!user) {
     expect(entry["problem"], name).toMatch(/^~\/\.ssh\/config sets no User for 'example-host-2' in the Host's own block /);
@@ -123,10 +140,11 @@ const expectAccepted = async (f: Fixture, { name, user, keyOnlyFrom }: Omit<Foll
 
 const expectEachAccepted = async (world: World) => {
   expect(world.followed.length).toBeGreaterThan(0);
-  for (const followed of world.followed) await expectAccepted(await start(world, followed), followed);
+  for (const followed of world.followed) await expectAccepted(await startWithFiles(world, followed), followed);
 };
 
-const expectCheckFails = async (f: Fixture, name: string, problem: string) => {
+/** The check failed with `problem`: `ssh_hosts` says so, and no tool logs in. */
+export const expectCheckFails = async (f: Fixture, name: string, problem: string) => {
   expect(await listed(f), name).toEqual({ host: HOST, sudo_allowed: false, connection_open: false, problem });
   for (const tool of ["ssh_connect", "ssh_connect_root"]) {
     const result = await f.callTool(tool, { host: HOST, address: ADDRESS });
@@ -147,12 +165,13 @@ const IN_OTHER_BLOCKS: ReadonlyArray<Placement> = [
   },
 ];
 
-const checkFailsForEach = async (world: World): Promise<void> => {
+/** The check fails for each of the `includes` of the world, at each of its `placements`. */
+export const checkFailsForEach = async (world: World): Promise<void> => {
   expect(world.includes.length).toBeGreaterThan(0);
   const checked: Checked[] = [];
   for (const { include, arg = include, problem, files, ...setup } of world.includes) {
     for (const { sshConfig, files: placed, at } of world.placements) {
-      const f = await start(world, { ...setup, sshConfig: sshConfig(include), files: { ...files, ...placed(include) } });
+      const f = await startWithFiles(world, { ...setup, sshConfig: sshConfig(include), files: { ...files, ...placed(include) } });
       const name = `${includeLine(include)} at ${at}`;
       const expected = `${CANNOT_TELL}${problem}`
         .replace("<at>", `(Include at ${at})`)
@@ -264,7 +283,7 @@ Then(
     await write(reported, KEY);
     const report = `printf 'debug3: %s line 4: Including file %s depth 0\\n' "$2" '${reported}' >&2`;
     const sshGBin = await fakeSsh(world, `printf '%s\\n' "$@" > "$0.args"\n/usr/bin/ssh "$@" || exit\n${report}`);
-    const f = await start(world, { sshConfig: `${WITH_USER}  Include ~nobody/reported.conf\n`, sshGBin });
+    const f = await startWithFiles(world, { sshConfig: `${WITH_USER}  Include ~nobody/reported.conf\n`, sshGBin });
     await expectAccepted(f, { name: "a file that only ssh names", user: true, keyOnlyFrom: reported });
     const args = await onLocal((fs) => fs.readFileString(`${sshGBin}.args`));
     expect(args.trimEnd().split("\n")).toEqual(expect.arrayContaining(["-vvv", "-G"]));
@@ -305,11 +324,31 @@ Given(
 Then("the check fails for that Host, saying it cannot tell which files `~\\/.ssh\\/config` includes", checkFailsForEach);
 
 Then("it never treats the Host as if the file were not there", async (world: World) => {
-  expect(world.checked).toHaveLength(world.includes.length);
+  expect(world.checked).toHaveLength(world.includes.length * world.placements.length);
   for (const { f, arg, name } of world.checked) {
     await onLocal((fs) => fs.remove(join(f.home, ".ssh", arg)));
     await expectAccepted(f, { name: `${name}, once the file is not there`, user: true });
   }
+});
+
+const REPORTED_MISSING =
+  "ssh reports <home>/.ssh/<file>, which does not exist <at>. ssh can write a name outside ASCII in another form: " +
+  "give the file, and every folder above it, a name of ASCII characters.";
+
+Given("ssh reports an included file under a name that does not exist", (world: World) => {
+  world.context.onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  vi.stubEnv("LC_ALL", "C");
+  vi.stubEnv(ALIAS_VARIABLE, "caf\u00e9");
+  const file = "caf\u00e9.conf";
+  world.includes = [`${VARIABLE}.conf`, `~/.ssh/${VARIABLE}.conf`].map((include) => ({
+    include,
+    arg: file,
+    files: { [file]: KEY },
+    problem: REPORTED_MISSING.replace("<file>", "caf\\303\\251.conf"),
+  }));
+  world.placements = [IN_OWN_BLOCK, ...IN_OTHER_BLOCKS];
 });
 
 const NAMES_CONFIG = " Reading configuration data ";
@@ -350,8 +389,8 @@ Given("`~\\/.ssh\\/config` has no `Include` line", (world: World) => {
 Then("a missing `Reading configuration data` line changes nothing", async (world: World) => {
   const sshGBin = await sshWithDebugOutput(world, `/${NAMES_CONFIG}/d`);
   for (const followed of world.followed) {
-    await expectAccepted(await start(world, followed), followed);
-    await expectAccepted(await start(world, { ...followed, sshGBin }), followed);
+    await expectAccepted(await startWithFiles(world, followed), followed);
+    await expectAccepted(await startWithFiles(world, { ...followed, sshGBin }), followed);
   }
 });
 
@@ -489,8 +528,10 @@ const namesFolder = (verb: "matches" | "names", folder: string) =>
   `the Include argument '<arg>' ${verb} the folder <home>/.ssh/${folder}, which ssh may read differently on another platform <at>. ` +
   "Change the Include so that it names files only.";
 
-Given(/^an accepted glob matches a folder, or a plain path names one \(links followed\)$/, (world: World) => {
+/** An `Include` in the Host's own block names a folder: a plain path or an accepted glob, links followed. */
+export const givenIncludesOfFolders = (world: World) => {
   const elsewhere = { "elsewhere/x.conf": "" };
+  world.placements = [IN_OWN_BLOCK];
   world.includes = [
     { include: "conf.d/*", files: { "conf.d/a.conf": "", "conf.d/sub/x.conf": "" }, problem: namesFolder("matches", "conf.d/sub") },
     {
@@ -502,12 +543,11 @@ Given(/^an accepted glob matches a folder, or a plain path names one \(links fol
     { include: "conf.d", files: { "conf.d/a.conf": "" }, problem: namesFolder("names", "conf.d") },
     { include: "conf.d", files: elsewhere, links: { "conf.d": "elsewhere" }, problem: namesFolder("names", "conf.d") },
   ];
-});
+};
+
+Given(/^an accepted glob matches a folder, or a plain path names one \(links followed\)$/, givenIncludesOfFolders);
 
 Then("the check fails for that Host, as in `id-config-include-unsure`", checkFailsForEach);
-
-const ALIAS_VARIABLE = "SST_ALIAS";
-const VARIABLE = `\${${ALIAS_VARIABLE}}`;
 
 Given(/^an `Include` argument with `%` tokens, environment variables \(`\$\{…\}`\) or `~user`$/, (world: World) => {
   world.context.onTestFinished(() => {
@@ -530,7 +570,7 @@ Given(/^an `Include` argument with `%` tokens, environment variables \(`\$\{…\
 
 Then("it gets no check of its own", async (world: World) => {
   for (const { keyOnlyFrom, ...followed } of world.followed) {
-    const f = await start(world, followed);
+    const f = await startWithFiles(world, followed);
     if (keyOnlyFrom === undefined) await expectAccepted(f, followed);
     else {
       const note: unknown = expect.stringContaining(`Its own Host block in ${keyOnlyFrom}`);
@@ -577,7 +617,7 @@ const expectNoPasswordOffered = async (world: World) => {
 
 Then("the check reads it as the same line written with spaces only", async (world: World) => {
   for (const { name, sshConfig, ...found } of world.followed) {
-    const f = await start(world, { sshConfig });
+    const f = await startWithFiles(world, { sshConfig });
     await expectAccepted(f, { name, ...found });
     const withSpaces = await listed(f);
     for (const separator of SEPARATORS) {

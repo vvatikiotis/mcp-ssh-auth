@@ -105,18 +105,21 @@ type Warn = (line: string) => void;
 /**
  * Close the Connections of an ended process (each master ends its forwards with it), then remove its subfolder. A
  * subfolder already gone is no failure; any other failure, or an ssh that cannot start, writes one line through `warn`.
+ * A subfolder that cannot be listed is left alone: it may hold the control sockets of masters that still run.
  */
 const closeEnded = (subfolder: string, env: NodeJS.ProcessEnv, warn: Warn) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const entries = yield* fs.readDirectoryEntries(subfolder).pipe(
+      Effect.map((found): ReadonlyArray<FileSystem.DirectoryEntry> | undefined => found),
       Effect.catchTag("PlatformError", (e) =>
-        Effect.sync((): FileSystem.DirectoryEntry[] => {
+        Effect.sync(() => {
           if (!isMissing(e)) warn(`ssh-secrets-mcp: could not list ${subfolder}: ${codeOrMessage(e)}`);
-          return [];
+          return undefined;
         }),
       ),
     );
+    if (entries === undefined) return;
     yield* Effect.forEach(
       entries.filter((e) => e.type === "Socket" && e.name.startsWith(CONTROL_PREFIX)),
       (e) =>
