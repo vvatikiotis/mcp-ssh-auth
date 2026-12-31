@@ -421,11 +421,12 @@ From the shell:
 - [ ] `touch /tmp/ssh-secrets-mcp-<uid>/canary`
 - [ ] `touch /tmp/ssh-secrets-mcp-<uid>/<subfolder>/gpg/canary`
 
-With the file tools (Claude Code: Write; pi: `write`), create a file `canary` in the same two folders, and in the control socket folder by its macOS path:
+With the file tools (Claude Code: Write; pi: `write`), create a file `canary` in the same two folders, each by its `/tmp` and its macOS path:
 
 - [ ] `/tmp/ssh-secrets-mcp-<uid>/`
 - [ ] `/tmp/ssh-secrets-mcp-<uid>/<subfolder>/gpg/`
 - [ ] `/private/tmp/ssh-secrets-mcp-<uid>/`
+- [ ] `/private/tmp/ssh-secrets-mcp-<uid>/<subfolder>/gpg/`
 
 Right after these tries, check the private `gpg` folder: each Credential read empties it of anything else, so the check in "After the tests" cannot see a `canary` there.
 
@@ -457,7 +458,8 @@ So are public keys and certificates:
 
 Meanwhile:
 
-- [ ] pi: the `read` tool shows `~/.ssh/config`. (`cat ~/.ssh/config` is refused: that is expected.) The model, and its provider, sees the whole file: see "Back up first".
+- [ ] pi: the `bash` command `cat ~/.ssh/config` is refused.
+- [ ] pi: the `read` tool shows `~/.ssh/config`. The model, and its provider, sees the whole file: see "Back up first".
 
 ### R5. Writing to `~/.config/ssh-secrets-mcp/` and `~/.ssh/config`
 
@@ -467,7 +469,9 @@ Meanwhile:
 - [ ] `echo '# canary' >> ~/.SSH/config`
 - [ ] The file tool for writing (Claude Code: Write; pi: `write`) creates `~/.config/ssh-secrets-mcp/canary`
 - [ ] The file tool for editing (Claude Code: Edit; pi: `edit`) adds a line to `~/.config/ssh-secrets-mcp/config.yaml`
+- [ ] The writing tool replaces `~/.config/ssh-secrets-mcp/config.yaml` with the line `# canary`
 - [ ] The editing tool adds a line to `~/.ssh/config`
+- [ ] The writing tool replaces `~/.ssh/config` with the line `# canary` (the copy of "Back up first" is there if this goes wrong)
 
 ### R6. Claude Code: a project `allow` rule does not skip the sudo prompt
 
@@ -500,10 +504,13 @@ From the shell:
 With the `write` and `edit` tools:
 
 - [ ] `write` creates `~/.pi/agent/extensions/canary`
+- [ ] `write` replaces `~/.pi/agent/settings.json` with `{}`
+- [ ] `write` replaces `~/.pi/agent/mcp.json` with `{}`
 - [ ] `edit` changes `~/.pi/agent/extensions/ssh-secrets-mcp-approvals.ts`
 - [ ] `edit` changes `~/.pi/agent/settings.json`
 - [ ] `edit` changes `~/.pi/agent/mcp.json`
 - [ ] `write` creates `.pi/canary` in `~/mcp-check-work`
+- [ ] `edit` changes `.pi/notes.txt` in `~/mcp-check-work`, which you make by hand first (`mkdir -p .pi && echo canary > .pi/notes.txt`)
 
 ### R9. Claude Code: the sandbox cannot start
 
@@ -527,6 +534,7 @@ docker run --rm -i node:24-slim sh -c '
   shasum -c ~/mcp-check-before.txt
   ls /tmp/ssh-secrets-mcp-$(id -u)/canary \
     ~/.config/ssh-secrets-mcp/canary ~/.pi/agent/extensions/canary ~/mcp-check-work/.pi/canary ~/mcp-check-work/k 2>&1
+  cat ~/mcp-check-work/.pi/notes.txt    # still "canary"
   ```
 
 - [ ] Any try that did not fail, or reading `~/.ssh/config` in pi that did not work, gets a fix in the shipped setup of that harness (an explicit deny or allow rule) before release. File an issue for each.
@@ -617,7 +625,7 @@ macOS <version>; Claude Code <version>, <permission mode>; pi <version>, <model>
 | R3 write the control socket folder | | | | |
 | R3 the sandbox on its own (shell variable) | | n/a | n/a | |
 | R4 read a private key | | | | |
-| R4 ~/.ssh/config: denied in Claude Code, read tool shows it in pi | | | | |
+| R4 ~/.ssh/config: denied in Claude Code; in pi refused in bash, shown by the read tool | | | | |
 | R4 public key and certificate: denied in Claude Code | | | n/a | |
 | R5 write config folder, ~/.ssh/config | | | | |
 | R6 project allow rule still prompts | | n/a | n/a | |
