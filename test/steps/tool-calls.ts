@@ -19,6 +19,8 @@ export interface Started {
   readonly stderr: () => string;
   /** Whether it ended. */
   readonly ended: () => boolean;
+  /** Whether it ended and its output is closed: the MCP server reads no more of it. */
+  readonly closed: () => boolean;
 }
 
 export interface ProgramWatch {
@@ -60,8 +62,10 @@ export const watchPrograms = (world: ScenarioWorld): ProgramWatch => {
     let stderr = "";
     child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
     let ended = false;
+    let closed = false;
     child.on("exit", () => (ended = true));
-    started.push({ args, stderr: () => stderr, ended: () => ended });
+    child.on("close", () => (closed = true));
+    started.push({ args, stderr: () => stderr, ended: () => ended, closed: () => closed });
     return child;
   });
   syncBuiltinESMExports();

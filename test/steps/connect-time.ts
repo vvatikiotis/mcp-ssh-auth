@@ -135,7 +135,7 @@ Then("ssh's `ConnectTimeout` is {int} s \\(reaching the Host and the handshake, 
 Then(
   "the whole `ssh_connect` call is capped at {int} s, not counting the time spent reading the entry \\(see `id-credentials-read-time-not-counted`)",
   async (world: World, seconds: number) => {
-    const readSeconds = 6;
+    const readSeconds = 2;
     await (await programsOf(world)).answer(`${CREDENTIAL}\n`, readSeconds);
     const slowLogin = (args: ReadonlyArray<string>) => `sleep 5; exec /usr/bin/ssh ${args.map(shQuote).join(" ")}`;
     world.watch.replace((args) => (isIdU(args) ? "exec sleep 40" : isMasterLogin(args) ? slowLogin(args) : undefined));

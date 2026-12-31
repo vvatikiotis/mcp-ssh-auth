@@ -4,7 +4,8 @@
  * script runs in place of the local ssh client.
  *
  * The 120 s of a sudo upload start once `pass` ended and just before it waits for another upload of its remote path. No event
- * shows that moment, so a step waits WAITS_AFTER_PASS_MS before it moves the clocks.
+ * shows that moment. So `expectTotal`, before it moves the clocks, makes a whole upload of another path, which starts later and
+ * does more.
  */
 import { join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -14,7 +15,7 @@ import { expect, vi } from "vitest";
 import { onLocal, textOf } from "../fixture.ts";
 import { HOST, takeCommands } from "./connect-hosts.ts";
 import { alive } from "./credentials.ts";
-import { connected, CREDENTIAL, type DocString, exists, startWithOwnPrograms } from "./example-hosts.ts";
+import { CREDENTIAL, type DocString, exists, LOGIN_ENTRY } from "./example-hosts.ts";
 import { NO_FAKE_TIME_PER_POLL, useFakeTimeouts } from "./fake-time.ts";
 import { endsOnSigterm } from "./run.ts";
 import {
@@ -187,8 +188,6 @@ Then(
   },
 );
 
-const WAITS_AFTER_PASS_MS = 2000;
-
 const pidIn = async (file: string) => Number(await readLocal(file));
 
 const isTransferStep = (args: ReadonlyArray<string>) => args.includes("ControlMaster=no") && !args.includes("-O");
@@ -235,6 +234,8 @@ Then("its timeout is 120 s", async (world: World) => {
   watch.replace(() => undefined);
 });
 
+const untilThere = (file: string) => `while [ ! -e '${file}' ]; do sleep 0.05; done`;
+
 /**
  * The 120 s of an upload with `tool` run from the start of the call: 50 s pass while it waits for another upload of the file, `uploadS`
  * in its upload step, or none when that step does not end, and its last step ends after the other `leftS`.
@@ -244,6 +245,7 @@ export const expectTotal = async (world: TransferWorld, tool: PutTool, uploadS: 
   const { f } = server;
   const pass = (seconds: number) => Effect.runPromise(clock.adjust(seconds * 1000));
   const { target } = await preparePut(world, { tool, kind: "existing" });
+  const other = await preparePut(world, { tool, kind: "new" });
   const first = hook(docker, STEPS.written, target);
   const firstUpload = put(world, tool, target, "first\n", NEVER_ABORTED);
   firstUpload.catch(() => undefined);
@@ -252,19 +254,19 @@ export const expectTotal = async (world: TransferWorld, tool: PutTool, uploadS: 
   await writeLocal(join(f.workDir, "second"), "second\n");
   const [uploading, uploaded, writing] = ["uploading", "uploaded", "writing"].map((step) => join(f.dir, `${step}-${tool}-${leftS}`));
   const firstStep = String(tool === "ssh_put" ? writing : uploading);
-  watch.replace((args) => {
-    if (isWriteOf(target)(args)) return endsOnSigterm(String(writing));
-    if (!isUploadStep(args)) return undefined;
-    if (uploadS === undefined) return endsOnSigterm(String(uploading));
-    const folder = /ssh-secrets-mcp-up-[0-9a-f]{16}/.exec(commandOf(args))?.[0];
-    return `touch '${uploading}'; while [ ! -e '${uploaded}' ]; do sleep 0.05; done; echo 'upload /tmp/${folder}'`;
-  });
   const before = watch.started.length;
   const secondUpload = f.callTool(tool, { host: HOST, local_path: "second", remote_path: target });
   secondUpload.catch(() => undefined);
   const passEnded = () => watch.started.slice(before).map((program) => program.ended());
   await expect.poll(passEnded, { timeout: 10_000, message: "the read of the sudo password, which is not counted" }).toEqual(tool === "ssh_put" ? [] : [true]);
-  await Effect.runPromise(Effect.sleep(WAITS_AFTER_PASS_MS));
+  await putWorks(world, tool, other.target, other.contents);
+  watch.replace((args) => {
+    if (isWriteOf(target)(args)) return endsOnSigterm(String(writing));
+    if (!isUploadStep(args)) return undefined;
+    if (uploadS === undefined) return endsOnSigterm(String(uploading));
+    const folder = /ssh-secrets-mcp-up-[0-9a-f]{16}/.exec(commandOf(args))?.[0];
+    return `touch '${uploading}'; ${untilThere(String(uploaded))}; echo 'upload /tmp/${folder}'`;
+  });
   const { advanceTo } = useFakeTimeouts(world);
   await pass(50);
   expect(await exists(firstStep), "the upload waits for the first one").toBe(false);
@@ -291,17 +293,25 @@ Then(
 );
 
 Then(/^the time spent reading the `pass` entry is not counted \(see `id-credentials-read-time-not-counted`\)$/, async (world: World) => {
-  const { server, programs } = await startWithOwnPrograms(world, { transferTimeoutMs: 8_000 });
-  const { f, docker } = server;
-  await connected(server, HOST);
+  const { clock, docker, server, watch } = world;
+  const { f } = server;
   await writeLocal(join(f.workDir, "local"), "local\n");
   docker.exec(`echo remote > ${folderOf("ssh_get_sudo")}/read-slowly`);
-  await programs.answer(`${CREDENTIAL}\n`, 10);
-  const [uploaded, downloaded] = await Promise.all([
+  const answered = join(f.dir, "answered");
+  const isRead = (args: ReadonlyArray<string>) => args.includes(LOGIN_ENTRY);
+  watch.replace((args) => (isRead(args) ? `${untilThere(answered)}; echo '${CREDENTIAL}'` : undefined));
+  const before = watch.started.length;
+  const transfers = Promise.all([
     transfer(f, "ssh_put_sudo", "local", `${folderOf("ssh_put_sudo")}/put-slowly`),
     transfer(f, "ssh_get_sudo", "got", `${folderOf("ssh_get_sudo")}/read-slowly`),
   ]);
-  await programs.answer(`${CREDENTIAL}\n`, 0);
+  const readsEnded = () => watch.started.slice(before).filter(({ args }) => isRead(args)).map(({ ended }) => ended());
+  await expect.poll(readsEnded, { timeout: 10_000, message: "both transfers read the entry" }).toEqual([false, false]);
+  await Effect.runPromise(clock.adjust(120_000));
+  runOutOfTime(world, 0);
+  await writeLocal(answered, "");
+  const [uploaded, downloaded] = await transfers;
+  watch.replace(() => undefined);
   worked(uploaded, "ssh_put_sudo");
   worked(downloaded, "ssh_get_sudo");
   expect(remoteFile(docker, `${folderOf("ssh_put_sudo")}/put-slowly`)?.contents).toBe("local\n");
