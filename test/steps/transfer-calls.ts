@@ -16,8 +16,8 @@
  * The clock of the MCP server stands still at 0, so a Connection opens at OPENED, unless a step moves the clock. The time
  * limit of one program is a real timeout, of the whole TIME_LIMIT_S as that clock stands still: `runOutOfTime` ends it.
  *
- * Undoing after an abort ended when its ssh client did, or when the MCP server wrote a line on it. That line can come after
- * the client's end, as the MCP server first waits up to 0.5 s for the rest of the output: hence WARNS_WITHIN_MS.
+ * Undoing after an abort ended when the output of its ssh client closed, or when the MCP server wrote a line on it. The MCP
+ * server writes that line as soon as it read the output, so it is there once a later call of a tool returned.
  */
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
@@ -102,7 +102,7 @@ const PROCESSES_OF_TRANSFERS = "[s]sh-secrets-mcp-(put|up)-|^/bin/sh /usr/bin/|^
 
 const cleanUp = (docker: DockerSshd) => {
   docker.exec(
-    `mv.real ${HOOKS} ${HOOKS}.old; pkill -KILL -f '${PROCESSES_OF_TRANSFERS}'; pkill -KILL -x "sleep|perl"; ` +
+    `mv.real ${HOOKS} ${HOOKS}.old; pkill -KILL -f '${PROCESSES_OF_TRANSFERS}'; pkill -KILL -x "sleep|sleep[.]real|perl"; ` +
       `rm.real -rf ${HOOKS}.old ${REMOTE} ${Object.values(BACKUPS).join(" ")} /tmp/ssh-secrets-mcp-* /srv/app.conf`,
   );
 };
@@ -228,7 +228,7 @@ export const hook = (docker: DockerSshd, { pattern, action }: Step, remotePath: 
   return {
     struck: async () => {
       let matched = "";
-      await expect.poll(() => (matched = read()), { timeout: 20_000, message: `the step ${line}` }).toMatch(/ \.\n$/);
+      await expect.poll(() => (matched = read()), { interval: 10, timeout: 20_000, message: `the step ${line}` }).toMatch(/ \.\n$/);
       return matched;
     },
     hasStruck: () => read() !== "",
@@ -462,17 +462,15 @@ export const warningsOf = ({ server: { f } }: TransferWorld, target: string) => 
 
 const untilUndoEnded = async (world: TransferWorld, target: string) => {
   const undoing = () => world.watch.started.filter((client) => isUndoOf(target)(client.args) && !startedNothing(client));
-  const ended = () => warningsOf(world, target).length > 0 || undoing().some((client) => client.ended());
+  const ended = () => warningsOf(world, target).length > 0 || undoing().some((client) => client.closed());
   await expect.poll(ended, { timeout: 20_000, message: `undoing for ${target} ended` }).toBe(true);
+  await world.server.f.callTool("ssh_hosts");
 };
-
-const WARNS_WITHIN_MS = 1000;
 
 const errorAfter = async (world: TransferWorld, { how, target }: PreparedPut & Stop, call: Promise<CallToolResult>) => {
   if (how === "abort") {
     await expect(call).rejects.toThrow();
     await untilUndoEnded(world, target);
-    if (warningsOf(world, target).length === 0) await Effect.runPromise(Effect.sleep(WARNS_WITHIN_MS));
     return undefined;
   }
   const result = await call;

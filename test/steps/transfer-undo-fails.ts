@@ -57,10 +57,12 @@ import {
   oldContents,
   outlivesItsKill,
   RESTORING_FAILS,
+  shortenWaitsOfUndoing,
   SLEEPS,
   startBystander,
   startOf,
   type UndoWorld,
+  waitsOfUndoing,
   written,
 } from "./transfer-undo.ts";
 
@@ -200,6 +202,9 @@ const runDamaged = async (world: World) => {
       [leader(), ["existing"]],
     ], [FORGES])),
   ];
+  const outlived = world.stopped.filter(({ at }) => damagedBy(world, at).is === "killed");
+  const longest = waitsOfUndoing(world.docker).filter((seconds) => seconds >= 5);
+  expect(longest, "how long undoing waited for each group that still ran").toEqual(outlived.map(() => 5));
 };
 
 Given(
@@ -420,6 +425,7 @@ Given(
   /^the tool call of `ssh_put` or `ssh_put_sudo` was aborted, and undoing does not undo \(see `id-transfer-not-undone`\)$/,
   async (world: World) => {
     await startTransfers(world, {});
+    shortenWaitsOfUndoing(world);
     world.damaged = [];
     world.stopped = await stopDamaged(world, "abort", [
       [killed(), ["changed before"]],

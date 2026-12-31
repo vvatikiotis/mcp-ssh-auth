@@ -6,6 +6,8 @@
  *   the same contents, owner, group, mode and inode.
  * - A process group that outlives its SIGKILL is made with perl: a process outside the group, in the same session, does not
  *   reap a killed child that is in the group, and then starts another process in the group.
+ * - Undoing waits up to 5 s for that group. `shortenWaitsOfUndoing` makes it 1 s, and records the 5 s. A group that must end in
+ *   time takes 0.3 s.
  * - The script marks that the write starts with a file in its work folder. A FIFO in its place holds the script there, after
  *   it recorded its backup.
  * - A script that is held starts one short `sleep` after another. These children of the held program end by themselves.
@@ -17,6 +19,7 @@ import { shQuote } from "../../src/shell.ts";
 import type { DockerSshd } from "../docker-sshd.ts";
 import { textOf } from "../fixture.ts";
 import { HOST } from "./connect-hosts.ts";
+import { wrapPrograms } from "./sudo.ts";
 import {
   BACKUPS,
   backupsOf,
@@ -195,8 +198,33 @@ Then("`id-transfer-not-undone` and `id-transfer-undo-fails` say what happens whe
   ]);
 });
 
+const WAITS = "/var/tmp/sst-waits";
+
+/** Until the scenario ends, each `sleep` of a script that undoes is recorded, and takes a fifth of its time. */
+export const shortenWaitsOfUndoing = (world: UndoWorld) => {
+  const { context, docker } = world;
+  docker.exec(`install -m 0666 /dev/null ${WAITS}`);
+  context.onTestFinished(() => {
+    docker.exec(`rm -f ${WAITS}`);
+  });
+  wrapPrograms(world, docker, {
+    sleep: `if grep -q not_undone /proc/$PPID/cmdline; then echo "$PPID $1" >> ${WAITS}; set -- "$(echo "$1" | awk '{ print $1 / 5 }')"; fi`,
+  });
+};
+
+/** For each script that undid and waited: how many seconds in all, without `shortenWaitsOfUndoing`. */
+export const waitsOfUndoing = (docker: DockerSshd) => {
+  const seconds = new Map<string, number>();
+  for (const line of docker.exec(`cat.real ${WAITS}`).split("\n").filter(Boolean)) {
+    const [script = "", wait] = line.split(" ");
+    seconds.set(script, (seconds.get(script) ?? 0) + Number(wait));
+  }
+  return [...seconds.values()].map((sum) => Number(sum.toFixed(3)));
+};
+
 Given("a timeout or abort of `ssh_put` or `ssh_put_sudo`", async (world: UndoWorld) => {
   await startTransfers(world, {});
+  shortenWaitsOfUndoing(world);
   world.runUndoing = () => stopWrittenPutsWithWriters(world);
 });
 
@@ -344,18 +372,18 @@ const WRITES = 'open(my $out, ">", $path); print $out "outlived\\n"; close $out;
 export const SLEEPS = "";
 
 /**
- * A process outside the group that keeps the group of the script running for some seconds after its SIGKILL: once the first
+ * A process outside the group that keeps the group of the script running for `seconds` after its SIGKILL: once the first
  * process that it put in the group is dead, and not reaped, it puts another one there, which does `does` until it ends.
  */
 export const outlivesItsKill = (seconds: number, does: string) => `perl -e '
-  my $path = readlink("/proc/self/fd/0"); my $group = getpgrp(); setpgrp(0, 0);
+  my $path = $ARGV[0]; my $group = getpgrp(); setpgrp(0, 0);
   my $first = fork(); if (!$first) { setpgrp(0, $group); sleep 100; exit }
   sub ended { open(my $stat, "<", "/proc/$first/stat") or return 1; return <$stat> =~ /\\) Z/ }
   select(undef, undef, undef, 0.02) while !ended();
   my $second = fork();
   if (!$second) { setpgrp(0, $group) or exit 1; for (1 .. ${seconds * 20}) { ${does} select(undef, undef, undef, 0.05) } exit }
   waitpid($second, 0); waitpid($first, 0);
-' <&0 >/dev/null 2>&1 &
+' "$(readlink /proc/$$/fd/0)" >/dev/null 2>&1 &
 sleep 0.3; hold`;
 
 /** The processes of this group of the Host. */
@@ -396,14 +424,14 @@ const observe = (docker: DockerSshd, held: HeldPut): Observed => {
 };
 
 const KEEPS_WRITING_STEP = step(STEPS.written.pattern, KEEPS_WRITING);
-const OUTLIVES_2_S = step(STEPS.written.pattern, outlivesItsKill(2, WRITES));
+const OUTLIVES_ITS_KILL = step(STEPS.written.pattern, outlivesItsKill(0.3, WRITES));
 
 const stopWrittenPutsWithWriters = async (world: UndoWorld) => {
   const observed: Observed[] = [];
   const whileHeld = (held: HeldPut) => {
     observed.push(observe(world.docker, held));
   };
-  const both = (how: How) => [KEEPS_WRITING_STEP, OUTLIVES_2_S].flatMap((at) => eachStop(how, ["existing"], at, []));
+  const both = (how: How) => [KEEPS_WRITING_STEP, OUTLIVES_ITS_KILL].flatMap((at) => eachStop(how, ["existing"], at, []));
   world.stopped = [...(await stopPuts(world, both("abort"), whileHeld)), ...(await stopPuts(world, both("timeout"), whileHeld))];
   world.observed = observed;
 };
@@ -431,8 +459,14 @@ Then("it first stops every process of the Host's script", async (world: UndoWorl
   await expectNothingLeft(docker);
 });
 
-Then("undoing sends `SIGKILL` to that whole group, then waits up to 5 s for the group to end", (world: UndoWorld) => {
-  expectRestoredAt(world, OUTLIVES_2_S);
+Then("undoing sends `SIGKILL` to that whole group, then waits up to 5 s for the group to end", async (world: UndoWorld) => {
+  const { docker, observed, stopped } = world;
+  for (const { target, leader } of observed) {
+    const group = Number(leader.split(" ")[0]);
+    await expect.poll(() => processesIn(docker, group), { timeout: 10_000, message: `the group that wrote ${target}` }).toEqual([]);
+  }
+  expectRestoredAt(world, OUTLIVES_ITS_KILL);
+  for (const { name, target, before } of stopped) expect(remoteFile(docker, target), `${name}, once the group ended`).toEqual(before);
 });
 
 Then("through sudo, the group also holds sudo and the Login user's `\\/bin\\/sh` that started it, and they stop too", (world: UndoWorld) => {

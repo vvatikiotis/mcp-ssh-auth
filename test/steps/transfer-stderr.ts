@@ -32,7 +32,7 @@ import { KINDS, written } from "./transfer-undo.ts";
 
 const NOISE = ["", "upload /etc", "backup /etc/passwd", "existing-file false", "new-file false", `sha256 ${"0".repeat(64)}`, "a piece: "].join("\n");
 
-const noisy = ({ pattern }: Step) => step(pattern, `printf %s ${shQuote(NOISE)} >&2; struck; sleep 0.3`);
+const noisy = ({ pattern }: Step) => step(pattern, `printf %s ${shQuote(NOISE)} >&2; struck; sleep 0.1`);
 
 const beforeNewFileLine = step((path) => `stat -c * -- ${path} *`, "");
 
@@ -77,7 +77,7 @@ Then(
 const [HALF, OTHER_HALF] = [CREDENTIAL.slice(0, 5), CREDENTIAL.slice(5)];
 
 const splitBy = (stream: number, other: number) =>
-  `struck; printf 'printed: ${HALF}' >&${stream}; sleep 0.3; printf 'noise' >&${other}; sleep 0.3; echo '${OTHER_HALF}' >&${stream}`;
+  `struck; printf 'printed: ${HALF}' >&${stream}; sleep 0.1; printf 'noise' >&${other}; sleep 0.1; echo '${OTHER_HALF}' >&${stream}`;
 
 const EXPOSED = [
   { prints: step(() => "shell *upload $u*", ""), exposedBy: /^SUDO PASSWORD EXPOSED: the output of the upload step on / },
