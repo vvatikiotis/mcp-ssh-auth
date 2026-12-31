@@ -16,15 +16,24 @@ jobs:
         include:
           - name: unit tests
             script: test:unit
-          - name: scenarios 1/3
+          - name: scenarios 1/6
             script: test:features
-            part: 1/3
-          - name: scenarios 2/3
+            part: 1/6
+          - name: scenarios 2/6
             script: test:features
-            part: 2/3
-          - name: scenarios 3/3
+            part: 2/6
+          - name: scenarios 3/6
             script: test:features
-            part: 3/3
+            part: 3/6
+          - name: scenarios 4/6
+            script: test:features
+            part: 4/6
+          - name: scenarios 5/6
+            script: test:features
+            part: 5/6
+          - name: scenarios 6/6
+            script: test:features
+            part: 6/6
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
