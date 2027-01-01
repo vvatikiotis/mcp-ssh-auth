@@ -6,7 +6,62 @@ on:
   pull_request:
 
 jobs:
+  already-tested:
+    # After a merge, `main` often holds the exact code that the PR tested. Then the tests do not run again.
+    # Nothing stops a direct push to `main`, or the merge of an old or red PR: then, and on any error, they run.
+    # "Re-run all jobs" always runs them.
+    if: github.event_name == 'push' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      answer: ${{ steps.decide.outputs.answer }}
+    steps:
+      - name: Decide if a PR already tested this code
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PUSHED: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          must_test() { echo "The tests run: $1."; exit 0; }
+          get() { gh api "repos/$REPO/$1" --jq "$2"; }
+          tree() { get "git/commits/$1" '.tree.sha // error("no tree")'; }
+
+          pr=$(get "commits/$PUSHED/pulls" 'if length == 1 then "\(.[0].number) \(.[0].head.sha)" else "" end') ||
+            must_test "GitHub did not say which PR commit $PUSHED is from"
+          [ -n "$pr" ] || must_test "commit $PUSHED is not from exactly one PR"
+          read -r number head <<< "$pr"
+
+          pushed_tree=$(tree "$PUSHED") && head_tree=$(tree "$head") ||
+            must_test "GitHub did not give the code of commit $PUSHED and of PR #$number"
+          [ "$pushed_tree" = "$head_tree" ] ||
+            must_test "the pushed code (tree $pushed_tree) is not the code of PR #$number (tree $head_tree)"
+
+          # CI tests a PR merged into its base. That is the code of the PR alone only if the PR holds all of `main`.
+          order=$(get "compare/$head...$BEFORE" .status) ||
+            must_test "GitHub did not compare PR #$number with the old main"
+          case $order in
+            behind | identical) ;;
+            *) must_test "PR #$number was not up to date with main" ;;
+          esac
+
+          passed=$(get "actions/workflows/features.yml/runs?event=pull_request&head_sha=$head&per_page=100" \
+            '[.workflow_runs[].conclusion] | length > 0 and all(. == "success")') ||
+            must_test "GitHub did not give the CI result of PR #$number"
+          [ "$passed" = true ] || must_test "CI did not pass, or did not finish, on the last commit of PR #$number"
+
+          echo "The tests are skipped: PR #$number already passed them with the same code (tree $pushed_tree)."
+          echo "answer=yes" >> "$GITHUB_OUTPUT"
+
   tests:
+    # On a PR or a re-run, the job above is skipped and these always run. If it fails, its answer is empty and these run too.
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.answer != 'yes' }}
     # Together these jobs run what `pnpm test` runs: the unit tests, and each scenario in one of the parts.
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
@@ -60,9 +115,14 @@ jobs:
           FEATURES_PART: ${{ matrix.part || '1/1' }}
 
   features:
-    # One check for all the jobs above.
-    needs: tests
+    # One check for all the jobs above. Skipped tests are good only when the same code was already tested.
+    needs: [already-tested, tests]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.tests.result }}" = success
+      - env:
+          TESTS: ${{ needs.tests.result }}
+          ALREADY_TESTED: ${{ needs.already-tested.outputs.answer }}
+        run: |
+          echo "Tests: $TESTS. Already tested: ${ALREADY_TESTED:-no}."
+          [ "$TESTS" = success ] || { [ "$TESTS" = skipped ] && [ "$ALREADY_TESTED" = yes ]; }
