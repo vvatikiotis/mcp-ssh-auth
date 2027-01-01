@@ -275,3 +275,13 @@ export const parseApiProfiles = (file: string, raw: unknown, allowlist: Readonly
   }
   return { byName };
 };
+
+/** A warning for the Operator for each usable profile of `host` that uses `http`, one line each, in the order of `profiles`. */
+export const httpWarnings = (profiles: ApiProfiles, host: string): ReadonlyArray<string> =>
+  [...profiles.byName.values()].flatMap((entry) => {
+    if (entry._tag === "Bad" || entry.profile.host !== host || entry.profile.baseUrl.protocol !== "http:") return [];
+    const { name, baseUrlAsWritten } = entry.profile;
+    return [
+      `Warning for the Operator: API profile '${name}' uses http (${baseUrlAsWritten}). The MCP server cannot check which program answers there, so its Credential is less safe than with https. See Operator-Guide.md, "API profiles that use http".`,
+    ];
+  });

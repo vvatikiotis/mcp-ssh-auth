@@ -118,6 +118,16 @@ Each message names the Host. Those about an `Include` line end with the file and
 | `… ssh reports <path>, which does not exist` | ssh included a file under a name that is not on disk. ssh can write a name outside ASCII in another form: `café.conf` becomes `caf\303\251.conf` on Linux, and on macOS without a UTF-8 locale | Give the file, and every folder above it, a name of ASCII characters |
 | `… ssh's debug output has changed (it does not say it read <file>)` | This ssh does not print `Reading configuration data` lines, so the MCP server cannot tell what ssh read | Report it, with `ssh -V`. Until the MCP server handles that ssh, Hosts work only without `Include` lines: copy the included blocks into `~/.ssh/config` |
 
+## API profiles that use `http`
+
+`ssh_connect` warns you about each API profile of the Host whose `base_url` uses `http` (`id-connect-http-profile-warning`). With `http` the MCP server cannot check which program answers at that address. When the API is down, any program of the Login user can listen on its port and get the next request, with the Credential or Access token in it. With the name `localhost` this can also happen while the API runs: `localhost` can mean two addresses, `127.0.0.1` and `::1`, and the API may listen on only one of them. The agent can start such a program with `ssh_run`.
+
+With `https` the MCP server checks the certificate before it sends the Credential, so such a program gets nothing (`id-api-https-verify-fails`).
+
+1. Use `https` when the API offers it. For a self-signed or internal certificate, set `ca_file` in the profile. Keep the certificate's private key unreadable for the Login user.
+2. When the API has no `https`, put a TLS proxy in front of it on the Host.
+3. When you keep `http`, give the profile a Credential with few rights, used for nothing else.
+
 ## Sudo password exposed
 
 A `_sudo` tool fails with "SUDO PASSWORD EXPOSED: …" when the output of sudo, or of the upload step of `ssh_put_sudo`, on a Host contained the sudo password of that call (`id-sudo-password-exposed`). The MCP server withheld that output and closed the Connection, but something on the Host may have captured the password. When the error names the output of the upload step, `ssh_put_sudo` found the password there before sudo ran in that call: something on the Host may have captured it in an earlier call (`id-sudo-password-exposed-upload`). Before approving sudo on that Host again:

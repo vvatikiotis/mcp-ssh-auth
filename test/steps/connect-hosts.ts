@@ -98,7 +98,7 @@ export const startSide = async (
   const [docker, programs] = [await dockerSshd(world), await programsOf(world)];
   const [pass, gpg] = [await programs.add("own-pass", "pass"), await programs.add("own-gpg", "gpg")];
   const profiles = hosts.map(
-    (host) => `  ${profileOn(host)}:\n    host: ${host}\n    base_url: http://localhost:1\n    auth: { type: bearer, entry: api/app }\n    deny_paths: []\n`,
+    (host) => `  ${profileOn(host)}:\n    host: ${host}\n    base_url: https://localhost:1\n    auth: { type: bearer, entry: api/app }\n    deny_paths: []\n`,
   );
   const f = await start(world, {
     config: `hosts:\n${hosts.map((host) => `  ${host}: { sudo: true }\n`).join("")}pass_path: ${pass}\ngpg_path: ${gpg}\napi:\n${profiles.join("")}`,

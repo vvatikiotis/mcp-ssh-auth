@@ -164,6 +164,19 @@ Feature: Connecting
       """
     And it ends with the sentence on what the Operator checks (see `id-unreadable-operator-check-sentence`)
 
+  @id-connect-http-profile-warning
+  Scenario: The Host has an API profile that uses `http`
+    With `http` the MCP server cannot check which program answers at the `base_url` (see `id-api-request-from-mcp-server`). The warning comes with the Connection, before any Credential of the profile is sent.
+
+    Given a usable API profile of the Host has an `http` `base_url`
+    When `ssh_connect` opens a Connection to the Host
+    Then its result ends with a warning for the Operator, one line for each such profile, in the order of the config file
+    And an `https` profile, a bad profile and a profile of another Host get no warning
+    And for the API profile `example-host-2-app` at `http://localhost:8080` the line is:
+      """
+      Warning for the Operator: API profile 'example-host-2-app' uses http (http://localhost:8080). The MCP server cannot check which program answers there, so its Credential is less safe than with https. See Operator-Guide.md, "API profiles that use http".
+      """
+
   @id-connect-already-open
   Scenario: A Connection to the Host is already open
     Given a Connection to the Host is already open

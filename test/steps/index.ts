@@ -19,6 +19,7 @@ import "./broken-timeouts.ts";
 import "./config-include.ts";
 import "./config.ts";
 import "./connect-host-text.ts";
+import "./connect-http-profiles.ts";
 import "./connect-login-errors.ts";
 import "./connect-login.ts";
 import "./connect-time.ts";

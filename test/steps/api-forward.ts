@@ -3,9 +3,7 @@
  * life.
  *
  * Whether a process ran on the Host shows in the last process id that the Host gave, which every new process changes.
- * What reached the Host is searched for in its files, in its log, and in the arguments and the environment of its
- * processes while a request waits for its answer. The searches of the files and of the processes also find a secret that
- * the step put there itself. The bytes of a request to an `http` base URL do cross the Host's loopback (ADR 0003), so they are not searched for there.
+ * What a program on the Host gets with an `https` base URL is in `api-https.ts`.
  *
  * In a server of `oneForEachTool`, each tool has the API profile of its own name, so each tool adds a forward.
  *
@@ -42,12 +40,12 @@ import {
   watchPidsOnHost,
 } from "./api-calls.ts";
 import { API_TOOLS, type ApiServer, type ApiTool, callApi, callsOn, connectExampleHost2, passRuns, startWithApi } from "./config.ts";
-import { expectLogins, HOST } from "./connect-hosts.ts";
+import { HOST } from "./connect-hosts.ts";
 import { answers, typeOf } from "./control-sockets.ts";
 import { type DocString, exists, expectText, listHosts, mastersIn, onlyOne, programsOf } from "./example-hosts.ts";
-import { hostFilesHolding, inetSockets } from "./process.ts";
+import { inetSockets } from "./process.ts";
 import { httpsApi, localSshd, testApi } from "./servers.ts";
-import { loginsSeen, notOpen, watchPrograms } from "./tool-calls.ts";
+import { notOpen, watchPrograms } from "./tool-calls.ts";
 import { CONTROL_MASTERS, controlSocketOf, killMasters, withPathsOf } from "./tools-control-socket.ts";
 
 interface Outcome {
@@ -61,7 +59,6 @@ interface Outcome {
 /** The world of the scenarios on the forward. */
 export interface ForwardWorld extends ApiWorld {
   docker: DockerSshd;
-  loginsBefore: number;
   pids: { readonly before: number; readonly after: number; readonly now: () => Promise<number> };
   servers: ReadonlyArray<ApiServer>;
   closings: ReadonlyArray<Closing>;
@@ -98,8 +95,6 @@ Given("`profile` is not in the config file", async (world: ApiWorld) => {
 });
 
 const API_CREDENTIAL = "Api-Credential-42";
-const SENT_FORMS = [API_CREDENTIAL, Buffer.from(`example-client:${API_CREDENTIAL}`).toString("base64"), "Access-Token-1", "Access-Token-2"];
-const PROCESSES = "cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'";
 
 interface ApiCall {
   readonly tool: ApiTool;
@@ -128,7 +123,6 @@ export const expectSentByServer = async (
   api.respond = issueTokens({});
   const now = watchPidsOnHost(world, world.docker);
   world.watch = watchPrograms(world);
-  world.loginsBefore = loginsSeen(world.docker);
   const before = await now();
   await callEach(world, calls);
   world.pids = { before, after: await now(), now };
@@ -159,34 +153,6 @@ Then(
 );
 
 Then("no curl and no other process runs on the Host for the call", expectNoProcessOnHost);
-
-Then("no Credential or Access token ever reaches the Host", async (world: ForwardWorld) => {
-  const { docker, server } = world;
-  const answer = server.api.respond;
-  const whileWaiting: string[] = [];
-  server.api.respond = (req, res) => {
-    whileWaiting.push(docker.exec(PROCESSES));
-    if (req.headers.authorization === "Bearer Access-Token-1") res.statusCode = 401;
-    answer(req, res);
-  };
-  await callEach(world, onBothProfiles(world));
-  await expectLogins(docker, world.loginsBefore, 0);
-  expect(whileWaiting, "four calls, one of them again after a 401 and a token request").toHaveLength(6);
-  const log = docker.log();
-  for (const secret of SENT_FORMS) {
-    for (const processes of whileWaiting) expect(processes).not.toContain(secret);
-    expect(docker.exec(`: '${secret}'; ${PROCESSES}`), "a secret in the arguments of a process").toContain(secret);
-    expect(log).not.toContain(secret);
-  }
-  expect(hostFilesHolding(docker, SENT_FORMS)).toBe("");
-  world.context.onTestFinished(() => {
-    docker.exec("rm -f /var/tmp/sst-search-check");
-  });
-  for (const secret of SENT_FORMS) {
-    docker.exec(`echo 'before ${secret} after' > /var/tmp/sst-search-check`);
-    expect(hostFilesHolding(docker, SENT_FORMS), "a secret in a file").toBe("/var/tmp/sst-search-check\n");
-  }
-});
 
 const optionsWith = async (line: string): Promise<Partial<FixtureOptions>> => ({
   sshConfig: (await localSshd()).hostBlock(HOST, { extra: `  ${line}` }),
