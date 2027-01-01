@@ -63,7 +63,6 @@ interface World extends ConnectWorld {
   connectionsBefore: number;
   unreadable: ReadonlyArray<Refused & { readonly code: string; readonly readable: string; readonly before: number }>;
   unwritable: ReadonlyArray<Refused & { readonly code: string }>;
-  /** The OS's temporary folder of a scenario's own, and the copies of the askpass helper that it has no room for. */
   temporary: string;
   writtenInPart: string[];
   hostKeys: ReadonlyArray<Refused & { readonly state: "unknown" | "changed"; readonly knownHosts: string; readonly held: string }>;

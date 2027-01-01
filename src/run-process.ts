@@ -48,10 +48,6 @@ export interface RunOptions {
   readonly warn: (line: string) => void;
 }
 
-/**
- * Whether the child, whose process group refused a signal with EPERM, has ended, and Node does not know it yet: macOS
- * refuses a signal to that group, but not one to the child itself. It refuses both when the child still runs.
- */
 const endedButRefused = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
@@ -63,7 +59,8 @@ const endedButRefused = (pid: number): boolean => {
 
 /**
  * Signal the child's whole process group (it runs detached, as its leader). A signal that fails because the child has
- * already ended is no failure; any other failure writes one line through `warn`.
+ * already ended is no failure; any other failure writes one line through `warn`. macOS answers EPERM for the group of a
+ * child that ended and that Node has not reaped yet, but not for the child itself.
  */
 const killGroup = ({ pid }: ChildProcess, signal: NodeJS.Signals, warn: (line: string) => void) => {
   if (pid === undefined) return;

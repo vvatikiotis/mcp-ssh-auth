@@ -76,7 +76,6 @@ interface World extends ProgramsWorld {
   withLines: ReadonlyArray<Tried>;
   failures: ReadonlyArray<{ readonly tried: Tried; readonly expected: string }>;
   refusals: ReadonlyArray<Refused>;
-  /** The failed logins without a prompt that is answered; unset in the other scenarios. */
   unprompted?: ReadonlyArray<Tried>;
   counted: ReadonlyArray<{ readonly count: string; readonly known: string; readonly tried: ReadonlyArray<Tried> }>;
   folder: string;

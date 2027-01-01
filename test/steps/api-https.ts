@@ -238,7 +238,6 @@ Then(
 
 const ON_THE_HOST = { tls: 8443, noTls: 8444 } as const;
 
-/** What answers on the Host's port without TLS. It keeps every byte that it gets. */
 const startWithoutTls = async (world: ScenarioWorld) => {
   const got: Buffer[] = [];
   const server = createServer((socket) => {

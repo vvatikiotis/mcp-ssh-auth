@@ -25,20 +25,16 @@ interface World extends ProgramsWorld {
   ended: ReadonlyArray<Stopped>;
 }
 
-/** What kill(2) answers for a signal, or for 0, which only asks: an error code, or nothing when it does as usual. */
 type Answer = (signal: Signal | 0, pid: number, kill: typeof process.kill) => string | undefined;
 
 interface Stopped {
   readonly sent: ReadonlyArray<{ readonly signal: Signal; readonly group: number }>;
-  /** What the MCP server wrote to stderr meanwhile. */
   readonly lines: ReadonlyArray<string>;
 }
 
 const TOO_MUCH = "head -c 104857601 /dev/zero";
 const STILL_RUNS = `${TOO_MUCH}; exec sleep 30`;
-/** The MCP server writes any line on a signal in less than this. */
 const LONG_AFTER_MS = 500;
-/** A program whose signal was refused ends by itself after this. */
 const SOON_MS = 10;
 
 const waitUntilEnded = (pid: number) => {

@@ -12,7 +12,6 @@ import type { DocString } from "./example-hosts.ts";
 
 interface Opened {
   readonly tool: string;
-  /** The line that says the Connection is open, as a Host without API profiles gives it. */
   readonly connected: string;
   readonly lines: ReadonlyArray<string>;
 }
