@@ -97,7 +97,7 @@ Then("the pattern matches the whole normalised, percent-decoded path, without th
 });
 
 Then(/^`\*` matches within one path segment \(never a `\/`\)$/, async (world: ApiWorld) => {
-  await expectBlocked(world, "star", "/users/*/keys", { "/users/42/keys": "/users/42/keys", "/users/a%3Fb/keys": "/users/a%3Fb/keys", "/users//42//keys": "/users/42/keys" });
+  await expectBlocked(world, "star", "/users/*/keys", { "/users/42/keys": "/users/42/keys", "/users/a%E2%80%A8b%3F/keys": "/users/a%E2%80%A8b%3F/keys", "/users//42//keys": "/users/42/keys" });
   await expectBlocked(world, "star", "/files/*.pdf", { "/files/report.pdf": "/files/report.pdf", "/files/a.pdf.pdf": "/files/a.pdf.pdf", "/files/.pdf": "/files/.pdf" });
   const others = ["/users/42/x/keys", "/users/42/keys/x", "/users/keys", "/files/a/report.pdf", "/files/report.pdfx"];
   await expectSentAs(world, "star", Object.fromEntries(others.map((path) => [path, path])));

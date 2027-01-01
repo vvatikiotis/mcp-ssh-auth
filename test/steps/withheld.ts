@@ -15,7 +15,6 @@ interface Tried {
 
 interface World extends ScenarioWorld {
   tried: ReadonlyArray<Tried>;
-  /** Calls whose result holds no Credential or Access token, and that must work. */
   notLeaked: ReadonlyArray<Tried>;
 }
 
