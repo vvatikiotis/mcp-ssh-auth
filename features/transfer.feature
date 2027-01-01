@@ -690,6 +690,20 @@ Feature: Transferring files
     Given a file transfer, in either direction, to or from a remote symlink
     Then it is refused, naming the real path
 
+  @id-transfer-sudo-folder-symlink
+  Scenario: A folder in the remote path of a sudo transfer is a symlink
+    The approval prompt shows the path of the call, and root follows the link to another file.
+
+    Known limit: the check comes before the transfer. Who can change a folder in the path can put a symlink there after the check.
+
+    Given an `ssh_put_sudo` or `ssh_get_sudo` call
+    And a folder in its remote path is a symlink
+    Then the call fails, naming the real path, and no file is written or read at the real path
+    And for `ssh_put_sudo` to example-host-2:/home/example-user/app/app.conf, where `/home/example-user/app` is a symlink to `/etc`, the error is:
+      """
+      ssh_put_sudo to example-host-2:/home/example-user/app/app.conf failed: REFUSED: a folder in the path /home/example-user/app/app.conf is a symlink; the real path is /etc/app.conf. Give the real path.
+      """
+
   @id-transfer-new-file-mode
   Scenario: The mode of a new file
     Given `ssh_put` or `ssh_put_sudo` writes a new file
