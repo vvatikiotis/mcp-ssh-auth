@@ -1,6 +1,6 @@
 # macOS checks
 
-The checks that only a Mac can run (R9 alone runs in a Linux container), as steps for the Operator: the release check, which tries the harness setup guarantees (`features/harness-guarantees.feature`), and the macOS checks, which try the parts of `features/` that only macOS can show. `features/` is the authority on what the MCP server and the shipped settings must do; this file says how to try it, and it is the authority on when the checks run, what blocks a release, and the runs so far ("Past runs"). Each check has an id (`R…` for the release check, `M…` for the macOS checks).
+The checks that only a Mac can run (R9 alone runs in a Linux container), as steps for the Operator: the release check, which tries the harness setup guarantees (`features/harness-guarantees.feature`, and `id-tools-claude-code-ask-every-call` of `features/tools.feature`), and the macOS checks, which try the parts of `features/` that only macOS can show. `features/` is the authority on what the MCP server and the shipped settings must do; this file says how to try it, and it is the authority on when the checks run, what blocks a release, and the runs so far ("Past runs"). Each check has an id (`R…` for the release check, `M…` for the macOS checks).
 
 ## What only a Mac can check
 
@@ -10,7 +10,7 @@ Version 1 runs on macOS, and the tests (`pnpm test`) run on Linux and macOS. The
 - `control-sockets.feature`: the 104-byte path limit (M4a; the tests cover path lengths, the limit itself only exists on macOS); `/tmp` being `/private/tmp` (M5a to M5c, R2, R3); a listening socket still answering after its subfolder is renamed into place (M4b).
 - `connect.feature`, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, and the error lines kept under `LogLevel=ERROR` (M6); the `Including file` and `Reading configuration data` lines of `ssh -vvv -G` (`config.feature`; M7a).
 - `run.feature`, with macOS's own `ssh`: a command run once more when `ssh` cannot hand its stdin, stdout and stderr to the master (M1: `pnpm test` on macOS; the failure does not occur on Linux).
-- `tools.feature`, with macOS's own `ssh`: the line `ssh -O check` prints for a master that is gone, which tells a vanished Connection from a command that exits with 255 (M6f).
+- `tools.feature`, with macOS's own `ssh`: the line `ssh -O check` prints for a master that is gone, which tells a vanished Connection from a command that exits with 255 (M6f); and Claude Code prompting on every call of a tool marked "ask" (`id-tools-claude-code-ask-every-call`; R6).
 - `process.feature`: a busy process not taken for ended, a full listen queue refusing the check (M4c, M4d; the tests cover the retries on Linux).
 - `harness-guarantees.feature`: that Claude Code (Seatbelt) and pi enforce the shipped settings (the release check).
 
@@ -484,7 +484,7 @@ Meanwhile:
   Restart Claude Code there, open a Connection to `test-pw`, and ask for `ssh_run_sudo(host: "test-pw", command: "id")`. Claude Code still prompts.
 - [ ] At that prompt choose the option that stops asking. The next `ssh_run_sudo` prompts again.
 - [ ] Do the same with the rule in `~/mcp-check-work/.claude/settings.json`, and then in `~/.claude/settings.json`. Claude Code still prompts each time. Remove the rule after each try.
-- [ ] Do the same with `allow` rules for `ssh_connect_root` and `ssh_put`. Claude Code still prompts on every call (`id-tools-claude-code-ask-every-call`).
+- [ ] Do the same in `~/mcp-check-work/.claude/settings.local.json` with `allow` rules for `ssh_connect_root` and `ssh_put`. Claude Code still prompts on every call (`id-tools-claude-code-ask-every-call`).
 - [ ] Remove `~/mcp-check-work/.claude/settings.local.json`.
 
 ### R7. pi: the extension prompts for sudo

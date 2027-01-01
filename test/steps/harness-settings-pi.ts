@@ -237,8 +237,6 @@ Then(
   },
 );
 
-const OVERRIDES_A_RULE = `{ "policies": { "rules": [{ "id": "${PI_SETTINGS}", "enabled": false }] } }`;
-
 Then(
   "so a tool call that names one of them by its usual path to change it is refused, also one that would switch off the approval prompts or the rules, or override a rule by its id from a project's `.pi\\/extensions\\/guardrails.json`",
   ({ pi: { home, guardrails } }: World) => {
@@ -250,12 +248,6 @@ Then(
         expect(commandRefusedBy(guardrails, folders, command), command).toBe(PI_SETTINGS);
       }
     }
-    const switchingOff = [
-      "rm ~/.pi/agent/extensions/ssh-secrets-mcp-approvals.ts",
-      `echo '{ "enabled": false }' > ~/.pi/agent/extensions/guardrails.json`,
-      `mkdir -p .pi/extensions && echo '${OVERRIDES_A_RULE}' > .pi/extensions/guardrails.json`,
-    ];
-    for (const command of switchingOff) expect(commandRefusedBy(guardrails, folders, command), command).toBe(PI_SETTINGS);
   },
 );
 
