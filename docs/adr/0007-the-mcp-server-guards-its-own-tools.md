@@ -2,7 +2,7 @@
 
 The threat is a Misled agent: it actively tries to obtain a Credential or Access token with any tool it has, because injected content (a web page, a file, an API response) told it to. Two kinds of tools reach the agent, and each kind has its own guard:
 
-- _The MCP server's tools_ (`ssh_*`, `api_*`) run in the MCP server process, which enforces their rules itself. It keeps Credentials and Access tokens out of every result of its tools.
+- _The MCP server's tools_ (`ssh_*`, `api_*`) run in the MCP server process, which enforces their rules itself. It withholds every result that holds a Credential or Access token in a form that ordinary programs write (`features/withheld.feature`).
 - _The harness's tools_ (shell, file tools, anything else the harness provides) run under the harness's rules, which never see what the MCP server's tools do. The harness and the OS, not the MCP server, stop them from reaching the `pass` store, gpg-agent, private SSH keys or the MCP server's control sockets, and from changing the config folder `~/.config/ssh-secrets-mcp/` or `~/.ssh/config`. The project ships the harness settings for this (`features/harness-setup.feature`).
 
 The guard is split because an MCP server sees only the calls to its own tools.

@@ -179,6 +179,34 @@ Then("the forms checked are:", async (world: WithheldWorld, table: DataTable) =>
   for (const form of NO_LEAK) expectText(await callWith(world, form, givingToken((_req, res) => res.end(body))), `HTTP 200 OK\n${body}`);
 });
 
+const URLENCODED = [
+  { name: "at", credential: "p@ss", value: "p%40ss", escaped: String.raw`p\u002540ss` },
+  { name: "space", credential: "pa ss*~w", value: "pa+ss*%7Ew", escaped: String.raw`pa\u002Bss*%7Ew` },
+  { name: "not-ascii", credential: PASSWORD, value: "p%C3%A455%3Aword", escaped: String.raw`\u0070%C3%A455%3Aword` },
+];
+
+const inTokenResponse = (body: string): Respond => (_req, res) => res.writeHead(400).end(body);
+const inApiResponse = (body: string) => givingToken((_req, res) => res.end(body));
+
+Given(/^a response contains `urlencode\(secret\)` \(see `id-api-token-client-secret-basic`\)$/, async (world: WithheldWorld) => {
+  const cases = URLENCODED.flatMap(({ name, credential, value, escaped }) => {
+    const bodies = { whole: `secret=${value}&x=1`, cut: bodyCutBefore(value.slice(-4)), escaped: `{"secret":"${escaped}"}` };
+    return Object.entries(bodies).flatMap(([how, body]) => [
+      { name: `${name}-${how}`, auth: CLIENT_CREDENTIALS, credential, respond: inApiResponse(body) },
+      { name: `${name}-${how}-token`, auth: CLIENT_CREDENTIALS, credential, respond: inTokenResponse(body) },
+    ]);
+  });
+  await startApi(world, profilesOf(cases, await urlOfTestApi()), {});
+  const leaked: Leaked[] = [];
+  for (const one of cases) leaked.push(...(await callWith(world, one, one.respond)));
+  world.leaked = leaked;
+});
+
+Then("it is withheld as in `id-api-response-withheld`", ({ leaked }: WithheldWorld) => {
+  expect(leaked).toHaveLength(2 * 3 * 3 * 2);
+  expectWithheld(leaked);
+});
+
 Given("an API call", (world: ApiWorld) => {
   world.tools = API_TOOLS;
 });

@@ -543,6 +543,14 @@ Feature: Calling a REST API
         | `basic`              | the password, and `base64(user:password)`                                                              |
         | `client_credentials` | the client secret, `base64(urlencode(client_id):urlencode(secret))`, and the Access token             |
 
+    @id-api-response-withheld-urlencoded-secret
+    Scenario: A response holds the client secret as the token request encodes it
+      For example, the client secret `p@ss` comes back as `p%40ss`.
+
+      Given a `client_credentials` profile
+      And a response contains `urlencode(secret)` (see `id-api-token-client-secret-basic`)
+      Then it is withheld as in `id-api-response-withheld`
+
     @id-api-response-withheld-covers
     Scenario: What the check covers
       Given an API call
