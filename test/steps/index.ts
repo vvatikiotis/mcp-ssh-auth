@@ -50,6 +50,7 @@ import "./transfer-files.ts";
 import "./transfer-get.ts";
 import "./transfer-later-uploads.ts";
 import "./transfer-limits.ts";
+import "./transfer-linked-folders.ts";
 import "./transfer-paths.ts";
 import "./transfer-read.ts";
 import "./transfer-record.ts";

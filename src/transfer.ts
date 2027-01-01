@@ -200,6 +200,29 @@ const CLOSED_FOLDER = `closed_folder() {
 real_path() { readlink -f -- "$1" || { closed_folder "$1/."; real=$p/$rest; printf '%s\\n' "\${real%/.}"; }; }
 `;
 
+/**
+ * Shell functions of `putScript` and `getScript` through sudo, after `CLOSED_FOLDER`. `has_link <path>`: true if a part of
+ * the absolute `<path>` that a `/` follows is a symlink. `linked_folder <path>`: true if a folder on the way to `<path>`
+ * is one; `$real` is then the end of a sentence on it, with the real path of `<path>` or that it cannot be found.
+ */
+const LINKED_FOLDER = `has_link() {
+  part=$1
+  while part=\${part%/*}; [ -n "$part" ]; do [ ! -L "$part" ] || return 0; done
+  return 1
+}
+linked_folder() {
+  has_link "$1" || return 1
+  real=$(real_path "$1" 2>/dev/null)
+  case $real in
+    /*) if has_link "$real/"; then real=", and its real path cannot be found"; else real="; the real path is $real"; fi;;
+    *) real=", and its real path cannot be found";;
+  esac
+}
+`;
+
+/** What `ssh_put_sudo` and `ssh_get_sudo` say after `linked_folder <path>` was true: a part of a shell word in double quotes. */
+const linkedFolder = (path: string) => `REFUSED: a folder in the path ${path} is a symlink$real. Give the real path.`;
+
 /** What `ssh_put` and `ssh_get` say, as the Login user, after `closed_folder <path>` was true: a part of a shell word in double quotes. */
 const closedFolder = (path: string) => `The Login user $(id -un) cannot open the folder $p, so it is not known if ${path} exists.`;
 
@@ -309,7 +332,8 @@ stats() {
 }
 describe() { set -f; set -- $1; set +f; printf 'owner %s, group %s, mode %04d' "$1" "$2" "$3"; }
 ${CLOSED_FOLDER}if [ -L "$t" ]; then fail "REFUSED: $t is a symlink to $(real_path "$t"). Give the real path."; fi
-if [ -d "$t" ]; then fail "$t is a directory. ${TAR_HINT}."; fi
+${o.sudo ? `${LINKED_FOLDER}if linked_folder "$t"; then fail "${linkedFolder("$t")}"; fi
+` : ""}if [ -d "$t" ]; then fail "$t is a directory. ${TAR_HINT}."; fi
 ${o.sudo ? "" : `${CAN_KEEP_MODE}if closed_folder "$t"; then fail "${closedFolder("$t")} ssh_put_sudo writes through sudo."; fi
 `}d=$(dirname -- "$t")
 [ -d "$d" ] || fail "The remote folder $d does not exist; ${o.tool} does not create folders. Create it first (mkdir -p, with ssh_run or ssh_run_sudo)."
@@ -448,8 +472,9 @@ rm -rf -- "$w"
 
 /** The `ssh_get` and `ssh_get_sudo` script: prints the file on stdout, or a reason on stderr. */
 const getScript = (tool: string, path: string, sudo: boolean) => `f=${shQuote(path)}
-${CLOSED_FOLDER}if [ -L "$f" ]; then echo "REFUSED: $f is a symlink to $(real_path "$f"). Give the real path." >&2; exit 2
-elif [ -d "$f" ]; then echo "$f is a directory. ${TAR_HINT}, then ssh_get the archive." >&2; exit 2
+${CLOSED_FOLDER}${sudo ? LINKED_FOLDER : ""}if [ -L "$f" ]; then echo "REFUSED: $f is a symlink to $(real_path "$f"). Give the real path." >&2; exit 2
+${sudo ? `elif linked_folder "$f"; then printf '%s\\n' "${linkedFolder("$f")}" >&2; exit 2
+` : ""}elif [ -d "$f" ]; then echo "$f is a directory. ${TAR_HINT}, then ssh_get the archive." >&2; exit 2
 ${sudo ? "" : `elif [ ! -e "$f" ] && closed_folder "$f"; then echo "${closedFolder("$f")} ssh_get_sudo reads through sudo." >&2; exit 2
 `}elif [ ! -e "$f" ]; then echo "$f does not exist." >&2; exit 2
 elif [ ! -f "$f" ]; then echo "REFUSED: $f is not a regular file (a FIFO, device or socket)." >&2; exit 2

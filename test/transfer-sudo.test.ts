@@ -124,6 +124,70 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     });
   });
 
+  describe("a remote path with a folder that is a symlink", () => {
+    /** Upload the local file `up` to `path`, or download `path` to the local file `down`. */
+    const call = async (f: Fixture, tool: string, path: string) => {
+      await writeFile(join(f.workDir, "up"), "new\n");
+      const args = tool.startsWith("ssh_put") ? { local_path: "up" } : { local_path: "down", overwrite: true };
+      return f.callTool(tool, { host: "example-host-5", remote_path: path, ...args });
+    };
+    const WITHOUT_F = "#!/bin/sh\n[ \"$1\" != -f ] || { echo 'readlink: illegal option -- f' >&2; exit 1; }\nexec /usr/bin/readlink.real \"$@\"\n";
+    afterEach(() => {
+      sshd.exec("[ ! -e /usr/bin/readlink.real ] || mv /usr/bin/readlink.real /usr/bin/readlink");
+    });
+
+    test.each(["ssh_put_sudo", "ssh_get_sudo"])("%s refuses it also when the real path cannot be found", async (tool) => {
+      const { f } = await connected();
+      sshd.exec(`cd ${remote} && mkdir real && echo old > real/file && ln -s real linked && ln -s loop loop && ln -s / to-root`);
+      const refusal = (path: string, why: string) => ` failed: REFUSED: a folder in the path ${path} is a symlink${why}. Give the real path.`;
+      const unknown = ", and its real path cannot be found";
+      for (const path of [`${remote}/loop/file`, `${remote}/loop/`]) expect(textOf(await call(f, tool, path))).toContain(refusal(path, unknown));
+
+      sshd.exec("mv /usr/bin/readlink /usr/bin/readlink.real");
+      for (const path of [`${remote}/linked/file`, `${remote}/linked/`]) expect(textOf(await call(f, tool, path))).toContain(refusal(path, unknown));
+
+      sshd.exec(`printf %s ${shQuote(WITHOUT_F)} > /usr/bin/readlink && chmod 0755 /usr/bin/readlink`);
+      for (const [path, real] of [
+        [`${remote}/linked/file`, `${remote}/real/file`],
+        [`${remote}/to-root${remote}/linked/file`, `${remote}/real/file`],
+      ] as const) {
+        expect(textOf(await call(f, tool, path))).toContain(refusal(path, `; the real path is ${real}`));
+      }
+
+      expect(sshd.exec(`cat ${remote}/real/file`)).toBe("old\n");
+      expect(existsSync(join(f.workDir, "down"))).toBe(false);
+    });
+
+    test("a file that is itself a symlink, behind such a folder, gets the error on the file", async () => {
+      const { f } = await connected();
+      sshd.exec(`cd ${remote} && mkdir real && echo old > real/file && ln -s file real/link && ln -s real linked`);
+      for (const tool of ["ssh_put_sudo", "ssh_get_sudo"]) {
+        const path = `${remote}/linked/link`;
+        expect(textOf(await call(f, tool, path))).toContain(` failed: REFUSED: ${path} is a symlink to ${remote}/real/file. Give the real path.`);
+      }
+      expect(sshd.exec(`cat ${remote}/real/file`)).toBe("old\n");
+    });
+
+    test("a path with no symlink is used as it is, with double slashes, `.` parts and odd names in it", async () => {
+      const { f } = await connected();
+      const folder = `${remote}/-n "b" 'c' * \\n`;
+      sshd.exec(`mkdir -- ${shQuote(folder)}`);
+      const path = `/${folder.replace("/srv/", "/srv//./")}/./file`;
+      expect(textOf(await call(f, "ssh_put_sudo", path))).toMatch(/^Uploaded /);
+      expect(sshd.exec(`cat -- ${shQuote(`${folder}/file`)}`)).toBe("new\n");
+      expect(textOf(await call(f, "ssh_get_sudo", path))).toMatch(/^Downloaded /);
+      expect(await readFile(join(f.workDir, "down"), "utf8")).toBe("new\n");
+    });
+
+    test("ssh_put and ssh_get follow it", async () => {
+      const { f } = await connected();
+      sshd.exec(`chown pwuser ${remote} && mkdir ${remote}/real && chown pwuser ${remote}/real && ln -s real ${remote}/linked`);
+      expect(textOf(await call(f, "ssh_put", `${remote}/linked/file`))).toMatch(/^Uploaded /);
+      expect(sshd.exec(`cat ${remote}/real/file`)).toBe("new\n");
+      expect(textOf(await call(f, "ssh_get", `${remote}/linked/file`))).toMatch(/^Downloaded /);
+    });
+  });
+
   describe("ssh_put_sudo", () => {
     test("an owner that does not exist on the Host fails and removes the new file", async () => {
       const { f } = await connected();
