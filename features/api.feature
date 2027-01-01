@@ -464,11 +464,22 @@ Feature: Calling a REST API
 
     @id-api-deny-paths-globs
     Scenario: `deny_paths` entries are globs
+      `deny_paths` is a second guard: a web server may read a path in a way that the MCP server does not know. The first guard is a Credential with few rights in the API.
       For example, with `deny_paths: ["/admin/realms/*/clients/*/client-secret"]`, `"/Admin/realms/master/clients/abc/client-secret/?x=1"` is refused, and `"/admin/realms/master/clients/abc"` is allowed.
 
       Given a `deny_paths` entry
       Then it is a glob, not a regular expression: only `*` and `**` are special
       And the pattern matches the whole normalised, percent-decoded path, without the query string
+
+    @id-api-deny-paths-other-spellings
+    Scenario: A path that web servers can read as another path
+      Web servers disagree on what these mean, as in `id-api-path-encoded-slash`, so one could get past `deny_paths`. An API that needs such a path cannot be called there.
+      For example, with `deny_paths: ["/secrets/**"]`, `"/secrets;v=1/x"`, `"/public/..;/secrets/x"`, `"/%2573ecrets/x"`, `"/secrets%20/x"`, `"/secrets./x"` and `"/secrets%00/x"` are refused.
+
+      Given an API profile whose `deny_paths` is not empty
+      And `path`, without its query string, holds a `;` (also as `%3B`), an encoded `%` (`%25`), an encoded control character, or a segment that ends with a space or a dot (also encoded), in any letter case
+      Then the call fails without sending anything, naming what the path holds
+      And with `deny_paths: []`, or in the query string, they are allowed
 
     @id-api-deny-paths-star
     Scenario: `*` in a `deny_paths` entry
