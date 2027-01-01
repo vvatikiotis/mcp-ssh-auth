@@ -565,7 +565,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         entry === undefined
           ? undefined
           : yield* Effect.acquireRelease(
-              writeAskpassCopy(options.askpass).pipe(
+              writeAskpassCopy(options.askpass, options.warn).pipe(
                 Effect.mapError(
                   (e) =>
                     new ToolError({

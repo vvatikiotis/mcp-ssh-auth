@@ -97,7 +97,7 @@ describe("reading the entry", () => {
 test("a login's copy of the helper is in a new folder of the OS's temporary folder, and only its owner can enter or run it", async () => {
   vi.stubEnv("TMPDIR", dir);
   const copy = await Effect.runPromise(
-    Effect.flatMap(readAskpass, writeAskpassCopy).pipe(Effect.provide(NodeFileSystem.layer)),
+    Effect.flatMap(readAskpass, (bytes) => writeAskpassCopy(bytes, () => {})).pipe(Effect.provide(NodeFileSystem.layer)),
   ).finally(() => vi.unstubAllEnvs());
   expect(copy.dir.startsWith(join(dir, "ssh-secrets-mcp-askpass-"))).toBe(true);
   expect(copy.file).toBe(join(copy.dir, "askpass.sh"));

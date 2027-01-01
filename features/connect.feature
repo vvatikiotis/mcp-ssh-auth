@@ -118,6 +118,13 @@ Feature: Connecting
       Could not write the askpass helper to a temporary folder: ENOSPC. Nothing was opened.
       """
 
+  @id-connect-askpass-folder-removed
+  Scenario: The askpass helper cannot be written into its new folder
+    Given the MCP server made the temporary folder of the askpass helper
+    When the helper cannot be written into it
+    Then the MCP server removes that folder
+    And `ssh_connect` fails as in `id-connect-askpass-unwritable`
+
   @id-connect-password-prompt
   Scenario: The prompts that the password is answered for
     For example, `example-user@example-host-2's password:`, `(example-user@example-host-2) Password: ` and `example-user@example-host-2's PASSWORD:` are answered, and `Password: ` too without a proxy; `(other-user@example-host-2) Password:` and `Enter passphrase for key '/Users/example-user/.ssh/id_ed25519':` are not.
