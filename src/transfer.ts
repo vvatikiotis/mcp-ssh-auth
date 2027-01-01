@@ -1185,7 +1185,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       if (password !== undefined && holdsPassword(result, password)) {
         return yield* connections.withhold(host, "sudo");
       }
-      if (password !== undefined && (result.stdout?.includes(Redacted.value(password)) ?? false)) {
+      if (password !== undefined && mustWithhold(result.stdout?.toString("utf8") ?? "", password, false)) {
         return yield* new ToolError({
           message: `Output withheld: ${where} contains the sudo password used in this call. The local file was not changed; the Connection to '${host}' stays open.`,
           cause: undefined,

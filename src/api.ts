@@ -60,9 +60,11 @@ const basicForm = (user: string, password: Redacted.Redacted<string>) =>
 /** `application/x-www-form-urlencoded` encoding of one value, as RFC 6749 section 2.3.1 asks for the client id and the client secret. */
 const formEncode = (value: string) => new URLSearchParams({ v: value }).toString().slice(2);
 
+const formEncoded = (clientSecret: Redacted.Redacted<string>) => Redacted.make(formEncode(Redacted.value(clientSecret)));
+
 /** `client_secret_basic`: `base64(urlencode(client_id):urlencode(client secret))`. */
 const clientSecretBasic = (clientId: string, clientSecret: Redacted.Redacted<string>) =>
-  basicForm(formEncode(clientId), Redacted.make(formEncode(Redacted.value(clientSecret))));
+  basicForm(formEncode(clientId), formEncoded(clientSecret));
 
 /** The Authorization of a profile whose Credential is sent as it is (every type but `client_credentials`). */
 const authorize = (auth: Exclude<ApiAuth, { type: "client_credentials" }>, credential: Redacted.Redacted<string>): Authorization => {
@@ -349,7 +351,7 @@ export const makeApi = (options: ApiOptions): Api => {
     request: SendRequest,
   ) =>
     Effect.gen(function* () {
-      forms.push(credential, clientSecretBasic(auth.clientId, credential));
+      forms.push(credential, formEncoded(credential), clientSecretBasic(auth.clientId, credential));
       const held = tokens.get(profile.name);
       const now = yield* Clock.currentTimeMillis;
       const valid = held !== undefined && (held.expiresAt === undefined || now < held.expiresAt) ? held : undefined;

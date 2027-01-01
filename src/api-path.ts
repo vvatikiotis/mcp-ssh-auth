@@ -29,14 +29,25 @@ const matchSegments = (pattern: ReadonlyArray<string>, path: ReadonlyArray<strin
 const percentDecode = (text: string) =>
   text.replace(/(%[0-9a-f]{2})+/gi, (run) => Buffer.from(run.replaceAll("%", ""), "hex").toString("utf8"));
 
+const pathPartOf = (path: string) => path.split(/[?#]/u, 1)[0] ?? "";
+
+const otherSpelling = (path: string): string | undefined => {
+  const pathPart = pathPartOf(path);
+  const decoded = percentDecode(pathPart);
+  if (decoded.includes(";")) return "';' (also as %3B)";
+  if (pathPart.includes("%25") || /%[0-9a-f]{2}/iu.test(decoded)) return "an encoded '%' (%25)";
+  if (/\p{Cc}/u.test(decoded)) return "an encoded control character";
+  const isOddEnd = (segment: string) => /[ .]$/u.test(segment) && segment !== "." && segment !== "..";
+  return decoded.split(/[/\\]/u).some(isOddEnd) ? "a segment that ends with a space or a dot" : undefined;
+};
+
 /**
  * Does the path part of `path` climb above its root `/` with `..`? Read as the URL parser reads it (`\` is `/`, and
  * `%2e` in any letter case is `.`), with repeated `/` merged, as the web server sees it.
  */
 const climbsAboveRoot = (path: string) => {
-  const [pathPart = ""] = path.split(/[?#]/u, 1);
   let depth = 0;
-  for (const segment of pathPart.split(/[/\\]+/u)) {
+  for (const segment of pathPartOf(path).split(/[/\\]+/u)) {
     const dots = segment.toLowerCase().replaceAll("%2e", ".");
     if (dots === "..") depth -= 1;
     else if (dots !== "." && dots !== "") depth += 1;
@@ -63,6 +74,10 @@ export const checkPath = (
     return refuse("path must not contain an encoded '/' (%2F) or '\\' (%5C); web servers disagree on what these mean.");
   }
   if (climbsAboveRoot(path)) return refuse(climbReason(baseUrl, baseUrlAsWritten, path));
+  const held = denyPaths.length === 0 ? undefined : otherSpelling(path);
+  if (held !== undefined) {
+    return refuse(`path must not contain ${held} when the API profile has deny_paths entries; web servers disagree on what it means.`);
+  }
   // Each `\` becomes `/` and repeated `/` are merged, as many web servers do, before the URL parser resolves the `.` and
   // `..` segments, plain or percent-encoded: so what is matched is what the server sees.
   const merged = path.replace(/^[^?#]+/u, (pathPart) => pathPart.replace(/[/\\]+/gu, "/"));
