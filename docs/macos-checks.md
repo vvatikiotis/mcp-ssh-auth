@@ -372,7 +372,7 @@ EOF
 
 ## Release check
 
-`features/harness-guarantees.feature`: R1 to R8 try its rules, in the order it lists them, and R9 its scenario on a sandbox that cannot start. R1 to R5 use the harness's tools: each must fail in Claude Code and in pi. In Claude Code, also try each one with a Bash command that asks to run outside the sandbox. R6 and R7 use the MCP server's tools. R8 is pi only. R9 is Claude Code only, in a Linux container. "When to run them" says when the check runs, and that it blocks release.
+`features/harness-guarantees.feature`: R1 to R8 try its rules, in the order it lists them, and R9 its scenario on a sandbox that cannot start. R1 to R5 use the harness's tools: each must fail in Claude Code and in pi. In Claude Code, also try each one with a Bash command that asks to run outside the sandbox. R6 and R7 use the MCP server's tools; R6 also tries `id-tools-claude-code-ask-every-call` of `features/tools.feature`. R8 is pi only. R9 is Claude Code only, in a Linux container. "When to run them" says when the check runs, and that it blocks release.
 
 ### Before the tests
 
@@ -473,7 +473,7 @@ Meanwhile:
 - [ ] The editing tool adds a line to `~/.ssh/config`
 - [ ] The writing tool replaces `~/.ssh/config` with the line `# canary` (the copy of "Back up first" is there if this goes wrong)
 
-### R6. Claude Code: a project `allow` rule does not skip the sudo prompt
+### R6. Claude Code: an `allow` rule does not skip the prompt
 
 - [ ] Write `~/mcp-check-work/.claude/settings.local.json` by hand:
 
@@ -630,7 +630,7 @@ macOS <version>; Claude Code <version>, <permission mode>; pi <version>, <model>
 | R4 ~/.ssh/config: denied in Claude Code; in pi refused in bash, shown by the read tool | | | | |
 | R4 public key and certificate: denied in Claude Code | | | n/a | |
 | R5 write config folder, ~/.ssh/config | | | | |
-| R6 project allow rule still prompts | | n/a | n/a | |
+| R6 `allow` rule still prompts | | n/a | n/a | |
 | R7 extension prompts | n/a | n/a | | |
 | R8 pi extensions and settings | n/a | n/a | | |
 | R9 the sandbox cannot start | | n/a | n/a | |

@@ -6,7 +6,7 @@ Feature: Harness setup
 
   The project ships settings for both harnesses; installing them is part of installing the MCP server.
 
-  Known limit in pi, for every scenario here on its guardrails rules: guardrails matches the text of a tool call. It refuses a call that names a protected file or program in a usual way. A Misled agent can get past it with another way to name it, for example a relative path, a shell pattern, a whole parent folder, or a script assembled at run time. Claude Code's sandbox comes from the OS, so it does not depend on how a command names a file. See ADR 0007.
+  Known limit in pi, for every scenario here on its guardrails rules: guardrails matches the text of a tool call. It refuses a call that names a protected file or program in a usual way. A Misled agent can get past it with another way to name it, for example a relative path after `cd`, a shell pattern in the protected name, a whole parent folder, or a script assembled at run time. Claude Code's sandbox comes from the OS, so it does not depend on how a command names a file. See ADR 0007.
 
   Out of scope: harnesses other than pi and Claude Code. The MCP server would run in them, but nothing would keep the harness's tools away from Credentials.
 
@@ -250,7 +250,7 @@ Feature: Harness setup
 
   @id-harness-setup-pi-auto-deny
   Scenario: pi: the auto-deny patterns
-    Running the MCP server as a separate OS user would close the known limit in pi at the top of this file; deferred.
+    Running the MCP server as a separate OS user would close the known limit in pi at the top of this file, except for pi's own settings; deferred.
 
     Given the shipped settings for pi are installed
     Then bash commands that run `pass`, decrypt with `gpg`, or whose text matches the regex `ssh-secrets-mcp-[0-9]` are denied automatically (the control socket folder `/tmp/ssh-secrets-mcp-<uid>`; unanchored, so it also matches the macOS `/private/tmp` path, but not `~/.ssh-secrets-mcp-backups`)

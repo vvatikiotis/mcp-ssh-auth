@@ -4,7 +4,7 @@ The shipped pi setup (`features/harness-setup.feature` and `features/tools.featu
 
 ## Before you install: what the rules cannot stop
 
-pi has no sandbox from the OS. guardrails matches the text of a tool call, and refuses a call that names a protected file or program in a usual way. A Misled agent can get past it with another way to name it, for example a relative path, a shell pattern, a whole parent folder, or a script assembled at run time. It can then read private SSH keys, ask gpg-agent to decrypt, or change the config folder, `~/.ssh/config` or pi's own settings (the known gap in pi in ADR 0007). More text rules would not close this. Claude Code runs Bash in a sandbox from the OS: use it when this risk is too high.
+pi has no sandbox from the OS. guardrails matches the text of a tool call, and refuses a call that names a protected file or program in a usual way. A Misled agent can get past it with another way to name it, for example a relative path after `cd`, a shell pattern in the protected name, a whole parent folder, or a script assembled at run time. It can then read private SSH keys, ask gpg-agent to decrypt, or change the config folder, `~/.ssh/config` or pi's own settings (the known gap in pi in ADR 0007). More text rules would not close this. Claude Code runs Bash in a sandbox from the OS: use it when this risk is too high.
 
 ## What it sets
 

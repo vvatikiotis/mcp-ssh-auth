@@ -237,7 +237,6 @@ Then(
   },
 );
 
-/** A change to `.pi/extensions/guardrails.json` in a project, which overrides the rule with this id. */
 const OVERRIDES_A_RULE = `{ "policies": { "rules": [{ "id": "${PI_SETTINGS}", "enabled": false }] } }`;
 
 Then(
