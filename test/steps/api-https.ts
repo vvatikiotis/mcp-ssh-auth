@@ -14,6 +14,7 @@
  * changed. That process also runs with `NODE_TLS_REJECT_UNAUTHORIZED=0`, which turns off Node's own verification.
  */
 import { get } from "node:https";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { Given, Then } from "quickpickle";
@@ -25,6 +26,7 @@ import {
   EXPIRED,
   FOR_LOCALHOST,
   type HttpsApi,
+  listenOnLoopback,
   type ServerCertificate,
   startHttpsApi,
   startTestCa,
@@ -36,7 +38,9 @@ import {
   BEARER,
   CLIENT_CREDENTIALS,
   GOOD_PROFILE,
+  issueTokens,
   nameApiOnHost,
+  OK,
   onExampleHost2,
   openOnHost,
   startApi,
@@ -45,7 +49,7 @@ import {
 import { API_TOOLS, apiArguments, badAuth, badField, callApi, callsOn, configFolderOf, EXAMPLE_HOST_4, EXAMPLE_PROFILE, expectBadProfiles, profileText, UNKNOWN_FIELD, writeConfig } from "./config.ts";
 import { HOST } from "./connect-hosts.ts";
 import { accountOf, startProcess } from "./control-sockets.ts";
-import { type DocString, expectText, onlyOne, temporaryFolder, type Tried } from "./example-hosts.ts";
+import { CREDENTIAL, type DocString, expectText, onlyOne, programsOf, temporaryFolder, type Tried } from "./example-hosts.ts";
 import { localSshd, type ScenarioWorld, testApi, testCa } from "./servers.ts";
 
 interface Unverified {
@@ -232,6 +236,78 @@ Then(
   },
 );
 
+const ON_THE_HOST = { tls: 8443, noTls: 8444 } as const;
+
+const startWithoutTls = async (world: ScenarioWorld) => {
+  const got: Buffer[] = [];
+  const server = createServer((socket) => {
+    socket.on("error", () => undefined);
+    socket.on("data", (chunk: Buffer) => {
+      got.push(chunk);
+      socket.end("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    });
+  });
+  world.context.onTestFinished(() => {
+    server.close();
+  });
+  return { port: await listenOnLoopback(server), got: () => Buffer.concat(got).toString("latin1") };
+};
+
+Then(
+  "with an `https` `base_url`, no Credential or Access token is sent to a program on the Host that does not hold a valid certificate for the host name in `base_url`",
+  async (world: ApiWorld) => {
+    const [ca, other] = [await testCa(), await anotherCa(world)];
+    const valid = await ca.serverCertificate(FOR_LOCALHOST);
+    const notValid = {
+      "signed by another CA": await other.serverCertificate(FOR_LOCALHOST),
+      "signed by itself": await other.selfSigned(),
+      "for another name": await ca.serverCertificate({ ...FOR_LOCALHOST, names: `DNS:${API_NAME}` }),
+      expired: await ca.serverCertificate({ ...FOR_LOCALHOST, dates: EXPIRED }),
+    };
+    const program = await startHttps(world, valid);
+    const withoutTls = await startWithoutTls(world);
+    await (await programsOf(world)).answer(`${CREDENTIAL}\n`, 0);
+    const auths = { credential: BEARER, token: CLIENT_CREDENTIALS };
+    const profiles = Object.entries(ON_THE_HOST).flatMap(([name, port]) =>
+      Object.entries(auths).map(([kind, auth]) => onExampleHost2(`${name}-${kind}`, `https://localhost:${port}`, { auth, ca_file: "ca.pem" })),
+    );
+    const docker = await startOnDocker(world, profiles.join(""), withFiles({ "ca.pem": ca.pem }));
+    await openOnHost(world, docker, [
+      { onHost: ON_THE_HOST.tls, api: program.port },
+      { onHost: ON_THE_HOST.noTls, api: withoutTls.port },
+    ]);
+    const { f } = world.server;
+    const expectNothingSentTo = async (name: string, profile: string) => {
+      const before = program.seen.length;
+      for (const tool of world.tools) expect((await callApi(f, tool, profile)).result.isError, `${tool} on ${profile}, ${name}`).toBe(true);
+      expect(program.seen.slice(before), `${profile}, ${name}`).toEqual([]);
+    };
+    const expectNothingSentToAny = async () => {
+      for (const kind of Object.keys(auths)) {
+        for (const [name, certificate] of Object.entries(notValid)) {
+          program.show(certificate);
+          await expectNothingSentTo(name, `tls-${kind}`);
+        }
+        await expectNothingSentTo("without TLS", `noTls-${kind}`);
+      }
+      program.show(valid);
+    };
+
+    await expectNothingSentToAny();
+    program.respond = issueTokens({});
+    for (const kind of Object.keys(auths)) expectText(await callsOn(f, `tls-${kind}`), OK);
+    expect(program.seen.map(({ headers }) => headers.authorization)).toEqual([
+      `Bearer ${CREDENTIAL}`,
+      `Bearer ${CREDENTIAL}`,
+      `Basic ${Buffer.from(`example-client:${CREDENTIAL}`).toString("base64")}`,
+      "Bearer Access-Token-1",
+      "Bearer Access-Token-1",
+    ]);
+    await expectNothingSentToAny();
+    expect(withoutTls.got(), "the start of TLS, and no HTTP request").not.toMatch(/HTTP\/|Authorization|Bearer|Basic/i);
+    expect(withoutTls.got()).not.toBe("");
+  },
+);
 
 Then("there is no option to turn verification off", async (world: HttpsWorld) => {
   const off = { verify: "false", tls_verify: "false", insecure: "true", rejectUnauthorized: "false", reject_unauthorized: "false", skip_verify: "true" };

@@ -230,6 +230,15 @@ Feature: Process and lifetime
       ssh-secrets-mcp: could not close the master of /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56: the local ssh client did not start: spawn /usr/bin/ssh EAGAIN
       """
 
+  @id-process-signal-program-ended
+  Scenario: A program that the MCP server stops has already ended
+    On macOS the signal then fails with `EPERM`, for example when a download passes the size limit.
+
+    Given the MCP server sends a signal to stop a local program that it started
+    When the signal fails because that program has already ended
+    Then the MCP server writes nothing to stderr
+    And for any other failure it writes one line to stderr naming the signal, the process group and the error code
+
   @id-process-no-secret-on-disk
   Scenario: No Credential or Access token on disk
     Given the MCP server runs

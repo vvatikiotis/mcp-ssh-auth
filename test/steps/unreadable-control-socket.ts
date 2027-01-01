@@ -87,7 +87,7 @@ const startWithSockets = async (world: SocketWorld) => {
   world.failing = { check: () => undefined };
   world.breaks = await breaksPaths(world);
   const { server } = await startWithOwnPrograms(world, {
-    moreProfiles: (port) => profileFor("on-host", HOST, port) + profileFor("on-key-only", KEY_ONLY, port) + profileFor("new-forward", API_HOST, port),
+    moreProfiles: (port) => profileFor("on-host", HOST, port) + profileFor("on-key-only", KEY_ONLY, port).replace("http:", "https:") + profileFor("new-forward", API_HOST, port),
     fileSystem: failingFileSystem((method, path) => (method === "access" ? world.failing.check(path) : undefined)),
   });
   world.server = server;

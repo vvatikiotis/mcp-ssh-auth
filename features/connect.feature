@@ -118,6 +118,13 @@ Feature: Connecting
       Could not write the askpass helper to a temporary folder: ENOSPC. Nothing was opened.
       """
 
+  @id-connect-askpass-folder-removed
+  Scenario: The askpass helper cannot be written into its new folder
+    Given the MCP server made the temporary folder of the askpass helper
+    When the helper cannot be written into it
+    Then the MCP server removes that folder
+    And `ssh_connect` fails as in `id-connect-askpass-unwritable`
+
   @id-connect-password-prompt
   Scenario: The prompts that the password is answered for
     For example, `example-user@example-host-2's password:`, `(example-user@example-host-2) Password: ` and `example-user@example-host-2's PASSWORD:` are answered, and `Password: ` too without a proxy; `(other-user@example-host-2) Password:` and `Enter passphrase for key '/Users/example-user/.ssh/id_ed25519':` are not.
@@ -163,6 +170,19 @@ Feature: Connecting
       Login to 'example-host-2' as 'example-user' succeeded, but the control socket /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78/ctl-Ij90Kl12Mn34Op56 of the new Connection cannot be checked: EACCES. Not connected: the MCP server sent the new master ssh -O exit. The Operator checks the control socket folder and the MCP server's subfolder with 'ls -ld /tmp/ssh-secrets-mcp-501 /tmp/ssh-secrets-mcp-501/Ab12Cd34Ef56Gh78' (Operator-Guide.md, "A control socket cannot be checked").
       """
     And it ends with the sentence on what the Operator checks (see `id-unreadable-operator-check-sentence`)
+
+  @id-connect-http-profile-warning
+  Scenario: The Host has an API profile that uses `http`
+    With `http` the MCP server cannot check which program answers at the `base_url` (see `id-api-request-from-mcp-server`). The warning comes with the Connection, before any Credential of the profile is sent.
+
+    Given a usable API profile of the Host has an `http` `base_url`
+    When `ssh_connect` opens a Connection to the Host
+    Then its result ends with a warning for the Operator, one line for each such profile, in the order of the config file
+    And an `https` profile, a bad profile and a profile of another Host get no warning
+    And for the API profile `example-host-2-app` at `http://localhost:8080` the line is:
+      """
+      Warning for the Operator: API profile 'example-host-2-app' uses http (http://localhost:8080). The MCP server cannot check which program answers there, so its Credential is less safe than with https. See Operator-Guide.md, "API profiles that use http".
+      """
 
   @id-connect-already-open
   Scenario: A Connection to the Host is already open
@@ -215,6 +235,18 @@ Feature: Connecting
     And for example-host-2 as example-user, when ssh printed no line, the error is:
       """
       Login to 'example-host-2' as 'example-user' failed: the local ssh client was stopped by a signal.
+      """
+
+  @id-connect-no-answered-prompt
+  Scenario: The keys are refused, and ssh showed no password prompt that is answered
+    `HostKeyAlias` in the Host's own block makes ssh write the alias in its password prompt, and such a prompt is not answered (see `id-connect-password-prompt`).
+
+    Given a Host that is not key-only and has its `pass` entry
+    When the login fails because the Host refused the keys, and ssh showed no password prompt that the password is answered for
+    Then for example-host-2 as example-user, the error is:
+      """
+      Login to 'example-host-2' as 'example-user' failed: example-user@192.0.2.10: Permission denied (publickey,password).
+      The keys were refused, and ssh showed no password prompt that the MCP server answers. If the Host's own block sets HostKeyAlias, the Operator removes it: ssh then names the alias in the prompt, not the Host's address.
       """
 
   @id-connect-key-refused
@@ -327,7 +359,7 @@ Feature: Connecting
 
   @id-connect-cap-runs-out
   Scenario: The cap of the call runs out during the login
-    When ssh printed lines, they follow the error, by the rules of `id-connect-known-errors` and `id-connect-other-lines`.
+    If ssh printed lines, they follow the error, by the rules of `id-connect-known-errors` and `id-connect-other-lines`.
 
     Given an `ssh_connect` call that started the login
     And the 11 s cap of `id-connect-timeouts` runs out first (for example a slow `Match exec`)
@@ -350,7 +382,7 @@ Feature: Connecting
   @id-connect-cap-before-login
   Scenario: The cap of the call runs out before the login starts
     Given an `ssh_connect` call
-    And the 11 s cap of `id-connect-timeouts` runs out before the login starts (in `ssh -G`, or while the MCP server looks up the Host's `pass` entry)
+    And the 11 s cap of `id-connect-timeouts` runs out before the login starts (while the MCP server looks up the Host's `pass` entry, after a slow `ssh -G`)
     Then the call fails without connecting
     And for example-host-2 the error is:
       """

@@ -1356,7 +1356,7 @@ export const filesHolding = (folders: ReadonlyArray<string>, secrets: ReadonlyAr
   );
 
 /** The files on the Host that hold one of `secrets`, one on each line. */
-export const hostFilesHolding = (docker: DockerSshd, secrets: ReadonlyArray<string>) =>
+const hostFilesHolding = (docker: DockerSshd, secrets: ReadonlyArray<string>) =>
   docker.exec(
     `grep -rlFs --devices=skip --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev ${secrets.map((secret) => `-e '${secret}'`).join(" ")} / || true`,
   );

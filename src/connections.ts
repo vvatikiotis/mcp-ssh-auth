@@ -400,7 +400,7 @@ const permissionDeniedHint = ({ host, loginUser, resolved, login, entry, events,
   if (events.passwordSent) {
     return `\nThe keys and the password from pass entry ${entry} were refused. The Operator checks that its first line is the current password of '${loginUser}' on '${host}'.`;
   }
-  return `\nThe keys were refused, and the Host did not ask for a password.`;
+  return `\nThe keys were refused, and ssh showed no password prompt that the MCP server answers. If the Host's own block sets HostKeyAlias, the Operator removes it: ssh then names the alias in the prompt, not the Host's address.`;
 };
 
 /** Why the login failed, without the askpass helper's errors, which the caller puts before it. */
@@ -565,7 +565,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
         entry === undefined
           ? undefined
           : yield* Effect.acquireRelease(
-              writeAskpassCopy(options.askpass).pipe(
+              writeAskpassCopy(options.askpass, options.warn).pipe(
                 Effect.mapError(
                   (e) =>
                     new ToolError({

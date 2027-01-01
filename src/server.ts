@@ -13,6 +13,7 @@ import { Clock, Effect, type FileSystem, Layer, Result, Schema } from "effect";
 import type { SecureRandom } from "effect/crypto";
 import packageJson from "../package.json" with { type: "json" };
 import { API_TIMEOUT_MS, type Api, makeApi, WRITE_METHODS } from "./api.ts";
+import { httpWarnings } from "./api-profiles.ts";
 import { readAskpass } from "./askpass.ts";
 import { type Config, loadConfig } from "./config.ts";
 import { type Connections, type HostRequest, makeConnections } from "./connections.ts";
@@ -208,7 +209,9 @@ const TRANSFER_RULES =
 /** `ssh_connect` and `ssh_connect_root`: the same rules, for a Login user that is not root or that is. */
 const connectTool = (name: string, description: string, root: boolean): ToolSpec =>
   tool({ name, description }, ConnectArgs, ({ config, connections }, { host, address, via }) =>
-    connections.connect({ ...hostRequest(config, host), address, via, root }),
+    connections
+      .connect({ ...hostRequest(config, host), address, via, root })
+      .pipe(Effect.map(({ text }) => ({ text: [text, ...httpWarnings(config.api, host)].join("\n") }))),
   );
 
 const tools: ReadonlyArray<ToolSpec> = [

@@ -12,7 +12,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { Given, Then } from "quickpickle";
+import { Given, Then, When } from "quickpickle";
 import { expect, vi } from "vitest";
 import { shQuote } from "../../src/shell.ts";
 import type { DockerSshd } from "../docker-sshd.ts";
@@ -42,6 +42,7 @@ import {
   SSH,
   startForEachTool,
   startSide,
+  startUsers,
 } from "./connect-hosts.ts";
 import { CREDENTIAL, type DocString, exists, listHosts, LOGIN_ENTRY, onlyOne, programsOf, readsSoFar, temporaryFolder, unreadableStores } from "./example-hosts.ts";
 import { freePort, listening } from "../sshd.ts";
@@ -62,6 +63,8 @@ interface World extends ConnectWorld {
   connectionsBefore: number;
   unreadable: ReadonlyArray<Refused & { readonly code: string; readonly readable: string; readonly before: number }>;
   unwritable: ReadonlyArray<Refused & { readonly code: string }>;
+  temporary: string;
+  writtenInPart: string[];
   hostKeys: ReadonlyArray<Refused & { readonly state: "unknown" | "changed"; readonly knownHosts: string; readonly held: string }>;
 }
 
@@ -162,6 +165,9 @@ Then("`pass` is not read for login", async (world: World) => {
 });
 
 const ONE_WAY = "example-host-one-way";
+const NO_ANSWERED_PROMPT =
+  "The keys were refused, and ssh showed no password prompt that the MCP server answers. " +
+  "If the Host's own block sets HostKeyAlias, the Operator removes it: ssh then names the alias in the prompt, not the Host's address.";
 const PASSWORD_FIRST = ["PreferredAuthentications password,keyboard-interactive,publickey", "NumberOfPasswordPrompts 3"];
 
 Given("a Host that is not key-only", async (world: World) => {
@@ -206,7 +212,7 @@ Then("the entry is read only if the Host asks for a password", async (world: Wor
     const refused = await connectTo(await startSide(world, { tool: side.tool, user: ME }, [neverAsks], sshConfig, {}), neverAsks);
     expect(refused.isError, side.tool).toBe(true);
     expect(textOf(refused), side.tool).toBe(
-      `Login to '${neverAsks}' as '${ME}' failed: ${ME}@127.0.0.1: Permission denied (publickey).\nThe keys were refused, and the Host did not ask for a password.`,
+      `Login to '${neverAsks}' as '${ME}' failed: ${ME}@127.0.0.1: Permission denied (publickey).\n${NO_ANSWERED_PROMPT}`,
     );
     expect(await readsSoFar(world), side.tool).toBe(before);
     expect(await opened(side, HOST)).toContain(`; login: password from pass entry ${HOST}/${side.user}).`);
@@ -340,19 +346,55 @@ Given("a Host that is not key-only and the askpass helper cannot be written to a
   world.attempts = { tried: unwritable, before };
 });
 
-Then("`ssh_connect` fails without connecting, naming the error code", async ({ unwritable, attempts, docker, sides }: World) => {
+const expectUnwritable = async ({ unwritable, attempts, docker, sides }: World) => {
   for (const { name, code, result } of unwritable) {
     expect(textOf(result), name).toBe(`Could not write the askpass helper to a temporary folder: ${code}. Nothing was opened.`);
   }
   await expectNotConnected(attempts, docker);
   for (const side of sides) await opened(side, HOST);
-});
+};
+
+Then("`ssh_connect` fails without connecting, naming the error code", expectUnwritable);
 
 Then("with the error code `ENOSPC` the error is:", ({ unwritable }: World, error: DocString) => {
   const withCode = unwritable.filter(({ code }) => code === "ENOSPC");
   expect(withCode).toHaveLength(2 * LOGINS.length);
   for (const { name, result } of withCode) expect(textOf(result), name).toBe(error.toString());
 });
+
+Given("the MCP server made the temporary folder of the askpass helper", async (world: World) => {
+  const docker = await startUsers(world);
+  world.temporary = await temporaryFolder(world, "sst-tmpdir-");
+  world.writtenInPart = [];
+  const fileSystem = failingFileSystem((method, path) => {
+    if (method !== "writeFile" || !path.startsWith(join(world.temporary, HELPER_FOLDER))) return undefined;
+    expect(spawnSync("/bin/sh", ["-c", 'printf "#!/bin" > "$0"', path]).status).toBe(0);
+    world.writtenInPart.push(path);
+    return "ENOSPC";
+  });
+  await startServers(world, [HOST], (user) => docker.hostBlock(HOST, user) + everyHostKey(docker.clientKey), { fileSystem });
+});
+
+When("the helper cannot be written into it", async (world: World) => {
+  world.context.onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const before = loginsSeen(world.docker);
+  const unwritable: World["unwritable"][number][] = [];
+  vi.stubEnv("TMPDIR", world.temporary);
+  for (const side of world.sides) unwritable.push({ name: side.tool, code: "ENOSPC", side, host: HOST, result: await connectTo(side, HOST) });
+  vi.unstubAllEnvs();
+  expect(world.writtenInPart).toHaveLength(LOGINS.length);
+  world.unwritable = unwritable;
+  world.attempts = { tried: unwritable, before };
+});
+
+Then("the MCP server removes that folder", async ({ temporary, sides }: World) => {
+  expect(await onLocal((fs) => fs.readDirectory(temporary))).toEqual([]);
+  for (const { f, tool } of sides) expect(f.warnings, tool).toEqual([]);
+});
+
+Then("`ssh_connect` fails as in `id-connect-askpass-unwritable`", expectUnwritable);
 
 const NO_ANSWER = "1:";
 const ANSWER = `0:${CREDENTIAL}`;

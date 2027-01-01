@@ -2,7 +2,7 @@
 Feature: Calling a REST API
   As an Operator
   I want the agent to call a Host's REST API through an API profile, with the MCP server sending the Credential itself
-  So that no Credential or Access token ever reaches the Host or the agent
+  So that the agent can use the API without ever getting its Credential or Access token from a result
 
   Without an open Connection to the profile's Host, `id-tools-no-connection` applies.
 
@@ -18,14 +18,16 @@ Feature: Calling a REST API
     Given `profile` is not in the config file
     Then the call fails without sending anything
 
-  @id-api-request-from-mcp-server @approved
+  @id-api-request-from-mcp-server
   Scenario: The MCP server sends the request itself
     See ADR 0003.
+
+    Known limit: with an `http` `base_url` the MCP server cannot check which program answers at that address. A program of the Login user that listens there gets the request, with the Credential or Access token in it. `ssh_connect` warns the Operator about each such profile (see `id-connect-http-profile-warning`).
 
     Given an `api_get` or `api_write` call
     Then the MCP server sends the HTTP request itself, from its own process on the local machine, through an SSH forward on the Host's Connection
     And no curl and no other process runs on the Host for the call
-    And no Credential or Access token ever reaches the Host
+    And with an `https` `base_url`, no Credential or Access token is sent to a program on the Host that does not hold a valid certificate for the host name in `base_url`
 
   @id-api-forward
   Scenario: The forward on the Host's Connection

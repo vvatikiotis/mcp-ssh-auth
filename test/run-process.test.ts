@@ -1,7 +1,7 @@
 /**
  * runProcess when a program cannot start, and ending a program that ran out of time. The OS refusing a signal to the program's process group (EPERM,
  * as for a group that is not this user's) cannot be produced for a group the MCP server started itself, so
- * `process.kill`, the OS's kill(2), refuses it here.
+ * `process.kill`, the OS's kill(2), refuses it here, and refuses a signal to the program itself, as the OS does then.
  */
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vitest";
@@ -15,8 +15,8 @@ test("a process group that refuses SIGTERM writes one line to stderr; SIGKILL st
   const kill = process.kill.bind(process);
   let refused: number | undefined;
   vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-    if (pid < 0 && signal === "SIGTERM") {
-      refused = -pid;
+    if (pid < 0 && signal === "SIGTERM") refused = -pid;
+    if ((pid < 0 && signal === "SIGTERM") || (pid === refused && signal === 0)) {
       // What Node throws when kill(2) fails with EPERM.
       throw Object.assign(new Error("kill EPERM"), { code: "EPERM", errno: -1, syscall: "kill" });
     }
