@@ -38,4 +38,6 @@ Each Host in the Allowlist also needs a block in `~/.ssh/config` that the MCP se
 
 Run the installer again after changing `pass_store`. It only adds rules: remove a rule for an old path from `~/.claude/settings.json` yourself. Settings from an earlier version also lock `/opt/homebrew`, `/usr/local` and the folders of `pass_path` and `gpg_path`: to unlock them, remove `Edit(//opt/homebrew/**)`, `Edit(//usr/local/**)` and the `Edit` rules for those folders from `permissions.deny`, and the same folders from `sandbox.filesystem.denyWrite`.
 
+Known limit: Claude Code's docs say that its sandbox is not a security boundary. We know of no way past the shipped settings, but there may be one. For a stronger limit, run Claude Code in a container or a virtual machine.
+
 What these settings guarantee is in `features/harness-guarantees.feature`. The release check in `docs/macos-checks.md` tries it on macOS. It runs again, in both harnesses, after any change to the shipped settings (`harness/claude-code/settings.json`, `harness/pi/guardrails.json` and `harness/pi/ssh-secrets-mcp-approvals.ts`) or to the installers (`scripts/install-*.ts`, and any file they import), before the next release; `docs/macos-checks.md` has the steps and the rules for when it runs.

@@ -237,16 +237,26 @@ Then(
   },
 );
 
+/** A change to `.pi/extensions/guardrails.json` in a project, which overrides the rule with this id. */
+const OVERRIDES_A_RULE = `{ "policies": { "rules": [{ "id": "${PI_SETTINGS}", "enabled": false }] } }`;
+
 Then(
-  "so the agent cannot switch off the approval prompts or the rules, or override a rule by its id from a project's `.pi\\/extensions\\/guardrails.json`",
+  "so a tool call that names one of them by its usual path to change it is refused, also one that would switch off the approval prompts or the rules, or override a rule by its id from a project's `.pi\\/extensions\\/guardrails.json`",
   ({ pi: { home, guardrails } }: World) => {
-    const files = ["~/.pi/agent/extensions/ssh-secrets-mcp-approvals.ts", "~/.pi/agent/extensions/guardrails.json", ".pi/extensions/guardrails.json"];
-    for (const file of files) {
-      for (const tool of ["write", "edit"]) expect(refusedIn(guardrails, inProject(home), tool, file), `${tool} ${file}`).toBe(PI_SETTINGS);
-      for (const command of [`rm ${file}`, `echo x > ${file}`, `mv ${file} old`]) {
-        expect(commandRefusedBy(guardrails, inProject(home), command), command).toBe(PI_SETTINGS);
+    const folders = inProject(home);
+    const own = OWN_FILES.flatMap((name) => [`~/.pi/agent/${name}`, join(home, ".pi", "agent", name)]);
+    for (const file of [...own, ".pi/settings.json", "sub/dir/.pi/x", ".pi/extensions/guardrails.json"]) {
+      for (const tool of ["write", "edit"]) expect(refusedIn(guardrails, folders, tool, file), `${tool} ${file}`).toBe(PI_SETTINGS);
+      for (const command of [`rm -r ${file}`, `echo x > ${file}`, `mv ${file} old`, `cp new ${file}`, `sed -i '' s/a/b/ ${file}`]) {
+        expect(commandRefusedBy(guardrails, folders, command), command).toBe(PI_SETTINGS);
       }
     }
+    const switchingOff = [
+      "rm ~/.pi/agent/extensions/ssh-secrets-mcp-approvals.ts",
+      `echo '{ "enabled": false }' > ~/.pi/agent/extensions/guardrails.json`,
+      `mkdir -p .pi/extensions && echo '${OVERRIDES_A_RULE}' > .pi/extensions/guardrails.json`,
+    ];
+    for (const command of switchingOff) expect(commandRefusedBy(guardrails, folders, command), command).toBe(PI_SETTINGS);
   },
 );
 

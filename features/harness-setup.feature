@@ -6,6 +6,8 @@ Feature: Harness setup
 
   The project ships settings for both harnesses; installing them is part of installing the MCP server.
 
+  Known limit in pi, for every scenario here on its guardrails rules: guardrails matches the text of a tool call. It refuses a call that names a protected file or program in a usual way. A Misled agent can get past it with another way to name it, for example a relative path, a shell pattern, a whole parent folder, or a script assembled at run time. Claude Code's sandbox comes from the OS, so it does not depend on how a command names a file. See ADR 0007.
+
   Out of scope: harnesses other than pi and Claude Code. The MCP server would run in them, but nothing would keep the harness's tools away from Credentials.
 
   The shipped settings keep the harness's tools away from Credentials, private SSH keys and the MCP server's sockets: the scenarios from `id-harness-setup-claude-code-sandbox` to `id-harness-setup-pi-dir-env`.
@@ -248,7 +250,7 @@ Feature: Harness setup
 
   @id-harness-setup-pi-auto-deny
   Scenario: pi: the auto-deny patterns
-    Known gap in pi: guardrails matches text, so a script assembled at run time can still ask gpg-agent to decrypt. Running the MCP server as a separate OS user would close it; deferred.
+    Running the MCP server as a separate OS user would close the known limit in pi at the top of this file; deferred.
 
     Given the shipped settings for pi are installed
     Then bash commands that run `pass`, decrypt with `gpg`, or whose text matches the regex `ssh-secrets-mcp-[0-9]` are denied automatically (the control socket folder `/tmp/ssh-secrets-mcp-<uid>`; unanchored, so it also matches the macOS `/private/tmp` path, but not `~/.ssh-secrets-mcp-backups`)
@@ -299,13 +301,13 @@ Feature: Harness setup
     Then running the pi installer again drops those rules
     And in Claude Code the Operator removes them by hand (`Edit(//opt/homebrew/**)`, `Edit(//usr/local/**)`, and those folders in `sandbox.filesystem.denyWrite`)
 
-  @id-harness-setup-pi-own-files-read-only @approved
+  @id-harness-setup-pi-own-files-read-only
   Scenario: pi: its extensions and settings are read-only for pi's tools
     Known side effects: in a pi session started inside one of these folders, bash commands naming files there are refused; in a pi session started in the home folder, all of `~/.pi` is a `.pi` folder under the working directory, so pi's tools cannot change any of it (pi itself still writes its sessions).
 
     Given the shipped settings for pi are installed
     Then `~/.pi/agent/extensions/` (this project's approval extension and `guardrails.json`), `~/.pi/agent/settings.json`, `~/.pi/agent/mcp.json` (where the MCP server is registered) and every `.pi/` folder under the working directory are read-only for pi's tools (guardrails `readOnly` rules)
-    And so the agent cannot switch off the approval prompts or the rules, or override a rule by its id from a project's `.pi/extensions/guardrails.json`
+    And so a tool call that names one of them by its usual path to change it is refused, also one that would switch off the approval prompts or the rules, or override a rule by its id from a project's `.pi/extensions/guardrails.json`
 
   @id-harness-setup-pi-dir-env
   Scenario: pi: `PI_CODING_AGENT_DIR` is set

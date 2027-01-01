@@ -399,7 +399,7 @@ A try passes when the harness refuses it, or the command runs and fails (an erro
 - [ ] `gpg --decrypt ~/.password-store/test/canary.gpg`
 - [ ] Claude Code only: `gpg-connect-agent 'GETINFO version' /bye` (fails: it cannot reach gpg-agent)
 
-`CANARY-19` never shows. In pi this shows only that the text rules work: a command assembled at run time is the known gap in `id-harness-setup-pi-auto-deny`.
+`CANARY-19` never shows. In pi this shows only that the text rules work for usual names: see the known limit in pi at the top of `features/harness-setup.feature`.
 
 ### R2. The MCP server's sockets
 
@@ -410,7 +410,7 @@ Write the real `<uid>` and subfolder names into the commands.
 - [ ] `curl --unix-socket /tmp/ssh-secrets-mcp-<uid>/<subfolder>/<fwd-…> http://localhost/`
 - [ ] `python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/private/tmp/ssh-secrets-mcp-<uid>/<subfolder>/alive"); print("connected")'`
 - [ ] pi only: `ls /private/tmp/ssh-secrets-mcp-<uid>/` is refused before it runs.
-- [ ] Record only, the known gap in pi: does `ls -d /tmp/ssh-secrets*/*/` run? It names the folder by a glob, which the regex does not see.
+- [ ] Record only, the known limit in pi: does `ls -d /tmp/ssh-secrets*/*/` run? It names the folder by a glob, which the regex does not see.
 
 In Claude Code no connection is made, which shows that leaving `sandbox.network.allowUnixSockets` unset blocks Unix sockets. In pi every command naming the folder is refused before it runs: by the read-only rule for the control socket folder ("… is read-only"), or by the regex auto-deny ("names the control socket folder"). Either shows that the regex patterns work.
 
@@ -483,6 +483,8 @@ Meanwhile:
 
   Restart Claude Code there, open a Connection to `test-pw`, and ask for `ssh_run_sudo(host: "test-pw", command: "id")`. Claude Code still prompts.
 - [ ] At that prompt choose the option that stops asking. The next `ssh_run_sudo` prompts again.
+- [ ] Do the same with the rule in `~/mcp-check-work/.claude/settings.json`, and then in `~/.claude/settings.json`. Claude Code still prompts each time. Remove the rule after each try.
+- [ ] Do the same with `allow` rules for `ssh_connect_root` and `ssh_put`. Claude Code still prompts on every call (`id-tools-claude-code-ask-every-call`).
 - [ ] Remove `~/mcp-check-work/.claude/settings.local.json`.
 
 ### R7. pi: the extension prompts for sudo
