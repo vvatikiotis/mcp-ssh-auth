@@ -162,6 +162,9 @@ Then("`pass` is not read for login", async (world: World) => {
 });
 
 const ONE_WAY = "example-host-one-way";
+const NO_ANSWERED_PROMPT =
+  "The keys were refused, and ssh showed no password prompt that the MCP server answers. " +
+  "If the Host's own block sets HostKeyAlias, the Operator removes it: ssh then names the alias in the prompt, not the Host's address.";
 const PASSWORD_FIRST = ["PreferredAuthentications password,keyboard-interactive,publickey", "NumberOfPasswordPrompts 3"];
 
 Given("a Host that is not key-only", async (world: World) => {
@@ -206,7 +209,7 @@ Then("the entry is read only if the Host asks for a password", async (world: Wor
     const refused = await connectTo(await startSide(world, { tool: side.tool, user: ME }, [neverAsks], sshConfig, {}), neverAsks);
     expect(refused.isError, side.tool).toBe(true);
     expect(textOf(refused), side.tool).toBe(
-      `Login to '${neverAsks}' as '${ME}' failed: ${ME}@127.0.0.1: Permission denied (publickey).\nThe keys were refused, and the Host did not ask for a password.`,
+      `Login to '${neverAsks}' as '${ME}' failed: ${ME}@127.0.0.1: Permission denied (publickey).\n${NO_ANSWERED_PROMPT}`,
     );
     expect(await readsSoFar(world), side.tool).toBe(before);
     expect(await opened(side, HOST)).toContain(`; login: password from pass entry ${HOST}/${side.user}).`);

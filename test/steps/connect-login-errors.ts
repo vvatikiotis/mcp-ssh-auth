@@ -17,8 +17,9 @@ import { type Fixture, onLocal, runsAsRoot, textOf } from "../fixture.ts";
 import type { TestSshd } from "../sshd.ts";
 import { start } from "./config.ts";
 import { configOf, fakeSsh, write } from "./config-include.ts";
-import { EXAMPLE_ADDRESS, expectNoneOpen, HOST, indented, isMasterLogin, LOGINS } from "./connect-hosts.ts";
+import { everyHostKey, EXAMPLE_ADDRESS, expectNoneOpen, HOST, indented, isMasterLogin, LOGINS } from "./connect-hosts.ts";
 import {
+  connected,
   type DocString,
   expectText,
   KEY_ONLY_ENTRY,
@@ -27,6 +28,7 @@ import {
   onlyOne,
   type ProgramsWorld,
   programsOf,
+  readsSoFar,
   type Server,
   startWithOwnPrograms,
   temporaryFolder,
@@ -74,6 +76,8 @@ interface World extends ProgramsWorld {
   withLines: ReadonlyArray<Tried>;
   failures: ReadonlyArray<{ readonly tried: Tried; readonly expected: string }>;
   refusals: ReadonlyArray<Refused>;
+  /** The failed logins without a prompt that is answered; unset in the other scenarios. */
+  unprompted?: ReadonlyArray<Tried>;
   counted: ReadonlyArray<{ readonly count: string; readonly known: string; readonly tried: ReadonlyArray<Tried> }>;
   folder: string;
 }
@@ -273,7 +277,31 @@ Then("the error gives the reason and says that nothing was opened", ({ refusals 
   }
 });
 
-Then("for example-host-2 as example-user, the error is:", expectReasons);
+Then("for example-host-2 as example-user, the error is:", (world: World, error: DocString) => {
+  if (world.unprompted === undefined) {
+    expectReasons(world, error);
+    return;
+  }
+  expect(error.toString()).toContain(`${USER}@${EXAMPLE_NAME}: `);
+  expectText(world.unprompted, error.toString().replace(EXAMPLE_NAME, "127.0.0.1"));
+});
+
+When(
+  "the login fails because the Host refused the keys, and ssh showed no password prompt that the password is answered for",
+  async (world: World) => {
+    const [docker, { otherKey }] = [await dockerSshd(world), await localSshd()];
+    const startWith = async (ownLines: string) => {
+      const sshConfig = docker.hostBlock(HOST, USER, ownLines) + everyHostKey(otherKey);
+      return (await startWithOwnPrograms(world, { sshConfig, passEntries: [LOGIN_ENTRY] })).server;
+    };
+    const { f } = await startWith(`  HostKeyAlias [127.0.0.1]:${docker.port}`);
+    world.unprompted = await withEachTool((tool) => f.callTool(tool, { host: HOST, address: docker.address }), "with HostKeyAlias");
+    await expectNoneOpen(f, "after the calls");
+    for (const { name, result } of world.unprompted) expect(result.isError, name).toBe(true);
+    expect(await readsSoFar(world)).toBe(0);
+    expect(await connected(await startWith(""), HOST), "without HostKeyAlias").toContain(`login: password from pass entry ${LOGIN_ENTRY})`);
+  },
+);
 
 /** A known error message of ssh. */
 export const KNOWN_LINE = `ssh: connect to host ${HOST} port 22: Connection refused`;

@@ -230,6 +230,18 @@ Feature: Connecting
       Login to 'example-host-2' as 'example-user' failed: the local ssh client was stopped by a signal.
       """
 
+  @id-connect-no-answered-prompt
+  Scenario: The keys are refused, and ssh showed no password prompt that is answered
+    `HostKeyAlias` in the Host's own block makes ssh write the alias in its password prompt, and such a prompt is not answered (see `id-connect-password-prompt`).
+
+    Given a Host that is not key-only and has its `pass` entry
+    When the login fails because the Host refused the keys, and ssh showed no password prompt that the password is answered for
+    Then for example-host-2 as example-user, the error is:
+      """
+      Login to 'example-host-2' as 'example-user' failed: example-user@192.0.2.10: Permission denied (publickey,password).
+      The keys were refused, and ssh showed no password prompt that the MCP server answers. If the Host's own block sets HostKeyAlias, the Operator removes it: ssh then names the alias in the prompt, not the Host's address.
+      """
+
   @id-connect-key-refused
   Scenario: A key-only Host refuses the key
     Given a key-only Host
