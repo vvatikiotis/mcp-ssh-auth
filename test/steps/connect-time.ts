@@ -68,7 +68,6 @@ interface World extends ProgramsWorld {
   local: TestSshd;
   before: Awaited<ReturnType<TestSshd["authCount"]>>;
   problems: ReadonlyArray<{ readonly problem: unknown; readonly tried: ReadonlyArray<Tried> }>;
-  linesPrinted: ReadonlyArray<ReadonlyArray<string>>;
   server: Server;
   masters: ReadonlyArray<string>;
 }
@@ -177,13 +176,6 @@ Then("for example-host-2 as example-user, with ssh's line `Connection timed out 
   expectText(timed, error.toString());
 });
 
-When(
-  "ssh printed lines, they follow the error, by the rules of `id-connect-known-errors` and `id-connect-other-lines`.",
-  (world: World) => {
-    world.linesPrinted = [[MARKER, KNOWN_LINE]];
-  },
-);
-
 Given("an `ssh_connect` call that started the login", (world: World) => {
   world.watch = watchPrograms(world);
 });
@@ -200,10 +192,9 @@ Given("the {int} s cap of `id-connect-timeouts` runs out first \\(for example a 
     return one;
   };
   const connectAll = (lines: ReadonlyArray<string>) => Promise.all(TOOLS.map((tool) => connectWith(tool, lines)));
-  const [tried, ...withLines] = await Promise.all([[], ...world.linesPrinted].map(connectAll));
-  if (tried === undefined) throw new Error("no call");
+  const [tried, withLines] = await Promise.all([connectAll([]), connectAll([MARKER, KNOWN_LINE])]);
   world.tried = tried;
-  world.timed = withLines.flat();
+  world.timed = withLines;
   expect(world.watch.started.filter(({ args }) => isMasterLogin(args)), "each login started").toHaveLength(2 * TOOLS.length);
   for (const one of [...tried, ...world.timed]) expectSeconds(one, seconds, seconds + LATE);
 });
@@ -290,7 +281,7 @@ const hangingPassStore = (hangs: () => boolean, onLookup: () => void) =>
   ).pipe(Layer.provide(NodeFileSystem.layer));
 
 Given(
-  "the {int} s cap of `id-connect-timeouts` runs out before the login starts \\(in `ssh -G`, or while the MCP server looks up the Host's `pass` entry)",
+  "the {int} s cap of `id-connect-timeouts` runs out before the login starts \\(while the MCP server looks up the Host's `pass` entry, after a slow `ssh -G`)",
   async (world: World, seconds: number) => {
     await beforeCalls(world);
     const { local } = world;

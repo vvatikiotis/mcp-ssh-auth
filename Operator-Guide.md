@@ -71,6 +71,8 @@ ssh accepts `=` between a keyword and its value, with or without spaces around i
 
 `ssh_connect` fails on an unknown or changed host key. Check the key, then accept it by running `ssh <alias>` once by hand.
 
+The MCP server refuses an unknown key of the Host itself, whatever `~/.ssh/config` sets. For a jump host, ssh follows the jump host's own block: with `StrictHostKeyChecking no` there, ssh accepts an unknown key of the jump host. Do not set it in the block of a jump host.
+
 ### `Include` lines
 
 The MCP server needs to read every file ssh reads, to find the `User` and `IdentityFile` lines in it. It takes the list of included files from ssh's own debug output, and checks that list against the `Include` lines, expanded itself. ssh's glob differs between platforms (Linux and macOS), so the MCP server accepts only `Include` arguments that every ssh expands the same way. Any other argument fails the check, even when it matches no file, and even inside a Host block for another Host: one such line refuses every Host.

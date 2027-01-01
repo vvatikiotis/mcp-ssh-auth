@@ -359,7 +359,7 @@ Feature: Connecting
 
   @id-connect-cap-runs-out
   Scenario: The cap of the call runs out during the login
-    When ssh printed lines, they follow the error, by the rules of `id-connect-known-errors` and `id-connect-other-lines`.
+    If ssh printed lines, they follow the error, by the rules of `id-connect-known-errors` and `id-connect-other-lines`.
 
     Given an `ssh_connect` call that started the login
     And the 11 s cap of `id-connect-timeouts` runs out first (for example a slow `Match exec`)
@@ -382,7 +382,7 @@ Feature: Connecting
   @id-connect-cap-before-login
   Scenario: The cap of the call runs out before the login starts
     Given an `ssh_connect` call
-    And the 11 s cap of `id-connect-timeouts` runs out before the login starts (in `ssh -G`, or while the MCP server looks up the Host's `pass` entry)
+    And the 11 s cap of `id-connect-timeouts` runs out before the login starts (while the MCP server looks up the Host's `pass` entry, after a slow `ssh -G`)
     Then the call fails without connecting
     And for example-host-2 the error is:
       """
