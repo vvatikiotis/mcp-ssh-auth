@@ -125,7 +125,6 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
   });
 
   describe("a remote path with a folder that is a symlink", () => {
-    /** Upload the local file `up` to `path`, or download `path` to the local file `down`. */
     const call = async (f: Fixture, tool: string, path: string) => {
       await writeFile(join(f.workDir, "up"), "new\n");
       const args = tool.startsWith("ssh_put") ? { local_path: "up" } : { local_path: "down", overwrite: true };
@@ -138,10 +137,10 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
 
     test.each(["ssh_put_sudo", "ssh_get_sudo"])("%s refuses it also when the real path cannot be found", async (tool) => {
       const { f } = await connected();
-      sshd.exec(`cd ${remote} && mkdir real && echo old > real/file && ln -s real linked && ln -s loop loop && ln -s / to-root`);
+      sshd.exec(`cd ${remote} && mkdir real && echo old > real/file && ln -s real linked && ln -s loop loop && ln -s / to-root && ln -s none/../real dangling`);
       const refusal = (path: string, why: string) => ` failed: REFUSED: a folder in the path ${path} is a symlink${why}. Give the real path.`;
       const unknown = ", and its real path cannot be found";
-      for (const path of [`${remote}/loop/file`, `${remote}/loop/`]) expect(textOf(await call(f, tool, path))).toContain(refusal(path, unknown));
+      for (const path of [`${remote}/loop/file`, `${remote}/loop/`, `${remote}/dangling/file`]) expect(textOf(await call(f, tool, path))).toContain(refusal(path, unknown));
 
       sshd.exec("mv /usr/bin/readlink /usr/bin/readlink.real");
       for (const path of [`${remote}/linked/file`, `${remote}/linked/`]) expect(textOf(await call(f, tool, path))).toContain(refusal(path, unknown));

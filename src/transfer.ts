@@ -200,11 +200,6 @@ const CLOSED_FOLDER = `closed_folder() {
 real_path() { readlink -f -- "$1" || { closed_folder "$1/."; real=$p/$rest; printf '%s\\n' "\${real%/.}"; }; }
 `;
 
-/**
- * Shell functions of `putScript` and `getScript` through sudo, after `CLOSED_FOLDER`. `has_link <path>`: true if a part of
- * the absolute `<path>` that a `/` follows is a symlink. `linked_folder <path>`: true if a folder on the way to `<path>`
- * is one; `$real` is then the end of a sentence on it, with the real path of `<path>` or that it cannot be found.
- */
 const LINKED_FOLDER = `has_link() {
   part=$1
   while part=\${part%/*}; [ -n "$part" ]; do [ ! -L "$part" ] || return 0; done
@@ -214,13 +209,13 @@ linked_folder() {
   has_link "$1" || return 1
   real=$(real_path "$1" 2>/dev/null)
   case $real in
-    /*) if has_link "$real/"; then real=", and its real path cannot be found"; else real="; the real path is $real"; fi;;
-    *) real=", and its real path cannot be found";;
+    */../*|*/..) ;;
+    /*) has_link "$real/" || { real="; the real path is $real"; return 0; };;
   esac
+  real=", and its real path cannot be found"
 }
 `;
 
-/** What `ssh_put_sudo` and `ssh_get_sudo` say after `linked_folder <path>` was true: a part of a shell word in double quotes. */
 const linkedFolder = (path: string) => `REFUSED: a folder in the path ${path} is a symlink$real. Give the real path.`;
 
 /** What `ssh_put` and `ssh_get` say, as the Login user, after `closed_folder <path>` was true: a part of a shell word in double quotes. */
