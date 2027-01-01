@@ -37,6 +37,7 @@ import "./harness-settings-claude-code.ts";
 import "./harness-settings-pi.ts";
 import "./harness-settings-places.ts";
 import "./hosts.ts";
+import "./process-signals.ts";
 import "./process.ts";
 import "./run.ts";
 import "./sudo.ts";

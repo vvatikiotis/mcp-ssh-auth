@@ -49,15 +49,30 @@ export interface RunOptions {
 }
 
 /**
- * Signal the child's whole process group (it runs detached, as its leader). ESRCH: already gone, which is no failure;
- * any other failure writes one line through `warn`.
+ * Whether the child, whose process group refused a signal with EPERM, has ended, and Node does not know it yet: macOS
+ * refuses a signal to that group, but not one to the child itself. It refuses both when the child still runs.
  */
-const killGroup = (child: ChildProcess, signal: NodeJS.Signals, warn: (line: string) => void) => {
-  if (child.pid === undefined) return;
+const endedButRefused = (pid: number): boolean => {
   try {
-    process.kill(-child.pid, signal);
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Signal the child's whole process group (it runs detached, as its leader). A signal that fails because the child has
+ * already ended is no failure; any other failure writes one line through `warn`.
+ */
+const killGroup = ({ pid }: ChildProcess, signal: NodeJS.Signals, warn: (line: string) => void) => {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, signal);
   } catch (e) {
-    if (errorCode(e) !== "ESRCH") warn(`ssh-secrets-mcp: could not send ${signal} to process group ${child.pid}: ${codeOrMessage(e)}`);
+    const code = errorCode(e);
+    if (code === "ESRCH" || (code === "EPERM" && endedButRefused(pid))) return;
+    warn(`ssh-secrets-mcp: could not send ${signal} to process group ${pid}: ${codeOrMessage(e)}`);
   }
 };
 
