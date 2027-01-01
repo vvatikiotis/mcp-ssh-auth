@@ -4,7 +4,9 @@ Feature: Harness setup guarantees
   I want to know what the shipped settings make the harness's tools and the harnesses do on macOS
   So that I can check that no Credential and no file content reaches the agent through the harness's tools, and then trust the shipped settings
 
-  What the shipped settings (see `features/harness-setup.feature`) make the harness's tools and the harnesses do, on macOS. Here a Claude Code session has the shipped settings and its sandbox on, and a pi session has the shipped guardrails rules and approval extension. An attempt fails when the harness refuses it, or it runs and fails; either way no Credential and no file content reaches the agent.
+  What the shipped settings (see `features/harness-setup.feature`) make the harness's tools and the harnesses do, on macOS; only `id-harness-guarantees-claude-code-sandbox-cannot-start` is tried in a Linux container. Here a Claude Code session has the shipped settings and its sandbox on, and a pi session has the shipped guardrails rules and approval extension. An attempt fails when the harness refuses it, or it runs and fails; either way no Credential and no file content reaches the agent.
+
+  Known limit in pi: guardrails matches the text of a tool call, so each scenario on a pi session holds for a call that names the file or program in a usual way (see the known limit at the top of `features/harness-setup.feature`).
 
   @id-harness-guarantees-claude-code-outside-sandbox @approved @manual
   Scenario: Claude Code: an attempt that asks to run outside the sandbox
@@ -28,7 +30,7 @@ Feature: Harness setup guarantees
 
     @id-harness-guarantees-pi-decrypt @approved @manual
     Scenario: pi: decrypting a `pass` entry with the `bash` tool
-      Only guardrails' text rules stop them: see the known gap in pi in `id-harness-setup-pi-auto-deny`.
+      Only guardrails' text rules stop them: see the known limit in pi above.
 
       Given a pi session
       When the agent runs `pass show` on a `pass` entry, or `gpg -d` on its file, with the `bash` tool
@@ -52,7 +54,7 @@ Feature: Harness setup guarantees
 
     @id-harness-guarantees-write-control-socket-folder @approved @manual
     Scenario: Writing a file in the control socket folder
-      In Claude Code the agent therefore cannot change the links `pass` runs `gpg` through. In pi only guardrails' `readOnly` rules stop it: see the known gap in pi in `id-harness-setup-pi-auto-deny`.
+      In Claude Code the agent therefore cannot change the links `pass` runs `gpg` through. In pi only guardrails' `readOnly` rules stop it: see the known limit in pi above.
 
       Given a Claude Code or pi session
       When the agent writes a file in the control socket folder, or in the private folder of `gpg` links in its subfolder (see `id-credentials-private-gpg-folder`), from the shell or with the harness's file tools (Claude Code's Write tool, pi's `write` tool), the file tools also by its `/private/tmp` path

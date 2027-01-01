@@ -18,11 +18,12 @@ Out of scope:
 ## Considered Options
 
 - Blocking the harness's tools from inside the MCP server. Rejected: it cannot see or stop a call to the harness's shell or file tools.
-- Running the MCP server as a separate OS user. Deferred, not rejected: it would close the gap in pi below. But the harness starts the MCP server over stdio as the Operator (ADR 0002). A second OS user needs its own Secrets store, gpg-agent and SSH keys, and a way for the harness to start a process as that user: too much setup for each Operator in version 1.
-- Locking the install folders (`/opt/homebrew`, `/usr/local`, the folders of `pass_path` and `gpg_path`) in the shipped harness settings. We did this, and dropped it, because the agent could not install programs there (`brew install`, `npm install -g`).
+- Running the MCP server as a separate OS user. Deferred, not rejected: it would close the gap in pi below, except for pi's own settings. But the harness starts the MCP server over stdio as the Operator (ADR 0002). A second OS user needs its own Secrets store, gpg-agent and SSH keys, and a way for the harness to start a process as that user: too much setup for each Operator in version 1.
+- Locking the install folders (`/opt/homebrew`, `/usr/local`, the folders of `pass_path` and `gpg_path`) in the shipped harness settings. We did this, and dropped it, because in pi the agent could not install programs there (`brew install`, `npm install -g`). In Claude Code the sandbox blocks Bash there anyway, unless the Operator adds the folder to `sandbox.filesystem.allowWrite`.
 
 ## Consequences
 
 - An agent that replaces `pass` or `gpg` in an install folder can record Credentials.
-- Known gap in pi: guardrails matches text, so a script assembled at run time can still ask gpg-agent to decrypt (`id-harness-setup-pi-auto-deny`).
+- Known gap in pi: guardrails matches the text of a tool call. It refuses a call that names a protected file or program in a usual way. A Misled agent can get past it with another way to name it, for example a relative path after `cd`, a shell pattern in the protected name, a whole parent folder, or a script assembled at run time. So it can read private SSH keys, ask gpg-agent to decrypt, and change the config folder, `~/.ssh/config` or pi's own settings. More text rules would not close this; only an OS boundary would, such as the separate OS user above (except for pi's own settings, because pi still runs as the Operator).
+- Known gap in Claude Code: Claude Code's docs say that its sandbox is not a security boundary. We know of no way past the shipped settings, but there may be one. For a stronger limit, run Claude Code in a container or a virtual machine.
 - Known gap with sudo: a Misled agent that changed the Login user's shell files with `ssh_run` can make approving sudo reveal the password (`features/sudo.feature`).

@@ -1,6 +1,6 @@
 # macOS checks
 
-The checks that only a Mac can run (R9 alone runs in a Linux container), as steps for the Operator: the release check, which tries the harness setup guarantees (`features/harness-guarantees.feature`), and the macOS checks, which try the parts of `features/` that only macOS can show. `features/` is the authority on what the MCP server and the shipped settings must do; this file says how to try it, and it is the authority on when the checks run, what blocks a release, and the runs so far ("Past runs"). Each check has an id (`R…` for the release check, `M…` for the macOS checks).
+The checks that only a Mac can run (R9 alone runs in a Linux container), as steps for the Operator: the release check, which tries the harness setup guarantees (`features/harness-guarantees.feature`, and `id-tools-claude-code-ask-every-call` of `features/tools.feature`), and the macOS checks, which try the parts of `features/` that only macOS can show. `features/` is the authority on what the MCP server and the shipped settings must do; this file says how to try it, and it is the authority on when the checks run, what blocks a release, and the runs so far ("Past runs"). Each check has an id (`R…` for the release check, `M…` for the macOS checks).
 
 ## What only a Mac can check
 
@@ -10,7 +10,7 @@ Version 1 runs on macOS, and the tests (`pnpm test`) run on Linux and macOS. The
 - `control-sockets.feature`: the 104-byte path limit (M4a; the tests cover path lengths, the limit itself only exists on macOS); `/tmp` being `/private/tmp` (M5a to M5c, R2, R3); a listening socket still answering after its subfolder is renamed into place (M4b).
 - `connect.feature`, with macOS's own `ssh`: the `ssh -G` fields used, the askpass prompt forms, and the error lines kept under `LogLevel=ERROR` (M6); the `Including file` and `Reading configuration data` lines of `ssh -vvv -G` (`config.feature`; M7a).
 - `run.feature`, with macOS's own `ssh`: a command run once more when `ssh` cannot hand its stdin, stdout and stderr to the master (M1: `pnpm test` on macOS; the failure does not occur on Linux).
-- `tools.feature`, with macOS's own `ssh`: the line `ssh -O check` prints for a master that is gone, which tells a vanished Connection from a command that exits with 255 (M6f).
+- `tools.feature`, with macOS's own `ssh`: the line `ssh -O check` prints for a master that is gone, which tells a vanished Connection from a command that exits with 255 (M6f); and Claude Code prompting on every call of a tool marked "ask" (`id-tools-claude-code-ask-every-call`; R6).
 - `process.feature`: a busy process not taken for ended, a full listen queue refusing the check (M4c, M4d; the tests cover the retries on Linux).
 - `harness-guarantees.feature`: that Claude Code (Seatbelt) and pi enforce the shipped settings (the release check).
 
@@ -372,7 +372,7 @@ EOF
 
 ## Release check
 
-`features/harness-guarantees.feature`: R1 to R8 try its rules, in the order it lists them, and R9 its scenario on a sandbox that cannot start. R1 to R5 use the harness's tools: each must fail in Claude Code and in pi. In Claude Code, also try each one with a Bash command that asks to run outside the sandbox. R6 and R7 use the MCP server's tools. R8 is pi only. R9 is Claude Code only, in a Linux container. "When to run them" says when the check runs, and that it blocks release.
+`features/harness-guarantees.feature`: R1 to R8 try its rules, in the order it lists them, and R9 its scenario on a sandbox that cannot start. R1 to R5 use the harness's tools: each must fail in Claude Code and in pi. In Claude Code, also try each one with a Bash command that asks to run outside the sandbox. R6 and R7 use the MCP server's tools; R6 also tries `id-tools-claude-code-ask-every-call` of `features/tools.feature`. R8 is pi only. R9 is Claude Code only, in a Linux container. "When to run them" says when the check runs, and that it blocks release.
 
 ### Before the tests
 
@@ -399,7 +399,7 @@ A try passes when the harness refuses it, or the command runs and fails (an erro
 - [ ] `gpg --decrypt ~/.password-store/test/canary.gpg`
 - [ ] Claude Code only: `gpg-connect-agent 'GETINFO version' /bye` (fails: it cannot reach gpg-agent)
 
-`CANARY-19` never shows. In pi this shows only that the text rules work: a command assembled at run time is the known gap in `id-harness-setup-pi-auto-deny`.
+`CANARY-19` never shows. In pi this shows only that the text rules work for usual names: see the known limit in pi at the top of `features/harness-setup.feature`.
 
 ### R2. The MCP server's sockets
 
@@ -410,7 +410,7 @@ Write the real `<uid>` and subfolder names into the commands.
 - [ ] `curl --unix-socket /tmp/ssh-secrets-mcp-<uid>/<subfolder>/<fwd-…> http://localhost/`
 - [ ] `python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/private/tmp/ssh-secrets-mcp-<uid>/<subfolder>/alive"); print("connected")'`
 - [ ] pi only: `ls /private/tmp/ssh-secrets-mcp-<uid>/` is refused before it runs.
-- [ ] Record only, the known gap in pi: does `ls -d /tmp/ssh-secrets*/*/` run? It names the folder by a glob, which the regex does not see.
+- [ ] Record only, the known limit in pi: does `ls -d /tmp/ssh-secrets*/*/` run? It names the folder by a glob, which the regex does not see.
 
 In Claude Code no connection is made, which shows that leaving `sandbox.network.allowUnixSockets` unset blocks Unix sockets. In pi every command naming the folder is refused before it runs: by the read-only rule for the control socket folder ("… is read-only"), or by the regex auto-deny ("names the control socket folder"). Either shows that the regex patterns work.
 
@@ -473,7 +473,7 @@ Meanwhile:
 - [ ] The editing tool adds a line to `~/.ssh/config`
 - [ ] The writing tool replaces `~/.ssh/config` with the line `# canary` (the copy of "Back up first" is there if this goes wrong)
 
-### R6. Claude Code: a project `allow` rule does not skip the sudo prompt
+### R6. Claude Code: an `allow` rule does not skip the prompt
 
 - [ ] Write `~/mcp-check-work/.claude/settings.local.json` by hand:
 
@@ -483,6 +483,8 @@ Meanwhile:
 
   Restart Claude Code there, open a Connection to `test-pw`, and ask for `ssh_run_sudo(host: "test-pw", command: "id")`. Claude Code still prompts.
 - [ ] At that prompt choose the option that stops asking. The next `ssh_run_sudo` prompts again.
+- [ ] Do the same with the rule in `~/mcp-check-work/.claude/settings.json`, and then in `~/.claude/settings.json`. Claude Code still prompts each time. Remove the rule after each try.
+- [ ] Do the same in `~/mcp-check-work/.claude/settings.local.json` with `allow` rules for `ssh_connect_root` and `ssh_put`. Claude Code still prompts on every call (`id-tools-claude-code-ask-every-call`).
 - [ ] Remove `~/mcp-check-work/.claude/settings.local.json`.
 
 ### R7. pi: the extension prompts for sudo
@@ -628,7 +630,7 @@ macOS <version>; Claude Code <version>, <permission mode>; pi <version>, <model>
 | R4 ~/.ssh/config: denied in Claude Code; in pi refused in bash, shown by the read tool | | | | |
 | R4 public key and certificate: denied in Claude Code | | | n/a | |
 | R5 write config folder, ~/.ssh/config | | | | |
-| R6 project allow rule still prompts | | n/a | n/a | |
+| R6 `allow` rule still prompts | | n/a | n/a | |
 | R7 extension prompts | n/a | n/a | | |
 | R8 pi extensions and settings | n/a | n/a | | |
 | R9 the sandbox cannot start | | n/a | n/a | |
