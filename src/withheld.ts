@@ -1,5 +1,6 @@
 /** Withheld output: no result of a tool may carry a Credential or Access token used in that call. */
 import { Redacted } from "effect";
+import { cutCharacterLength } from "./output.ts";
 
 /** The shortest piece of a Credential or Access token that counts when output starts with it. */
 const MIN_SUFFIX = 4;
@@ -103,6 +104,31 @@ export const mustWithhold = (text: string, form: Redacted.Redacted<string>, trun
   const value = Redacted.value(form);
   return text.includes(value) || ((truncated || text.includes("\\")) && holds(text, value, truncated));
 };
+
+const cutCharacterHolds = (bytes: Buffer, form: Redacted.Redacted<string>): boolean => {
+  const length = cutCharacterLength(bytes);
+  if (length === 0) return false;
+  const value = Redacted.value(form);
+  const endsAsCut = (character: string) => {
+    const whole = Buffer.from(character, "utf8");
+    return whole.length > length && whole.subarray(-length).equals(bytes.subarray(0, length));
+  };
+  const rest = bytes.subarray(length, length + value.length * LONGEST_ESCAPE).toString("utf8");
+  return [...new Set(value)].some((character) => endsAsCut(character) && mustWithhold(character + rest, form, true));
+};
+
+const mayHoldInLatin1 = (bytes: Buffer, form: string): boolean =>
+  (form.match(/[\u0080-\u00ff]/gu) ?? []).some((character) => bytes.includes(character.charCodeAt(0)));
+
+/**
+ * `mustWithhold` for bytes that a program or an API printed, before anything decodes them: they are read both as UTF-8
+ * and as Latin-1. When they lost their beginning (`truncated`), they may start with a part of a character; if it can be
+ * a part of one in `form`, it counts as that character.
+ */
+export const mustWithholdBytes = (bytes: Buffer, form: Redacted.Redacted<string>, truncated: boolean): boolean =>
+  mustWithhold(bytes.toString("utf8"), form, truncated) ||
+  (truncated && cutCharacterHolds(bytes, form)) ||
+  (mayHoldInLatin1(bytes, Redacted.value(form)) && mustWithhold(bytes.toString("latin1"), form, truncated));
 
 /** The error of a call whose result was withheld; it carries none of the result. */
 export const WITHHELD_MESSAGE = "Output withheld: it contained a Credential or Access token used in this call.";

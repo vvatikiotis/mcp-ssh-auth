@@ -237,6 +237,27 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         expect(uploadsLeft()).toBe("");
         await expectClosed(f);
       });
+
+      test.each([
+        ["in Latin-1", String.raw`printf 'captured: Pw-T\351st-123\n' >&2; exit 1`],
+        // The 1 MB (1048576 bytes) that the MCP server keeps starts at the second byte of `é`.
+        ["cut inside its character outside ASCII", String.raw`printf 'Pw-T\303\251st-123' >&2; head -c ${1_048_576 - 7} /dev/zero | tr '\0' x >&2; exit 1`],
+      ])("a sudo password with a character outside ASCII, printed %s: the output is withheld", async (_, line) => {
+        const password = "Pw-Tést-123";
+        sshd.exec(`echo 'pwuser:${password}' | chpasswd`);
+        try {
+          const { f } = await connected({ entry: `${password}\n` });
+          await writeFile(join(f.workDir, "app.conf"), "new\n");
+          shellFilesRun(inUploadStep(line));
+
+          const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: join(remote, "app.conf") });
+
+          expect(textOf(result)).toBe(EXPOSED_IN_UPLOAD);
+          await expectClosed(f);
+        } finally {
+          sshd.exec(`echo 'pwuser:${PWUSER_PASSWORD}' | chpasswd`);
+        }
+      });
     });
   });
 

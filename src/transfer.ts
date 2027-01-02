@@ -27,7 +27,7 @@ import { cleanUp, codeOf, errorCode, isMissing, nodeError } from "./files.ts";
 import { randomText } from "./random-text.ts";
 import type { RunResult } from "./run-process.ts";
 import { shQuote, sudoCommand, sudoThen } from "./shell.ts";
-import { mustWithhold } from "./withheld.ts";
+import { mustWithhold, mustWithholdBytes } from "./withheld.ts";
 import { clientNotStarted, runRemote, type ConnectionHandle } from "./ssh-args.ts";
 
 /** The largest file either tool moves, in bytes (100 MB). */
@@ -714,8 +714,9 @@ const getSuccessText = (o: {
  * True if what a step on the Host printed must be withheld because it carries the sudo password. Searches the combined
  * output, each stream alone (in the combined output, the other one may split a password), and the reason an error shows.
  */
-const holdsPassword = (result: RunResult, password: Redacted.Redacted<string>) =>
-  [result.out, result.stdoutTail, result.stderr, sshReason(result.stderr)].some((text) => mustWithhold(text, password, result.outTruncated));
+const holdsPassword = ({ bytes, stderr, outTruncated }: RunResult, password: Redacted.Redacted<string>) =>
+  [bytes.out, bytes.stdoutTail, bytes.stderr].some((printed) => mustWithholdBytes(printed, password, outTruncated)) ||
+  mustWithhold(sshReason(stderr), password, outTruncated);
 
 /** What came of undoing a stopped `ssh_put` or `ssh_put_sudo`. */
 interface Undone {
@@ -1185,7 +1186,7 @@ export const makeTransfers = (options: TransfersOptions): Transfers => {
       if (password !== undefined && holdsPassword(result, password)) {
         return yield* connections.withhold(host, "sudo");
       }
-      if (password !== undefined && mustWithhold(result.stdout?.toString("utf8") ?? "", password, false)) {
+      if (password !== undefined && result.stdout !== undefined && mustWithholdBytes(result.stdout, password, false)) {
         return yield* new ToolError({
           message: `Output withheld: ${where} contains the sudo password used in this call. The local file was not changed; the Connection to '${host}' stays open.`,
           cause: undefined,

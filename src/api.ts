@@ -12,8 +12,8 @@ import type { Connections } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type CredentialsOptions, readEntry } from "./credentials.ts";
 import { HttpError, type HttpResponse, sendHttp, type TlsOptions } from "./http-client.ts";
-import { cutForAgent, isContinuationByte } from "./output.ts";
-import { mustWithhold, WITHHELD_MESSAGE } from "./withheld.ts";
+import { cutCharacterLength, cutForAgent } from "./output.ts";
+import { mustWithhold, mustWithholdBytes, WITHHELD_MESSAGE } from "./withheld.ts";
 
 /** Each HTTP request may take this long, in milliseconds. Reading the Credential does not count. */
 export const API_TIMEOUT_MS = 15_000;
@@ -123,12 +123,7 @@ const BINARY_TYPES = /^(image|audio|video|font)\/|^application\/(octet-stream|pd
  */
 const isBinary = (response: HttpResponse) => {
   if (response.contentType !== undefined && BINARY_TYPES.test(response.contentType.trim())) return true;
-  let body = response.body;
-  if (response.truncated) {
-    let start = 0;
-    while (start < 3 && isContinuationByte(body[start])) start++;
-    body = body.subarray(start);
-  }
+  const body = response.truncated ? response.body.subarray(cutCharacterLength(response.body)) : response.body;
   if (body.includes(0)) return true;
   try {
     new TextDecoder("utf-8", { fatal: true }).decode(body);
@@ -195,9 +190,11 @@ export const makeApi = (options: ApiOptions): Api => {
       return Effect.succeed(entry.profile);
     });
 
-  /** Whether any of `texts` (each with whether it lost its beginning) carries one of `forms`. */
-  const leaked = (forms: ReadonlyArray<Redacted.Redacted<string>>, texts: ReadonlyArray<readonly [string, boolean]>) =>
-    forms.some((form) => texts.some(([text, truncated]) => mustWithhold(text, form, truncated)));
+  /** Whether any of `printed`, bytes or the text for the agent (each with whether it lost its beginning), carries one of `forms`. */
+  const leaked = (forms: ReadonlyArray<Redacted.Redacted<string>>, printed: ReadonlyArray<readonly [Buffer | string, boolean]>) =>
+    forms.some((form) =>
+      printed.some(([one, truncated]) => (typeof one === "string" ? mustWithhold(one, form, truncated) : mustWithholdBytes(one, form, truncated))),
+    );
 
   const withhold = (profile: ApiProfile) =>
     Effect.suspend(() => {
@@ -252,21 +249,16 @@ export const makeApi = (options: ApiOptions): Api => {
   };
 
   /**
-   * The status line, body text and cut output of a response, and whether any of them leaks one of `forms`. The bytes of
-   * the body and of the status text are read both as UTF-8 and as Latin-1; Node gives the status text as Latin-1.
+   * The status line, body text and cut output of a response, and whether any of them leaks one of `forms`. Node gives
+   * the status text as Latin-1.
    */
   const readResponse = (response: HttpResponse, forms: ReadonlyArray<Redacted.Redacted<string>>) => {
-    const body = response.body.toString("utf8");
-    const output = cutForAgent(body, response.truncated);
+    const output = cutForAgent(response.body.toString("utf8"), response.truncated);
     const statusLine = `HTTP ${response.status}${response.statusText === "" ? "" : ` ${response.statusText}`}`;
-    const bodyInLatin1 = response.body.toString("latin1");
-    const statusInUtf8 = Buffer.from(response.statusText, "latin1").toString("utf8");
     const leaks = leaked(forms, [
-      [body, response.truncated],
-      [bodyInLatin1, response.truncated],
+      [response.body, response.truncated],
       [output.shown, output.cut],
-      [statusLine, false],
-      [statusInUtf8, false],
+      [Buffer.from(statusLine, "latin1"), false],
     ]);
     return { statusLine, output, leaks };
   };
