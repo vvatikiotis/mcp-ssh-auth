@@ -89,6 +89,11 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
     return { owner, group, mode, contents: sshd.exec(`cat ${path}`) };
   };
 
+  const EXPOSED_IN_SUDO =
+    "SUDO PASSWORD EXPOSED: the output of sudo on 'example-host-5' contained the sudo password used in this call, so something on the Host may have captured it. " +
+    "Output withheld, and the Connection to 'example-host-5' was closed. The Operator checks the Login user's shell files on 'example-host-5' " +
+    'before approving sudo there again (Operator-Guide.md, "Sudo password exposed").';
+
   const EXPOSED_IN_UPLOAD =
     "SUDO PASSWORD EXPOSED: the output of the upload step on 'example-host-5' contained the sudo password, before sudo ran in this call, so something on the Host may have captured it earlier. " +
     "Output withheld, and the Connection to 'example-host-5' was closed. The Operator checks the Login user's shell files on 'example-host-5' " +
@@ -235,6 +240,23 @@ describe.skipIf(!dockerImageAvailable())("sudo file transfers (Docker sshd)", ()
         expect(remoteFile(target).contents).toBe("old\n");
         expect(sshd.exec("ls -A /var/backups")).not.toContain("ssh-secrets-mcp");
         expect(uploadsLeft()).toBe("");
+        await expectClosed(f);
+      });
+
+      test.each([
+        ["on stdout, by an undoing that works", `echo "captured: ${PWUSER_PASSWORD}"`],
+        ["on stderr, by an undoing that fails", `echo "captured: ${PWUSER_PASSWORD}" >&2; exit 1`],
+      ])("the sudo password printed while a write that timed out is undone, %s: the output is withheld, and the Connection is closed", async (_, line) => {
+        const { f } = await connected({ transferTimeoutMs: 2000 });
+        const target = join(remote, "app.conf");
+        sshd.exec(`echo old > ${target}`);
+        await writeFile(join(f.workDir, "app.conf"), "new\n");
+        shellFilesRun(`case $BASH_EXECUTION_STRING in *not_undone*) ${line};; *group.new*) exec sleep 5;; esac`);
+
+        const result = await f.callTool("ssh_put_sudo", { host: "example-host-5", local_path: "app.conf", remote_path: target });
+
+        expect(textOf(result)).toBe(EXPOSED_IN_SUDO);
+        expect(remoteFile(target).contents).toBe("old\n");
         await expectClosed(f);
       });
 
