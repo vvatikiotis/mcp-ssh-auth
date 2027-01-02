@@ -147,6 +147,23 @@ const ECHOES: ReadonlyArray<Pick<SecretForm, "name" | "auth" | "credential"> & {
   { name: "utf8-status", auth: BASIC, credential: PASSWORD, respond: (_req, res) => res.writeHead(200, Buffer.from(`Hello ${PASSWORD}`).toString("latin1")).end("ok") },
 ];
 
+const SPACED = " \tpa55 word\t ";
+
+/** An API that answers with the value of each header of the request, without the white space that HTTP drops around it. */
+const sendsHeadersBack: Respond = (req, res) => res.end(JSON.stringify(req.headers));
+
+/** Cases in which the Credential has white space at its start or its end. */
+const SPACES: typeof ECHOES = [
+  { name: "spaced-bearer", auth: BEARER, credential: SPACED, respond: sendsHeadersBack },
+  { name: "spaced-header", auth: HEADER, credential: SPACED, respond: sendsHeadersBack },
+  { name: "spaced-bearer-alone", auth: BEARER, credential: SPACED, respond: (_req, res) => res.end("you sent pa55 word, or not") },
+  { name: "spaced-header-cut", auth: HEADER, credential: SPACED, respond: (_req, res) => res.end(bodyCutBefore("word")) },
+  { name: "spaced-bearer-whole-cut", auth: BEARER, credential: SPACED, respond: (_req, res) => res.end(bodyCutBefore("rd\t ")) },
+];
+
+/** Calls with a Credential of white space only, whose result is not withheld. */
+const BLANK = [BEARER, HEADER, BASIC].map((auth, i) => ({ name: `blank-${i}`, auth, credential: " " }));
+
 const callWith = async (world: ApiWorld, { name, credential }: Pick<SecretForm, "name" | "credential">, respond: Respond) => {
   await (await programsOf(world)).answer(`${credential}\nsecond line\n`, 0);
   return callEach(world, name, respond);
@@ -156,16 +173,16 @@ const NO_LEAK = FORMS.filter(({ credential, value }) => value === credential).ma
 
 Given("the response contains any form of a Credential or Access token used in that call", async (world: WithheldWorld) => {
   const earlier = ["held", "renewed"].map((name) => ({ name, auth: CLIENT_CREDENTIALS }));
-  await startApi(world, profilesOf([...FORMS, ...ECHOES, ...NO_LEAK, ...earlier], await urlOfTestApi()), {});
+  await startApi(world, profilesOf([...FORMS, ...ECHOES, ...SPACES, ...BLANK, ...NO_LEAK, ...earlier], await urlOfTestApi()), {});
   const leaked: Leaked[] = [];
   for (const form of FORMS) leaked.push(...(await callWith(world, form, givingToken((_req, res) => res.end(`you sent ${form.value}, or not`)))));
-  for (const echo of ECHOES) leaked.push(...(await callWith(world, echo, echo.respond)));
+  for (const echo of [...ECHOES, ...SPACES]) leaked.push(...(await callWith(world, echo, echo.respond)));
   leaked.push(...(await leakTokenOfEarlierCall(world, "held", 1)), ...(await leakTokenOfEarlierCall(world, "renewed", 2)));
   world.leaked = leaked;
 });
 
 Then(/^it is withheld \(see `features\/withheld\.feature`\)$/, ({ leaked }: WithheldWorld) => {
-  expect(leaked).toHaveLength(2 * (7 + 4 + 2));
+  expect(leaked).toHaveLength(2 * (7 + 4 + 5 + 2));
   expectWithheld(leaked);
 });
 
@@ -176,7 +193,7 @@ Then("the forms checked are:", async (world: WithheldWorld, table: DataTable) =>
   const parts = [PASSWORD, ASCII_CREDENTIAL].flatMap((credential) => [credential.slice(0, -1), credential.slice(1)]);
   const body = `svc-reader, example-client, ${parts.join(", ")}, Access-Token-`;
   expect(FORMS.filter(({ value }) => body.includes(value))).toEqual([]);
-  for (const form of NO_LEAK) expectText(await callWith(world, form, givingToken((_req, res) => res.end(body))), `HTTP 200 OK\n${body}`);
+  for (const form of [...NO_LEAK, ...BLANK]) expectText(await callWith(world, form, givingToken((_req, res) => res.end(body))), `HTTP 200 OK\n${body}`);
 });
 
 const URLENCODED = [

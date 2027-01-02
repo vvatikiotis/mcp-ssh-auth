@@ -66,13 +66,20 @@ const formEncoded = (clientSecret: Redacted.Redacted<string>) => Redacted.make(f
 const clientSecretBasic = (clientId: string, clientSecret: Redacted.Redacted<string>) =>
   basicForm(formEncode(clientId), formEncoded(clientSecret));
 
+const isBlank = (form: Redacted.Redacted<string>) => Redacted.value(form).trim() === "";
+
+const headerForms = (credential: Redacted.Redacted<string>) => {
+  const trimmed = Redacted.make(Redacted.value(credential).trim());
+  return Redacted.value(trimmed) === Redacted.value(credential) ? [credential] : [credential, trimmed];
+};
+
 /** The Authorization of a profile whose Credential is sent as it is (every type but `client_credentials`). */
 const authorize = (auth: Exclude<ApiAuth, { type: "client_credentials" }>, credential: Redacted.Redacted<string>): Authorization => {
   switch (auth.type) {
     case "bearer":
-      return { headers: { Authorization: `Bearer ${Redacted.value(credential)}` }, forms: [credential] };
+      return { headers: { Authorization: `Bearer ${Redacted.value(credential)}` }, forms: headerForms(credential) };
     case "header":
-      return { headers: { [auth.name]: Redacted.value(credential) }, forms: [credential] };
+      return { headers: { [auth.name]: Redacted.value(credential) }, forms: headerForms(credential) };
     case "basic": {
       const encoded = basicForm(auth.user, credential);
       return { headers: { Authorization: `Basic ${Redacted.value(encoded)}` }, forms: [credential, encoded] };
@@ -190,10 +197,15 @@ export const makeApi = (options: ApiOptions): Api => {
       return Effect.succeed(entry.profile);
     });
 
-  /** Whether any of `printed`, bytes or the text for the agent (each with whether it lost its beginning), carries one of `forms`. */
+  /**
+   * Whether any of `printed`, bytes or the text for the agent (each with whether it lost its beginning), carries one of
+   * `forms`. A form of white space only is not searched for: almost every text holds it.
+   */
   const leaked = (forms: ReadonlyArray<Redacted.Redacted<string>>, printed: ReadonlyArray<readonly [Buffer | string, boolean]>) =>
-    forms.some((form) =>
-      printed.some(([one, truncated]) => (typeof one === "string" ? mustWithhold(one, form, truncated) : mustWithholdBytes(one, form, truncated))),
+    forms.some(
+      (form) =>
+        !isBlank(form) &&
+        printed.some(([one, truncated]) => (typeof one === "string" ? mustWithhold(one, form, truncated) : mustWithholdBytes(one, form, truncated))),
     );
 
   const withhold = (profile: ApiProfile) =>
