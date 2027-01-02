@@ -112,7 +112,6 @@ const tryApi = async (clientSecret: string, cases: ReadonlyArray<ApiCase>): Prom
 const body = (name: string, leaked: string): ApiCase => ({ name, leaked, from: "API", status: 200, body: around(leaked) });
 
 const PASSWORD_NOT_ASCII = "Pw-Tést-123";
-/** PASSWORD_NOT_ASCII for the `printf` of sh. */
 const PASSWORD_IN_LATIN_1 = String.raw`Pw-T\351st-123`;
 const LATIN_1_FILE = "/var/tmp/sst-latin-1.conf";
 
@@ -178,10 +177,8 @@ export const bodyCutBefore = (suffix: string) => `cut away\n${suffix}${Array.fro
 const cutBody = (leaked: string): ApiCase => ({ ...body(`a response body that starts with ${leaked}`, leaked), body: bodyCutBefore(leaked) });
 
 const KEPT_IN_MEMORY = 1_048_576;
-/** Output whose last 1 MB, which the MCP server keeps, starts with `kept`; the agent would see only its end. */
 const cutInMemory = (kept: Buffer) => Buffer.concat([Buffer.from("zzzz"), kept, Buffer.alloc(KEPT_IN_MEMORY - kept.length, "y")]);
 
-/** `text` without the first `bytes` bytes of its first character. */
 const cutInside = (text: string, bytes: number) => Buffer.from(text).subarray(bytes);
 
 const octal = (bytes: Buffer) => [...bytes].map((byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
@@ -202,7 +199,6 @@ const cutInsideBody = ([text, bytes]: readonly [string, number]): ApiCase => ({
   body: cutInMemory(cutInside(text, bytes)),
 });
 
-/** The result shows the end of output that was cut in memory. */
 const expectShown = ({ name, result }: Tried) => {
   expect(result.isError ?? false, `${name}: ${textOf(result)}`).toBe(false);
   expect(textOf(result), name).toMatch(/\[Output truncated: [^\]]*\]\ny+/);
@@ -230,10 +226,12 @@ Given("the output was truncated", async (world: World) => {
     ...fromApi,
     ...(await sudoCutInside("Pw-T€st-123", "€st-123")),
     ...(await tryApi(SECRET_TO_CUT, CUT_INSIDE_A_CHARACTER.map(cutInsideBody))),
+    ...(await tryApi("Client-é-Ü77", [{ ...body("a response body in Latin-1 that starts with a part", "-Ü77"), body: cutInMemory(Buffer.from("-Ü77", "latin1")) }])),
   ];
   world.notLeaked = [
     ...(await sudoCutInside("Pw-Test-1€23", "€23")),
     ...(await tryApi("Client-Secret-7€77", ([["€77", 1], ["€77", 2], ["ä€77", 1]] as const).map(cutInsideBody))),
+    ...(await tryApi("日", [cutInsideBody(["日", 2])])),
   ];
 });
 
@@ -248,7 +246,7 @@ Then(
         expect(textOf(tried.result), tried.name).toMatch(new RegExp(`\\[Output truncated: [^\\]]*\\]\\n${tried.leaked}`));
       }
     }
-    expect(world.notLeaked).toHaveLength(4);
+    expect(world.notLeaked).toHaveLength(5);
     for (const tried of world.notLeaked) expectShown(tried);
   },
 );

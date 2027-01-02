@@ -51,6 +51,13 @@ const HOUR_MS = 3_600_000;
 const TOKEN_REQUEST = `POST ${TOKEN_PATH}`;
 const REQUESTS: Readonly<Record<ApiTool, string>> = { api_get: "GET /a", api_write: "POST /a" };
 
+interface FailureNamingToken {
+  readonly status: string;
+  readonly body: string;
+  readonly shown: string;
+  readonly named?: string;
+}
+
 const startWithTokens = async (world: TokenWorld, names: ReadonlyArray<string>, options: Partial<FixtureOptions>) => {
   const { port } = await testApi();
   world.clock = testClock();
@@ -104,36 +111,6 @@ export const LEAKS: ReadonlyArray<Leak> = [
   { name: "header", text: () => OK, answer: (leaked, res) => res.writeHead(200, { "X-Token": leaked, "Set-Cookie": `token=${leaked}` }).end("ok") },
 ];
 
-const NOT_SHOWN = "The rest of its response is not shown: it names an access_token.";
-const TOKEN_IN_FAILURE = "Access-Token-in-a-failure";
-
-/** Failed token responses that hold an Access token, and what the error gives of each after the status code. */
-const FAILURES_WITH_TOKEN: ReadonlyArray<{ readonly status: string; readonly body: string; readonly shown: string }> = [
-  { status: "Bad", body: JSON.stringify({ access_token: TOKEN_IN_FAILURE, token_type: "Bearer", refresh_token: "Refresh-Token-1" }), shown: " Bad" },
-  {
-    status: "Bad",
-    body: JSON.stringify({ error: "invalid_scope", error_description: 'no "x"', error_uri: "/help", access_token: TOKEN_IN_FAILURE }),
-    shown: ' Bad\n{"error":"invalid_scope","error_description":"no \\"x\\"","error_uri":"/help"}',
-  },
-  { status: "Bad", body: JSON.stringify({ error: "invalid_scope", error_description: 5, access_token: null }), shown: ' Bad\n{"error":"invalid_scope"}' },
-  { status: "Bad", body: JSON.stringify({ error: "invalid_scope", error_description: `got ${TOKEN_IN_FAILURE}`, access_token: TOKEN_IN_FAILURE }), shown: "" },
-  { status: "Bad", body: JSON.stringify({ error: `got ${TOKEN_IN_FAILURE}`, data: [{ access_token: TOKEN_IN_FAILURE }] }), shown: "" },
-  { status: `Bad ${TOKEN_IN_FAILURE}`, body: JSON.stringify({ access_token: TOKEN_IN_FAILURE }), shown: "" },
-  { status: "Bad", body: String.raw`{"error":"invalid_scope","access\u005ftoken":"${TOKEN_IN_FAILURE}"}`, shown: ' Bad\n{"error":"invalid_scope"}' },
-  { status: "Bad", body: `access_token=${TOKEN_IN_FAILURE}&token_type=bearer`, shown: " Bad" },
-  { status: "Bad", body: `{"Access_Token":"${TOKEN_IN_FAILURE}"`, shown: " Bad" },
-];
-
-const failWithTokens = async (world: TokenWorld) => {
-  const { f, api } = world.server;
-  for (const { status, body, shown } of FAILURES_WITH_TOKEN) {
-    api.respond = (_req, res) => res.writeHead(400, status).end(body);
-    const tried = await callsOn(f, FAILING_PROFILE);
-    for (const { result } of tried) expect(result.isError, body).toBe(true);
-    expectText(tried, `The token request to API profile '${FAILING_PROFILE}' failed: HTTP 400${shown}\n${NOT_SHOWN}`);
-  }
-};
-
 Given("the MCP server holds an Access token", async (world: TokenWorld) => {
   const kept = await temporaryFolder(world, "sst-removed-");
   const temporary = await ownTemporaryFolder(world);
@@ -169,7 +146,6 @@ Then("it stays in MCP server memory only, is never written to disk, and is never
   const { f, api } = world.server;
   const { folders, notKept } = world.disk;
   await callWithEachLeak(world);
-  await failWithTokens(world);
   const token = "Access-Token-";
   expect(await filesHolding(folders, [token], f.passStore)).toEqual([]);
   expect(notKept, "removed files with no copy").toEqual([]);
@@ -177,7 +153,7 @@ Then("it stays in MCP server memory only, is never written to disk, and is never
   for (const path of written) await onLocal((fs) => fs.writeFileString(path, `before ${token}1 after`));
   expect(await filesHolding(folders, [token], f.passStore), "a token in a file").toEqual(written);
 
-  expect(world.messages.length, "one result for each call").toBe(2 + 2 * LEAKS.length + 2 * FAILURES_WITH_TOKEN.length);
+  expect(world.messages.length, "one result for each call").toBe(2 + 2 * LEAKS.length);
   expect(JSON.stringify(world.messages)).not.toContain(token);
   expect(f.warnings).toEqual([]);
   expect(world.watch.started.length).toBeGreaterThan(0);
@@ -361,7 +337,7 @@ const answerTokenRequests = async (world: TokenWorld, profile: string, cases: Re
 const TOKEN_FAILURES = [
   { name: "HTTP 302 Found", status: 302, body: "moved" },
   { name: "HTTP 400 Bad Request", status: 400, body: '{"error":"invalid_client"}' },
-  { name: "HTTP 401 Unauthorized", status: 401, body: '{"error":"unauthorized_client","error_description":"example-client"}' },
+  { name: "HTTP 401 Unauthorized", status: 401, body: '{"error":"invalid_token","error_description":"example-client"}' },
   { name: "HTTP 404 Not Found", status: 404, body: "" },
   { name: "HTTP 500 Internal Server Error", status: 500, body: '{"error":"server_error"}' },
   { name: "HTTP 503 Service Unavailable", status: 503, body: "down\nfor now\n" },
@@ -500,4 +476,81 @@ Then("for the API profile `example-host-2-keycloak` and the HTTP status 200 the 
   const text = error.toString();
   expect(text).toContain(`API profile '${KEYCLOAK}' answered HTTP 200 `);
   for (const { status, tried } of answered) expectText(tried, text.replace("HTTP 200", `HTTP ${status}`));
+});
+
+interface TriedFailure extends FailureNamingToken {
+  readonly tried: ReadonlyArray<Tried>;
+}
+
+interface NamingWorld extends TokenWorld {
+  failures: ReadonlyArray<TriedFailure>;
+}
+
+const TOKEN_IN_FAILURE = "Token-in-a-failure";
+
+const NAMING_A_TOKEN: ReadonlyArray<FailureNamingToken> = [
+  { status: "Bad", body: JSON.stringify({ access_token: TOKEN_IN_FAILURE, token_type: "Bearer", refresh_token: "Refresh-Token-1" }), shown: " Bad" },
+  {
+    status: "Bad",
+    body: JSON.stringify({ error: "invalid_scope", error_description: 'no "x"', error_uri: "/help", access_token: TOKEN_IN_FAILURE }),
+    shown: ' Bad\n{"error":"invalid_scope","error_description":"no \\"x\\"","error_uri":"/help"}',
+  },
+  { status: "Bad", body: JSON.stringify({ error: "invalid_scope", error_description: 5, access_token: null }), shown: ' Bad\n{"error":"invalid_scope"}' },
+  { status: "Bad", body: JSON.stringify({ error: "invalid_scope", error_description: `got ${TOKEN_IN_FAILURE}`, access_token: TOKEN_IN_FAILURE }), shown: "" },
+  { status: "Bad", body: JSON.stringify({ error: `got ${TOKEN_IN_FAILURE}`, data: [{ access_token: TOKEN_IN_FAILURE }] }), shown: "" },
+  { status: `Bad ${TOKEN_IN_FAILURE}`, body: JSON.stringify({ access_token: TOKEN_IN_FAILURE }), shown: "" },
+  { status: "Bad", body: String.raw`{"error":"invalid_scope","access\u005ftoken":"${TOKEN_IN_FAILURE}"}`, shown: ' Bad\n{"error":"invalid_scope"}' },
+  { status: "Bad", body: `access_token=${TOKEN_IN_FAILURE}&token_type=bearer`, shown: "" },
+  { status: "Bad", body: `{"Access_Token":"${TOKEN_IN_FAILURE}"`, shown: "" },
+  { status: "Bad", body: String.raw`{"access\u005ftoken":"${TOKEN_IN_FAILURE}"`, shown: "" },
+  { status: `Bad access_token=${TOKEN_IN_FAILURE}`, body: "no", shown: "" },
+  { status: "Bad", body: JSON.stringify({ error: "server_error", error_description: `access_token=${TOKEN_IN_FAILURE} rejected` }), shown: "" },
+  { status: "Bad", body: JSON.stringify({ error: `upstream said ${JSON.stringify({ access_token: TOKEN_IN_FAILURE })}` }), shown: "" },
+  { status: "Bad", body: JSON.stringify({ error: "x", error_uri: `https://x/cb#access_token=${TOKEN_IN_FAILURE}` }), shown: "" },
+  { status: "Bad", body: JSON.stringify({ error: `got ${TOKEN_IN_FAILURE}`, access_token: { values: [TOKEN_IN_FAILURE] } }), shown: "" },
+  { status: "Bad", body: `{"error":"got ${TOKEN_IN_FAILURE}","access_token":"${TOKEN_IN_FAILURE}","access_token":"other"}`, shown: "" },
+  { status: "Bad", body: JSON.stringify({ error: "invalid_scope", access_token_lifetime: 4 }), shown: ' Bad\n{"error":"invalid_scope"}' },
+  { status: "Bad", body: JSON.stringify({ error: "invalid_scope", refresh_token: TOKEN_IN_FAILURE }), shown: ' Bad\n{"error":"invalid_scope"}', named: "a refresh_token" },
+  { status: "Bad", body: JSON.stringify({ error: "invalid_scope", id_token: TOKEN_IN_FAILURE }), shown: ' Bad\n{"error":"invalid_scope"}', named: "an id_token" },
+  { status: "Bad", body: JSON.stringify({ error: `sent\nid_token=${TOKEN_IN_FAILURE}` }), shown: "", named: "an id_token" },
+];
+
+Given("a failed token response names an `access_token`, a `refresh_token` or an `id_token` in its status text or its body", async (world: NamingWorld) => {
+  const { f, api } = await startWithTokens(world, [FAILING_PROFILE], {});
+  const failures: TriedFailure[] = [];
+  for (const failure of NAMING_A_TOKEN) {
+    api.respond = (_req, res) => res.writeHead(400, failure.status).end(failure.body);
+    failures.push({ ...failure, tried: await callsOn(f, FAILING_PROFILE) });
+  }
+  world.failures = failures;
+});
+
+const expectShown = (failures: ReadonlyArray<TriedFailure>) => {
+  expect(failures.length).toBeGreaterThan(0);
+  for (const { body, shown, tried } of failures) {
+    for (const { result } of tried) {
+      expect(result.isError, body).toBe(true);
+      expect(textOf(result), body).not.toContain(TOKEN_IN_FAILURE);
+      expect(textOf(result).split("\n").slice(0, -1).join("\n"), body).toBe(`The token request to API profile '${FAILING_PROFILE}' failed: HTTP 400${shown}`);
+    }
+  }
+};
+
+Then("the error shows its HTTP status, and of its body only the texts of `error`, `error_description` and `error_uri`", ({ failures }: NamingWorld) => {
+  expectShown(failures.filter(({ shown }) => shown !== ""));
+});
+
+Then("the error shows only the status code when the status text or one of these fields can hold the token", ({ failures }: NamingWorld) => {
+  expectShown(failures.filter(({ shown }) => shown === ""));
+});
+
+Then("the error ends with the name of the token, for example:", ({ failures }: NamingWorld, example: DocString) => {
+  for (const { body, named = "an access_token", tried } of failures) {
+    for (const { result } of tried) expect(textOf(result).split("\n").at(-1), body).toBe(example.toString().replace("an access_token", named));
+  }
+});
+
+Then("the API profile is not blocked", async ({ server: { f, api } }: NamingWorld) => {
+  api.respond = issueTokens({});
+  expectText(await callsOn(f, FAILING_PROFILE), OK);
 });

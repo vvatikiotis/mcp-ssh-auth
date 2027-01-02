@@ -107,8 +107,8 @@ export const mustWithhold = (text: string, form: Redacted.Redacted<string>, trun
 
 const cutCharacterHolds = (bytes: Buffer, form: Redacted.Redacted<string>): boolean => {
   const length = cutCharacterLength(bytes);
-  if (length === 0) return false;
   const value = Redacted.value(form);
+  if (length === 0 || value.length < MIN_SUFFIX) return false;
   const endsAsCut = (character: string) => {
     const whole = Buffer.from(character, "utf8");
     return whole.length > length && whole.subarray(-length).equals(bytes.subarray(0, length));
