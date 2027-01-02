@@ -46,6 +46,7 @@ export interface TokenWorld extends ApiWorld {
 
 /** The `client_credentials` profile in the error texts of `features/`. */
 export const KEYCLOAK = "example-host-2-keycloak";
+const FAILING_PROFILE = "fails";
 const HOUR_MS = 3_600_000;
 const TOKEN_REQUEST = `POST ${TOKEN_PATH}`;
 const REQUESTS: Readonly<Record<ApiTool, string>> = { api_get: "GET /a", api_write: "POST /a" };
@@ -103,12 +104,42 @@ export const LEAKS: ReadonlyArray<Leak> = [
   { name: "header", text: () => OK, answer: (leaked, res) => res.writeHead(200, { "X-Token": leaked, "Set-Cookie": `token=${leaked}` }).end("ok") },
 ];
 
+const NOT_SHOWN = "The rest of its response is not shown: it names an access_token.";
+const TOKEN_IN_FAILURE = "Access-Token-in-a-failure";
+
+/** Failed token responses that hold an Access token, and what the error gives of each after the status code. */
+const FAILURES_WITH_TOKEN: ReadonlyArray<{ readonly status: string; readonly body: string; readonly shown: string }> = [
+  { status: "Bad", body: JSON.stringify({ access_token: TOKEN_IN_FAILURE, token_type: "Bearer", refresh_token: "Refresh-Token-1" }), shown: " Bad" },
+  {
+    status: "Bad",
+    body: JSON.stringify({ error: "invalid_scope", error_description: 'no "x"', error_uri: "/help", access_token: TOKEN_IN_FAILURE }),
+    shown: ' Bad\n{"error":"invalid_scope","error_description":"no \\"x\\"","error_uri":"/help"}',
+  },
+  { status: "Bad", body: JSON.stringify({ error: "invalid_scope", error_description: 5, access_token: null }), shown: ' Bad\n{"error":"invalid_scope"}' },
+  { status: "Bad", body: JSON.stringify({ error: "invalid_scope", error_description: `got ${TOKEN_IN_FAILURE}`, access_token: TOKEN_IN_FAILURE }), shown: "" },
+  { status: "Bad", body: JSON.stringify({ error: `got ${TOKEN_IN_FAILURE}`, data: [{ access_token: TOKEN_IN_FAILURE }] }), shown: "" },
+  { status: `Bad ${TOKEN_IN_FAILURE}`, body: JSON.stringify({ access_token: TOKEN_IN_FAILURE }), shown: "" },
+  { status: "Bad", body: String.raw`{"error":"invalid_scope","access\u005ftoken":"${TOKEN_IN_FAILURE}"}`, shown: ' Bad\n{"error":"invalid_scope"}' },
+  { status: "Bad", body: `access_token=${TOKEN_IN_FAILURE}&token_type=bearer`, shown: " Bad" },
+  { status: "Bad", body: `{"Access_Token":"${TOKEN_IN_FAILURE}"`, shown: " Bad" },
+];
+
+const failWithTokens = async (world: TokenWorld) => {
+  const { f, api } = world.server;
+  for (const { status, body, shown } of FAILURES_WITH_TOKEN) {
+    api.respond = (_req, res) => res.writeHead(400, status).end(body);
+    const tried = await callsOn(f, FAILING_PROFILE);
+    for (const { result } of tried) expect(result.isError, body).toBe(true);
+    expectText(tried, `The token request to API profile '${FAILING_PROFILE}' failed: HTTP 400${shown}\n${NOT_SHOWN}`);
+  }
+};
+
 Given("the MCP server holds an Access token", async (world: TokenWorld) => {
   const kept = await temporaryFolder(world, "sst-removed-");
   const temporary = await ownTemporaryFolder(world);
   const notKept: string[] = [];
   world.watch = watchPrograms(world);
-  const { f, api } = await startWithTokens(world, [EXAMPLE_PROFILE, ...profilesFor(LEAKS.map(({ name }) => name))], {
+  const { f, api } = await startWithTokens(world, [EXAMPLE_PROFILE, FAILING_PROFILE, ...profilesFor(LEAKS.map(({ name }) => name))], {
     fileSystem: keepingRemoved(kept, notKept),
   });
   world.disk = { folders: [f.dir, temporary, kept], notKept };
@@ -138,6 +169,7 @@ Then("it stays in MCP server memory only, is never written to disk, and is never
   const { f, api } = world.server;
   const { folders, notKept } = world.disk;
   await callWithEachLeak(world);
+  await failWithTokens(world);
   const token = "Access-Token-";
   expect(await filesHolding(folders, [token], f.passStore)).toEqual([]);
   expect(notKept, "removed files with no copy").toEqual([]);
@@ -145,7 +177,7 @@ Then("it stays in MCP server memory only, is never written to disk, and is never
   for (const path of written) await onLocal((fs) => fs.writeFileString(path, `before ${token}1 after`));
   expect(await filesHolding(folders, [token], f.passStore), "a token in a file").toEqual(written);
 
-  expect(world.messages.length, "one result for each call").toBe(2 + 2 * LEAKS.length);
+  expect(world.messages.length, "one result for each call").toBe(2 + 2 * LEAKS.length + 2 * FAILURES_WITH_TOKEN.length);
   expect(JSON.stringify(world.messages)).not.toContain(token);
   expect(f.warnings).toEqual([]);
   expect(world.watch.started.length).toBeGreaterThan(0);
@@ -331,7 +363,7 @@ const TOKEN_FAILURES = [
   { name: "HTTP 400 Bad Request", status: 400, body: '{"error":"invalid_client"}' },
   { name: "HTTP 401 Unauthorized", status: 401, body: '{"error":"unauthorized_client","error_description":"example-client"}' },
   { name: "HTTP 404 Not Found", status: 404, body: "" },
-  { name: "HTTP 500 Internal Server Error", status: 500, body: '{"access_token":"Access-Token-1","token_type":"Bearer"}' },
+  { name: "HTTP 500 Internal Server Error", status: 500, body: '{"error":"server_error"}' },
   { name: "HTTP 503 Service Unavailable", status: 503, body: "down\nfor now\n" },
 ];
 

@@ -107,6 +107,24 @@ const parseJson = (text: string): unknown => {
 
 const isJsonObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
+const ACCESS_TOKEN_NAME = /access_token/iu;
+
+/** Each `access_token` in the JSON of a failed token response, and its error fields (RFC 6749, section 5.2) as JSON. */
+const readTokenFailure = (body: string): { readonly tokens: ReadonlyArray<Redacted.Redacted<string>>; readonly errorFields: string } => {
+  const tokens: Array<Redacted.Redacted<string>> = [];
+  try {
+    const parsed: unknown = JSON.parse(body, (name, value: unknown) => {
+      if (ACCESS_TOKEN_NAME.test(name) && value !== null) tokens.push(Redacted.make(String(value)));
+      return value;
+    });
+    const fields = isJsonObject(parsed) ? parsed : {};
+    const shown = ["error", "error_description", "error_uri"].filter((name) => typeof fields[name] === "string");
+    return { tokens, errorFields: shown.length === 0 ? "" : JSON.stringify(fields, shown) };
+  } catch {
+    return { tokens, errorFields: "" };
+  }
+};
+
 /** The `expires_in` of a token response, in seconds, if it is a positive number. */
 const expiresIn = (value: unknown): number | undefined => {
   const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN;
@@ -276,6 +294,28 @@ export const makeApi = (options: ApiOptions): Api => {
   };
 
   /**
+   * What the error shows of a failed token response that names an `access_token`: its status and its error fields, and
+   * only the status code when those hold that token. `undefined` when it names none.
+   */
+  const failureWithToken = (response: HttpResponse, forms: ReadonlyArray<Redacted.Redacted<string>>): string | undefined => {
+    const body = response.body.toString("utf8");
+    const { tokens, errorFields } = readTokenFailure(body);
+    if (tokens.length === 0 && !ACCESS_TOKEN_NAME.test(body)) return undefined;
+    const { statusLine, output, leaks } = readResponse({ ...response, body: Buffer.from(errorFields), truncated: false }, [...forms, ...tokens]);
+    const shown = leaks ? `HTTP ${response.status}` : `${statusLine}${errorFields === "" ? "" : `\n${output.text}`}`;
+    return `${shown}\nThe rest of its response is not shown: it names an access_token.`;
+  };
+
+  /** The failure of a token request that the API answered with a status other than success. */
+  const tokenRequestFailed = (profile: ApiProfile, response: HttpResponse, forms: ReadonlyArray<Redacted.Redacted<string>>) =>
+    Effect.gen(function* () {
+      const { statusLine, output, leaks } = readResponse(response, forms);
+      if (leaks) return yield* withhold(profile);
+      const shown = failureWithToken(response, forms) ?? `${statusLine}${isBinary(response) ? "" : `\n${output.text}`}`;
+      return yield* new ToolError({ message: `The token request to API profile '${profile.name}' failed: ${shown}`, cause: undefined });
+    });
+
+  /**
    * Trade the client secret for an Access token at the profile's `token_path` (`client_secret_basic`). The token is
    * added to `forms` and held for later calls; a successful token response never reaches the agent.
    */
@@ -306,15 +346,7 @@ export const makeApi = (options: ApiOptions): Api => {
         return yield* new ToolError({ message: yield* failureText(profile, "the token request", sent.failure), cause: sent.failure });
       }
       const response = sent.success;
-      if (response.status < 200 || response.status > 299) {
-        const { statusLine, output, leaks } = readResponse(response, forms);
-        if (leaks) return yield* withhold(profile);
-        const shown = isBinary(response) ? "" : `\n${output.text}`;
-        return yield* new ToolError({
-          message: `The token request to API profile '${profile.name}' failed: ${statusLine}${shown}`,
-          cause: undefined,
-        });
-      }
+      if (response.status < 200 || response.status > 299) return yield* tokenRequestFailed(profile, response, forms);
       const parsed = parseJson(response.body.toString("utf8"));
       const fields: Record<string, unknown> = isJsonObject(parsed) ? parsed : {};
       const token = fields.access_token;
