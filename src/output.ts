@@ -6,7 +6,16 @@ export const AGENT_MAX_BYTES = 50 * 1024;
 const lineCount = (text: string) => (text === "" ? 0 : text.replace(/\n$/, "").split("\n").length);
 
 /** True if `byte` continues a UTF-8 character (`10xxxxxx`); `undefined`, a read past the end, is not. */
-export const isContinuationByte = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
+const isContinuationByte = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
+
+const LONGEST_CHARACTER = 4;
+
+/** How many bytes at the start of `bytes`, which lost their beginning, are the rest of a UTF-8 character that the cut fell in. */
+export const cutCharacterLength = (bytes: Uint8Array): number => {
+  let length = 0;
+  while (length < LONGEST_CHARACTER - 1 && isContinuationByte(bytes[length])) length++;
+  return length;
+};
 
 /** The last `max` bytes of `text`, starting on a whole UTF-8 character. */
 const lastBytes = (text: string, max: number): string => {

@@ -553,6 +553,14 @@ Feature: Calling a REST API
       And a response contains `urlencode(secret)` (see `id-api-token-client-secret-basic`)
       Then it is withheld as in `id-api-response-withheld`
 
+    @id-api-response-withheld-spaces
+    Scenario: A Credential with white space at its start or its end
+      HTTP drops the white space around the value of a header, and a program may print the Credential without it.
+
+      Given the Credential of an API profile has white space at its start or its end
+      Then the check of `id-api-response-withheld` also looks for the Credential without that white space
+      But it does not look for a Credential of white space only, which almost every response holds
+
     @id-api-response-withheld-covers
     Scenario: What the check covers
       Given an API call
@@ -567,6 +575,19 @@ Feature: Calling a REST API
     Scenario: A failed token response
       Given a failed token response
       Then it reaches the agent only if it passes the check of `id-api-response-withheld`
+
+    @id-api-token-response-failed-names-token
+    Scenario: A failed token response that names a token
+      The token can be in any part of such a response.
+
+      Given a failed token response names an `access_token`, a `refresh_token` or an `id_token` in its status text or its body
+      Then the error shows its HTTP status, and of its body only the texts of `error`, `error_description` and `error_uri`
+      And the error shows only the status code when the status text or one of these fields can hold the token
+      And the error ends with the name of the token, for example:
+        """
+        The rest of its response is not shown: it names an access_token.
+        """
+      And the API profile is not blocked
 
     @id-api-response-withheld-truncation
     Scenario: The truncation rule applies to every form

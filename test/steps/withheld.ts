@@ -43,9 +43,14 @@ interface SudoCase {
 
 const prints = (name: string, leaked: string, command: string): SudoCase => ({ name, leaked, tool: "ssh_run_sudo", args: { command } });
 
-const trySudo = async (world: World, cases: ReadonlyArray<SudoCase>): Promise<Tried[]> => {
+const trySudo = async (world: World, password: string, cases: ReadonlyArray<SudoCase>): Promise<Tried[]> => {
   const sshd = await dockerSshd(world);
-  return withFakePass(`${PWUSER_PASSWORD}\n`, async (passPath) => {
+  const setPassword = (to: string) => sshd.exec(`echo 'pwuser:${to}' | chpasswd`);
+  world.context.onTestFinished(() => {
+    setPassword(PWUSER_PASSWORD);
+  });
+  setPassword(password);
+  return withFakePass(`${password}\n`, async (passPath) => {
     const fixture = await startFixture({
       config: `hosts:\n  example-host-5: { sudo: true }\npass_path: ${passPath}\n`,
       sshConfig: `${sshd.hostBlock("example-host-5", "pwuser")}Host *\n  IdentityFile ${sshd.clientKey}\n  IdentitiesOnly yes\n`,
@@ -69,7 +74,7 @@ interface ApiCase {
   readonly leaked: string;
   readonly from: "token endpoint" | "API";
   readonly status: number;
-  readonly body: string;
+  readonly body: string | Buffer;
 }
 
 const tryApi = async (clientSecret: string, cases: ReadonlyArray<ApiCase>): Promise<Tried[]> => {
@@ -106,6 +111,10 @@ const tryApi = async (clientSecret: string, cases: ReadonlyArray<ApiCase>): Prom
 
 const body = (name: string, leaked: string): ApiCase => ({ name, leaked, from: "API", status: 200, body: around(leaked) });
 
+const PASSWORD_NOT_ASCII = "Pw-Tést-123";
+const PASSWORD_IN_LATIN_1 = String.raw`Pw-T\351st-123`;
+const LATIN_1_FILE = "/var/tmp/sst-latin-1.conf";
+
 const expectWithheld = ({ name, result }: Tried) => {
   expect(textOf(result), name).toMatch(/Output withheld/);
   expect(textOf(result), name).toMatch(/contain(?:ed|s) (the sudo password|a Credential or Access token) used in this call/);
@@ -115,9 +124,20 @@ const expectWithheld = ({ name, result }: Tried) => {
 Given(
   /^any result(?: \(output, response body, error text\))? contains any form of a Credential or Access token used in that call$/,
   async (world: World) => {
-    const fromSudo = await trySudo(world, [
+    const fromSudo = await trySudo(world, PWUSER_PASSWORD, [
       prints("sudo output", PWUSER_PASSWORD, `echo '${around(PWUSER_PASSWORD)}'`),
       prints("sudo error text", PWUSER_PASSWORD, `echo '${around(PWUSER_PASSWORD)}' >&2; exit 1`),
+    ]);
+    const sshd = await dockerSshd(world);
+    world.context.onTestFinished(() => {
+      sshd.exec(`rm -f ${LATIN_1_FILE}`);
+    });
+    sshd.exec(`printf 'password=${PASSWORD_IN_LATIN_1}' > ${LATIN_1_FILE}`);
+    const notAscii = await trySudo(world, PASSWORD_NOT_ASCII, [
+      prints("sudo output in UTF-8", PASSWORD_NOT_ASCII, `printf '${around(PASSWORD_NOT_ASCII)}'`),
+      prints("sudo output in Latin-1", PASSWORD_NOT_ASCII, `printf '${around(PASSWORD_IN_LATIN_1)}'`),
+      prints("sudo error text in Latin-1", PASSWORD_NOT_ASCII, `printf '${around(PASSWORD_IN_LATIN_1)}' >&2; exit 1`),
+      { name: "a file in Latin-1", leaked: PASSWORD_NOT_ASCII, tool: "ssh_get_sudo", args: { remote_path: LATIN_1_FILE, local_path: "downloaded" } },
     ]);
     const fromApi = await tryApi(CLIENT_SECRET, [
       body("a response body with the client secret", CLIENT_SECRET),
@@ -126,7 +146,7 @@ Given(
       { ...body("the error text of the API", ACCESS_TOKEN), status: 403 },
       { ...body("the error text of the token endpoint", CLIENT_SECRET), from: "token endpoint", status: 400 },
     ]);
-    world.tried = [...fromSudo, ...fromApi];
+    world.tried = [...fromSudo, ...notAscii, ...fromApi];
   },
 );
 
@@ -156,17 +176,63 @@ export const bodyCutBefore = (suffix: string) => `cut away\n${suffix}${Array.fro
 
 const cutBody = (leaked: string): ApiCase => ({ ...body(`a response body that starts with ${leaked}`, leaked), body: bodyCutBefore(leaked) });
 
+const KEPT_IN_MEMORY = 1_048_576;
+const cutInMemory = (kept: Buffer) => Buffer.concat([Buffer.from("zzzz"), kept, Buffer.alloc(KEPT_IN_MEMORY - kept.length, "y")]);
+
+const cutInside = (text: string, bytes: number) => Buffer.from(text).subarray(bytes);
+
+const octal = (bytes: Buffer) => [...bytes].map((byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
+
+const SECRET_TO_CUT = "Pä€😀-z€123";
+const CUT_INSIDE_A_CHARACTER: ReadonlyArray<readonly [string, number]> = [
+  ["ä€😀-z€123", 1],
+  ["€😀-z€123", 1],
+  ["€😀-z€123", 2],
+  ["😀-z€123", 1],
+  ["😀-z€123", 3],
+  [String.raw`€\ud83d\uDE00-z\u20ac123`, 1],
+  ["€123", 2],
+];
+
+const cutInsideBody = ([text, bytes]: readonly [string, number]): ApiCase => ({
+  ...body(`a response body that starts inside the first character of ${text}, ${bytes} bytes in`, text),
+  body: cutInMemory(cutInside(text, bytes)),
+});
+
+const expectShown = ({ name, result }: Tried) => {
+  expect(result.isError ?? false, `${name}: ${textOf(result)}`).toBe(false);
+  expect(textOf(result), name).toMatch(/\[Output truncated: [^\]]*\]\ny+/);
+};
+
 Given("the output was truncated", async (world: World) => {
   const suffixes = (secret: string) => [secret.slice(-4), secret.slice(-3)];
   const fromSudo = await trySudo(
     world,
+    PWUSER_PASSWORD,
     suffixes(PWUSER_PASSWORD).map((leaked) => prints(`sudo output that starts with ${leaked}`, leaked, sudoCutBefore(leaked))),
   );
   const fromApi = await tryApi(
     CLIENT_SECRET,
     suffixes(ACCESS_TOKEN).map(cutBody),
   );
-  world.tried = [...fromSudo, ...fromApi];
+  const sudoCutInside = (password: string, text: string) => {
+    const kept = cutInside(text, 2);
+    return trySudo(world, password, [
+      prints(`sudo output that starts inside the first character of ${text}`, text, `printf 'zzzz${octal(kept)}'; head -c ${KEPT_IN_MEMORY - kept.length} /dev/zero | tr '\\0' y`),
+    ]);
+  };
+  world.tried = [
+    ...fromSudo,
+    ...fromApi,
+    ...(await sudoCutInside("Pw-T€st-123", "€st-123")),
+    ...(await tryApi(SECRET_TO_CUT, CUT_INSIDE_A_CHARACTER.map(cutInsideBody))),
+    ...(await tryApi("Client-é-Ü77", [{ ...body("a response body in Latin-1 that starts with a part", "-Ü77"), body: cutInMemory(Buffer.from("-Ü77", "latin1")) }])),
+  ];
+  world.notLeaked = [
+    ...(await sudoCutInside("Pw-Test-1€23", "€23")),
+    ...(await tryApi("Client-Secret-7€77", ([["€77", 1], ["€77", 2], ["ä€77", 1]] as const).map(cutInsideBody))),
+    ...(await tryApi("日", [cutInsideBody(["日", 2])])),
+  ];
 });
 
 Then(
@@ -180,6 +246,8 @@ Then(
         expect(textOf(tried.result), tried.name).toMatch(new RegExp(`\\[Output truncated: [^\\]]*\\]\\n${tried.leaked}`));
       }
     }
+    expect(world.notLeaked).toHaveLength(5);
+    for (const tried of world.notLeaked) expectShown(tried);
   },
 );
 
@@ -238,7 +306,7 @@ Given(
       sshd.exec(`rm -f ${file}`);
     });
     sshd.exec(`printf %s '{"password":"${inFile}"}' > ${file}`);
-    const fromSudo = await trySudo(world, [
+    const fromSudo = await trySudo(world, PWUSER_PASSWORD, [
       prints("sudo output", inPrint, `printf %s '${around(inPrint)}'`),
       prints("sudo error text", inPrint, `printf %s '${around(inPrint)}' >&2; exit 1`),
       ...[String.raw`\u0074-123`, "002D123", String.raw`D\u00312\u0033`].map((suffix) => prints(`sudo output that starts with ${suffix}`, suffix, sudoCutBefore(suffix))),

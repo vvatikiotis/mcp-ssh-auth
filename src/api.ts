@@ -12,8 +12,8 @@ import type { Connections } from "./connections.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
 import { type CredentialsOptions, readEntry } from "./credentials.ts";
 import { HttpError, type HttpResponse, sendHttp, type TlsOptions } from "./http-client.ts";
-import { cutForAgent, isContinuationByte } from "./output.ts";
-import { mustWithhold, WITHHELD_MESSAGE } from "./withheld.ts";
+import { cutCharacterLength, cutForAgent } from "./output.ts";
+import { mustWithhold, mustWithholdBytes, WITHHELD_MESSAGE } from "./withheld.ts";
 
 /** Each HTTP request may take this long, in milliseconds. Reading the Credential does not count. */
 export const API_TIMEOUT_MS = 15_000;
@@ -66,16 +66,23 @@ const formEncoded = (clientSecret: Redacted.Redacted<string>) => Redacted.make(f
 const clientSecretBasic = (clientId: string, clientSecret: Redacted.Redacted<string>) =>
   basicForm(formEncode(clientId), formEncoded(clientSecret));
 
+const isBlank = (form: Redacted.Redacted<string>) => Redacted.value(form).trim() === "";
+
+const withAndWithoutSpaceAround = (credential: Redacted.Redacted<string>) => {
+  const trimmed = Redacted.make(Redacted.value(credential).trim());
+  return Redacted.value(trimmed) === Redacted.value(credential) ? [credential] : [credential, trimmed];
+};
+
 /** The Authorization of a profile whose Credential is sent as it is (every type but `client_credentials`). */
 const authorize = (auth: Exclude<ApiAuth, { type: "client_credentials" }>, credential: Redacted.Redacted<string>): Authorization => {
   switch (auth.type) {
     case "bearer":
-      return { headers: { Authorization: `Bearer ${Redacted.value(credential)}` }, forms: [credential] };
+      return { headers: { Authorization: `Bearer ${Redacted.value(credential)}` }, forms: withAndWithoutSpaceAround(credential) };
     case "header":
-      return { headers: { [auth.name]: Redacted.value(credential) }, forms: [credential] };
+      return { headers: { [auth.name]: Redacted.value(credential) }, forms: withAndWithoutSpaceAround(credential) };
     case "basic": {
       const encoded = basicForm(auth.user, credential);
-      return { headers: { Authorization: `Basic ${Redacted.value(encoded)}` }, forms: [credential, encoded] };
+      return { headers: { Authorization: `Basic ${Redacted.value(encoded)}` }, forms: [...withAndWithoutSpaceAround(credential), encoded] };
     }
   }
 };
@@ -100,6 +107,45 @@ const parseJson = (text: string): unknown => {
 
 const isJsonObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
+const TOKEN_NAMES = [
+  { name: "access_token", withArticle: "an access_token" },
+  { name: "refresh_token", withArticle: "a refresh_token" },
+  { name: "id_token", withArticle: "an id_token" },
+] as const;
+
+const tokensNamedIn = (text: string): ReadonlyArray<string> =>
+  (text.match(/access_token|refresh_token|(?<!val)id_token/giu) ?? []).map((name) => name.toLowerCase());
+
+const readUnicodeEscapes = (text: string) =>
+  text.replace(/\\u([0-9a-f]{4})/giu, (_, digits: string) => String.fromCharCode(Number.parseInt(digits, 16)));
+
+const stringsIn = (value: unknown): ReadonlyArray<string> =>
+  typeof value === "string" ? [value] : isJsonObject(value) ? Object.values(value).flatMap(stringsIn) : [];
+
+interface TokenFailure {
+  readonly tokens: ReadonlyArray<Redacted.Redacted<string>>;
+  readonly namesRead: number;
+  readonly errorFields: string;
+}
+
+const readTokenFailure = (body: string): TokenFailure => {
+  const tokens: Array<Redacted.Redacted<string>> = [];
+  let namesRead = 0;
+  try {
+    const parsed: unknown = JSON.parse(body, (name, value: unknown) => {
+      const named = tokensNamedIn(name).length;
+      namesRead += named;
+      if (named > 0) tokens.push(...stringsIn(value).map((token) => Redacted.make(token)));
+      return value;
+    });
+    const fields = isJsonObject(parsed) ? parsed : {};
+    const shown = ["error", "error_description", "error_uri"].filter((name) => typeof fields[name] === "string");
+    return { tokens, namesRead, errorFields: shown.length === 0 ? "" : JSON.stringify(fields, shown) };
+  } catch {
+    return { tokens: [], namesRead: 0, errorFields: "" };
+  }
+};
+
 /** The `expires_in` of a token response, in seconds, if it is a positive number. */
 const expiresIn = (value: unknown): number | undefined => {
   const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN;
@@ -123,12 +169,7 @@ const BINARY_TYPES = /^(image|audio|video|font)\/|^application\/(octet-stream|pd
  */
 const isBinary = (response: HttpResponse) => {
   if (response.contentType !== undefined && BINARY_TYPES.test(response.contentType.trim())) return true;
-  let body = response.body;
-  if (response.truncated) {
-    let start = 0;
-    while (start < 3 && isContinuationByte(body[start])) start++;
-    body = body.subarray(start);
-  }
+  const body = response.truncated ? response.body.subarray(cutCharacterLength(response.body)) : response.body;
   if (body.includes(0)) return true;
   try {
     new TextDecoder("utf-8", { fatal: true }).decode(body);
@@ -195,9 +236,13 @@ export const makeApi = (options: ApiOptions): Api => {
       return Effect.succeed(entry.profile);
     });
 
-  /** Whether any of `texts` (each with whether it lost its beginning) carries one of `forms`. */
-  const leaked = (forms: ReadonlyArray<Redacted.Redacted<string>>, texts: ReadonlyArray<readonly [string, boolean]>) =>
-    forms.some((form) => texts.some(([text, truncated]) => mustWithhold(text, form, truncated)));
+  /** Whether any of `printed`, bytes or the text for the agent (each with whether it lost its beginning), carries one of `forms`. */
+  const leaked = (forms: ReadonlyArray<Redacted.Redacted<string>>, printed: ReadonlyArray<readonly [Buffer | string, boolean]>) =>
+    forms.some(
+      (form) =>
+        !isBlank(form) &&
+        printed.some(([one, truncated]) => (typeof one === "string" ? mustWithhold(one, form, truncated) : mustWithholdBytes(one, form, truncated))),
+    );
 
   const withhold = (profile: ApiProfile) =>
     Effect.suspend(() => {
@@ -252,24 +297,38 @@ export const makeApi = (options: ApiOptions): Api => {
   };
 
   /**
-   * The status line, body text and cut output of a response, and whether any of them leaks one of `forms`. The bytes of
-   * the body and of the status text are read both as UTF-8 and as Latin-1; Node gives the status text as Latin-1.
+   * The status line, body text and cut output of a response, and whether any of them leaks one of `forms`. Node gives
+   * the status text as Latin-1.
    */
   const readResponse = (response: HttpResponse, forms: ReadonlyArray<Redacted.Redacted<string>>) => {
-    const body = response.body.toString("utf8");
-    const output = cutForAgent(body, response.truncated);
+    const output = cutForAgent(response.body.toString("utf8"), response.truncated);
     const statusLine = `HTTP ${response.status}${response.statusText === "" ? "" : ` ${response.statusText}`}`;
-    const bodyInLatin1 = response.body.toString("latin1");
-    const statusInUtf8 = Buffer.from(response.statusText, "latin1").toString("utf8");
     const leaks = leaked(forms, [
-      [body, response.truncated],
-      [bodyInLatin1, response.truncated],
+      [response.body, response.truncated],
       [output.shown, output.cut],
-      [statusLine, false],
-      [statusInUtf8, false],
+      [Buffer.from(statusLine, "latin1"), false],
     ]);
     return { statusLine, output, leaks };
   };
+
+  const failureWithToken = (response: HttpResponse, forms: ReadonlyArray<Redacted.Redacted<string>>): string | undefined => {
+    const body = response.body.toString("utf8");
+    const named = [...tokensNamedIn(response.statusText), ...tokensNamedIn(readUnicodeEscapes(body))];
+    const first = TOKEN_NAMES.find(({ name }) => named.includes(name));
+    if (first === undefined) return undefined;
+    const { tokens, namesRead, errorFields } = readTokenFailure(body);
+    const { statusLine, output, leaks } = readResponse({ ...response, body: Buffer.from(errorFields), truncated: false }, [...forms, ...tokens]);
+    const shown = leaks || named.length > namesRead ? `HTTP ${response.status}` : `${statusLine}${errorFields === "" ? "" : `\n${output.text}`}`;
+    return `${shown}\nThe rest of its response is not shown: it names ${first.withArticle}.`;
+  };
+
+  const tokenRequestFailed = (profile: ApiProfile, response: HttpResponse, forms: ReadonlyArray<Redacted.Redacted<string>>) =>
+    Effect.gen(function* () {
+      const { statusLine, output, leaks } = readResponse(response, forms);
+      if (leaks) return yield* withhold(profile);
+      const shown = failureWithToken(response, forms) ?? `${statusLine}${isBinary(response) ? "" : `\n${output.text}`}`;
+      return yield* new ToolError({ message: `The token request to API profile '${profile.name}' failed: ${shown}`, cause: undefined });
+    });
 
   /**
    * Trade the client secret for an Access token at the profile's `token_path` (`client_secret_basic`). The token is
@@ -302,15 +361,7 @@ export const makeApi = (options: ApiOptions): Api => {
         return yield* new ToolError({ message: yield* failureText(profile, "the token request", sent.failure), cause: sent.failure });
       }
       const response = sent.success;
-      if (response.status < 200 || response.status > 299) {
-        const { statusLine, output, leaks } = readResponse(response, forms);
-        if (leaks) return yield* withhold(profile);
-        const shown = isBinary(response) ? "" : `\n${output.text}`;
-        return yield* new ToolError({
-          message: `The token request to API profile '${profile.name}' failed: ${statusLine}${shown}`,
-          cause: undefined,
-        });
-      }
+      if (response.status < 200 || response.status > 299) return yield* tokenRequestFailed(profile, response, forms);
       const parsed = parseJson(response.body.toString("utf8"));
       const fields: Record<string, unknown> = isJsonObject(parsed) ? parsed : {};
       const token = fields.access_token;
@@ -351,7 +402,8 @@ export const makeApi = (options: ApiOptions): Api => {
     request: SendRequest,
   ) =>
     Effect.gen(function* () {
-      forms.push(credential, formEncoded(credential), clientSecretBasic(auth.clientId, credential));
+      forms.push(...withAndWithoutSpaceAround(credential), clientSecretBasic(auth.clientId, credential));
+      if (!isBlank(credential)) forms.push(formEncoded(credential));
       const held = tokens.get(profile.name);
       const now = yield* Clock.currentTimeMillis;
       const valid = held !== undefined && (held.expiresAt === undefined || now < held.expiresAt) ? held : undefined;

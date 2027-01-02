@@ -34,7 +34,7 @@ import {
   type SshConfigOptions,
 } from "./ssh-config.ts";
 import { ToolError, type ToolResult } from "./tool-result.ts";
-import { mustWithhold } from "./withheld.ts";
+import { mustWithhold, mustWithholdBytes } from "./withheld.ts";
 
 /**
  * The whole `ssh_connect` call is capped at this, in seconds: 1 s more than ssh's `ConnectTimeout`, so that when ssh
@@ -1007,7 +1007,7 @@ export const makeConnections = (options: ConnectionsOptions): Connections => {
       yield* requireStarted(host, result);
       const { output, text, isError } = commandResult(result, timeoutMs);
       // Both what the MCP server kept and what the agent would see: a cut can start inside a printed password.
-      if (mustWithhold(result.out, password, result.outTruncated) || mustWithhold(output.shown, password, output.cut)) {
+      if (mustWithholdBytes(result.bytes.out, password, result.outTruncated) || mustWithhold(output.shown, password, output.cut)) {
         return yield* withhold(host);
       }
       if (yield* vanished(host, handle, result, COMMAND_OUTCOME_UNKNOWN)) return yield* vanishedError(host);

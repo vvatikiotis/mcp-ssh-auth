@@ -147,6 +147,22 @@ const ECHOES: ReadonlyArray<Pick<SecretForm, "name" | "auth" | "credential"> & {
   { name: "utf8-status", auth: BASIC, credential: PASSWORD, respond: (_req, res) => res.writeHead(200, Buffer.from(`Hello ${PASSWORD}`).toString("latin1")).end("ok") },
 ];
 
+const SPACED = " \tpa55 word\t ";
+
+const sendsHeadersBack: Respond = (req, res) => res.end(JSON.stringify(req.headers));
+
+const SPACES: typeof ECHOES = [
+  { name: "spaced-bearer", auth: BEARER, credential: SPACED, respond: sendsHeadersBack },
+  { name: "spaced-header", auth: HEADER, credential: SPACED, respond: sendsHeadersBack },
+  { name: "spaced-bearer-alone", auth: BEARER, credential: SPACED, respond: (_req, res) => res.end("you sent pa55 word, or not") },
+  { name: "spaced-header-cut", auth: HEADER, credential: SPACED, respond: (_req, res) => res.end(bodyCutBefore("word")) },
+  { name: "spaced-bearer-whole-cut", auth: BEARER, credential: SPACED, respond: (_req, res) => res.end(bodyCutBefore("rd\t ")) },
+  { name: "spaced-basic-alone", auth: BASIC, credential: SPACED, respond: (_req, res) => res.end("you sent pa55 word, or not") },
+  { name: "spaced-client-secret-alone", auth: CLIENT_CREDENTIALS, credential: SPACED, respond: givingToken((_req, res) => res.end("you sent pa55 word, or not")) },
+];
+
+const BLANK = [BEARER, HEADER, BASIC, CLIENT_CREDENTIALS].map((auth, i) => ({ name: `blank-${i}`, auth, credential: " " }));
+
 const callWith = async (world: ApiWorld, { name, credential }: Pick<SecretForm, "name" | "credential">, respond: Respond) => {
   await (await programsOf(world)).answer(`${credential}\nsecond line\n`, 0);
   return callEach(world, name, respond);
@@ -177,6 +193,22 @@ Then("the forms checked are:", async (world: WithheldWorld, table: DataTable) =>
   const body = `svc-reader, example-client, ${parts.join(", ")}, Access-Token-`;
   expect(FORMS.filter(({ value }) => body.includes(value))).toEqual([]);
   for (const form of NO_LEAK) expectText(await callWith(world, form, givingToken((_req, res) => res.end(body))), `HTTP 200 OK\n${body}`);
+});
+
+Given("the Credential of an API profile has white space at its start or its end", async (world: WithheldWorld) => {
+  await startApi(world, profilesOf([...SPACES, ...BLANK], await urlOfTestApi()), {});
+  const leaked: Leaked[] = [];
+  for (const one of SPACES) leaked.push(...(await callWith(world, one, one.respond)));
+  world.leaked = leaked;
+});
+
+Then("the check of `id-api-response-withheld` also looks for the Credential without that white space", ({ leaked }: WithheldWorld) => {
+  expect(leaked).toHaveLength(2 * 7);
+  expectWithheld(leaked);
+});
+
+Then("it does not look for a Credential of white space only, which almost every response holds", async (world: WithheldWorld) => {
+  for (const blank of BLANK) expectText(await callWith(world, blank, givingToken((_req, res) => res.end("1 + 1 = 2"))), "HTTP 200 OK\n1 + 1 = 2");
 });
 
 const URLENCODED = [

@@ -24,6 +24,8 @@ export interface RunResult {
   readonly stderr: string;
   /** The last KEPT_OUTPUT_BYTES of stdout alone; empty with `stdoutLimit`. */
   readonly stdoutTail: string;
+  /** The bytes that `out`, `stdoutTail` and `stderr` decode as UTF-8, for the withheld check. */
+  readonly bytes: { readonly out: Buffer; readonly stdoutTail: Buffer; readonly stderr: Buffer };
   readonly timedOut: boolean;
   /** Set when the program did not start: Node's reason, such as `spawn E2BIG`. `code` is then `null`, with no signal. */
   readonly notStarted?: string;
@@ -103,7 +105,8 @@ const hasPipes = (child: ChildProcess) => child.stdout !== undefined && child.st
 
 const didNotStart = ({ message }: Error): RunResult => {
   const line = `${message}\n`;
-  return { code: null, out: line, outTruncated: false, stderr: line, stdoutTail: "", timedOut: false, notStarted: message };
+  const bytes = { out: Buffer.from(line), stdoutTail: Buffer.alloc(0), stderr: Buffer.from(line) };
+  return { code: null, out: line, outTruncated: false, stderr: line, stdoutTail: "", bytes, timedOut: false, notStarted: message };
 };
 
 /**
@@ -175,6 +178,7 @@ export const runProcess = (cmd: string, args: ReadonlyArray<string>, options: Ru
           outTruncated: out.truncated,
           stderr: stderr.text(),
           stdoutTail: stdoutTail.text(),
+          bytes: { out: out.bytes(), stdoutTail: stdoutTail.bytes(), stderr: stderr.bytes() },
           timedOut,
           ...failure,
           ...stdout,
